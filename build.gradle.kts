@@ -28,6 +28,9 @@ import org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 import org.gradle.language.jvm.tasks.ProcessResources
 import java.io.File
+import java.io.IOException
+import java.net.URI
+import java.net.URLEncoder
 import java.util.Properties
 
 val DLC_MOD_ID = "dlc_manager"
@@ -207,6 +210,30 @@ fun expectedModPublishDependencies(loaderName: String): List<String> =
         else -> emptyList()
     }
 
+fun resolveApricityUiModrinthVersion(version: String, loaderName: String, minecraftVersion: String): String {
+    val loaders = URLEncoder.encode(JsonOutput.toJson(listOf(loaderName)), Charsets.UTF_8)
+    val gameVersions = URLEncoder.encode(JsonOutput.toJson(listOf(minecraftVersion)), Charsets.UTF_8)
+    val url = URI.create(
+        "https://api.modrinth.com/v2/project/apricityui/version" +
+            "?loaders=$loaders&game_versions=$gameVersions&include_changelog=false"
+    ).toURL()
+    val connection = url.openConnection().apply {
+        connectTimeout = 10_000
+        readTimeout = 15_000
+        setRequestProperty("User-Agent", "CoZooo/DLC-Manager (https://github.com/CoZooo/DLC-Manager)")
+    }
+    val target = "ApricityUI $version ($loaderName $minecraftVersion)"
+    val versions = try {
+        connection.getInputStream().bufferedReader().use { JsonSlurper().parse(it) as List<*> }
+    } catch (e: IOException) {
+        throw IllegalStateException("Failed to query Modrinth for $target: ${e.message}", e)
+    }
+    val matches = versions.filterIsInstance<Map<*, *>>().filter { it["version_number"] == version }
+    return checkNotNull(matches.singleOrNull()?.get("id") as? String) {
+        "Expected one Modrinth release for $target, found ${matches.size}. Check apricity_ui_version."
+    }
+}
+
 fun normalizeModLoaders(vararg loaders: String): List<String> =
     loaders
         .asSequence()
@@ -348,33 +375,24 @@ if (!rootProject.extensions.extraProperties.has("dlcRootBuildTasksConfigured")) 
     tasks.register("publishModPlatforms") {
         group = "publishing"
         description = "Validate the selected publishing platforms before uploading any mod artifact."
-        dependsOn("validateModPublishInputs")
+        dependsOn(":validateModPublishInputs")
         val selectedPlatforms = selectedModPublishPlatforms()
-        val publishTasks = stoneNodes.map { node ->
+        val publishTasks = subprojects.filter { it.name in stoneNodes }.flatMap { node ->
             selectedPlatforms.map { platform ->
                 when (platform) {
-                    "modrinth" -> ":$node:publishModrinth"
-                    "curseforge" -> ":$node:publishCurseforge"
+                    "modrinth" -> "${node.path}:publishModrinth"
+                    "curseforge" -> "${node.path}:publishCurseforge"
                     else -> error("Unsupported publishing platform: $platform")
                 }
             }
-        }.flatten()
-        dependsOn(publishTasks)
-        publishTasks.forEach { taskPath ->
-            val nodeName = taskPath.removePrefix(":").substringBefore(":")
-            val taskName = taskPath.substringAfterLast(":")
-            rootProject.project(":$nodeName").tasks.named(taskName).configure {
-                mustRunAfter("validateModPublishInputs")
-            }
         }
-        val dryRun = booleanProp("mod_publish_dry_run", false) ||
-            (publishEnv("MOD_PUBLISH_DRY_RUN")?.toBooleanStrictOrNull() ?: false)
+        dependsOn(publishTasks)
     }
     tasks.register("validateModPublishInputs") {
         group = "verification"
         description = "Validate selected publishing platform metadata for all mod nodes."
         outputs.upToDateWhen { false }
-        dependsOn(stoneNodes.map { ":$it:validateModPublishInputs" })
+        dependsOn(subprojects.filter { it.name in stoneNodes }.map { "${it.path}:validateModPublishInputs" })
     }
     }
 }
@@ -390,6 +408,22 @@ if (stoneNodes.contains(project.name)) {
     val publishPlatforms = selectedModPublishPlatforms()
     val modrinthToken = publishEnv("MODRINTH_TOKEN")
     val curseforgeToken = publishEnv("CURSEFORGE_TOKEN")
+    val publishDependencySlugs = expectedModPublishDependencies(loaderName)
+    val apricityUiVersion = prop("apricity_ui_version")
+    val apricityUiModrinthVersion by lazy {
+        resolveApricityUiModrinthVersion(apricityUiVersion, loaderName, minecraftVersion)
+    }
+    val modrinthDependencyVersions = providers.provider {
+        publishDependencySlugs.associateWith { slug ->
+            when (slug) {
+                "architectury-api" -> "${prop("architectury_api_version")}+$loaderName"
+                "fabric-language-kotlin" -> prop("fabric_language_kotlin_version")
+                "kotlin-for-forge" -> prop("kotlin_for_forge_version")
+                "apricityui" -> apricityUiModrinthVersion
+                else -> error("No Modrinth version for dependency $slug on $nodeName.")
+            }
+        }
+    }
 
     val nodeBuildDirName = if (kotlinEnabled) nodeName else "java-only/$nodeName"
     layout.buildDirectory.set(rootProject.layout.buildDirectory.dir(nodeBuildDirName))
@@ -745,7 +779,7 @@ if (stoneNodes.contains(project.name)) {
         }
         add(modDependencyConfiguration, architecturyDependency)
 
-        val apricityDependency = "com.sighs:ApricityUI-$loaderName-$minecraftVersion:${prop("apricity_ui_version")}"
+        val apricityDependency = "com.sighs:ApricityUI-$loaderName-$minecraftVersion:$apricityUiVersion"
         add(modDependencyConfiguration, apricityDependency)
 
         if (loaderName == "fabric") {
@@ -931,6 +965,9 @@ if (stoneNodes.contains(project.name)) {
     tasks.named("publishMods") {
         dependsOn(if (earlyLoading) "packageDistribution" else remappedJar)
     }
+    tasks.matching { it.name in setOf("publishMods", "publishModrinth", "publishCurseforge") }.configureEach {
+        dependsOn(":validateModPublishInputs")
+    }
 
     configure<ModPublishExtension> {
         dryRun.set(publishDryRun)
@@ -949,18 +986,10 @@ if (stoneNodes.contains(project.name)) {
                 displayName.set(rootProject.modPublishDisplayName(loaderName, minecraftVersion))
                 minecraftVersions.add(minecraftVersion)
                 environment.set(CLIENT_AND_SERVER)
-                when (loaderName) {
-                    "fabric" -> {
-                        requires("architectury-api", "fabric-language-kotlin")
-                        requires("apricityui")
-                    }
-                    "forge" -> {
-                        requires("architectury-api", "kotlin-for-forge")
-                        requires("apricityui")
-                    }
-                    "neoforge" -> {
-                        requires("architectury-api", "kotlin-for-forge")
-                        requires("apricityui")
+                publishDependencySlugs.forEach { dependencySlug ->
+                    requires {
+                        slug.set(dependencySlug)
+                        version.set(modrinthDependencyVersions.map { it.getValue(dependencySlug) })
                     }
                 }
             }
@@ -974,20 +1003,7 @@ if (stoneNodes.contains(project.name)) {
                 minecraftVersions.add(minecraftVersion)
                 client.set(true)
                 server.set(true)
-                when (loaderName) {
-                    "fabric" -> {
-                        requires("architectury-api", "fabric-language-kotlin")
-                        requires("apricityui")
-                    }
-                    "forge" -> {
-                        requires("architectury-api", "kotlin-for-forge")
-                        requires("apricityui")
-                    }
-                    "neoforge" -> {
-                        requires("architectury-api", "kotlin-for-forge")
-                        requires("apricityui")
-                    }
-                }
+                requires(*publishDependencySlugs.toTypedArray())
             }
         }
     }
@@ -1049,8 +1065,9 @@ if (stoneNodes.contains(project.name)) {
                 require(configured.accessToken.orNull == modrinthToken.orEmpty()) {
                     "Unexpected Modrinth access token for $nodeName."
                 }
-                require(configured.dependencies.get().map { it.slug.get() } == expectedModPublishDependencies(loaderName)) {
-                    "Unexpected Modrinth dependencies for $nodeName."
+                val dependencies = configured.dependencies.get().map { it.slug.get() to it.version.orNull }
+                require(dependencies == modrinthDependencyVersions.get().toList()) {
+                    "Unexpected Modrinth dependency versions for $nodeName: $dependencies"
                 }
             }
 
@@ -1090,7 +1107,7 @@ if (stoneNodes.contains(project.name)) {
                 require(configured.accessToken.orNull == curseforgeToken.orEmpty()) {
                     "Unexpected CurseForge access token for $nodeName."
                 }
-                require(configured.dependencies.get().map { it.slug.get() } == expectedModPublishDependencies(loaderName)) {
+                require(configured.dependencies.get().map { it.slug.get() } == publishDependencySlugs) {
                     "Unexpected CurseForge dependencies for $nodeName."
                 }
             }
