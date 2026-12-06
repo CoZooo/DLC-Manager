@@ -5,7 +5,6 @@ import com.cozooo.dlc_manager.platform.DlcTextCompat;
 import com.sighs.apricityui.event.MouseEvent;
 import com.sighs.apricityui.init.Document;
 import com.sighs.apricityui.init.Element;
-import com.sighs.apricityui.layout.Box;
 import net.minecraft.client.Minecraft;
 //? if >=1.20.1 <26.1 {
 import net.minecraft.client.gui.GuiGraphics;
@@ -134,11 +133,7 @@ public abstract class DlcManagerPageScreen extends DlcApricityScreen {
             if (!(event instanceof MouseEvent wheel) || Minecraft.getInstance().screen != this
                 || getLinkedDocument() != document || !document.isCurrentGeneration(generation)) return;
             event.preventDefault();
-            Document.runWithContext(document, () -> {
-                sidebar.commitScrollMetricsFromLayout();
-                double limit = Math.max(0, sidebar.scrollHeight - Box.of(sidebar).innerSize().height());
-                sidebar.scrollTo(0, Math.max(0, Math.min(limit, sidebar.getTargetScrollTop() + wheel.scrollDelta)));
-            });
+            Document.runWithContext(document, () -> { DlcUiScroll.scrollBy(sidebar, wheel.scrollDelta); });
         });
         Element slot = document.getElementById("sidebar-toggle-slot");
         clearUiContent(slot);

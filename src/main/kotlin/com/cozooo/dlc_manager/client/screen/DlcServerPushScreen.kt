@@ -94,7 +94,6 @@ class DlcServerPushScreen(parent: Screen, private val entry: DlcServerEntry?) :
         val results = node(layout, "div", "sync-results")
         this.results = results
         renderedCategory = category
-        scrolls[category]?.let { DlcUiScroll.restore(results, it) }
         val shown = visibleRows()
         val list = fileList(if (loaded && shown.isEmpty()) tr("dlc_manager.sync.empty") else tr("dlc_manager.sync.differences"))
         results.appendChild(list)
@@ -118,6 +117,7 @@ class DlcServerPushScreen(parent: Screen, private val entry: DlcServerEntry?) :
         executeButton = primary(tr("dlc_manager.sync.execute")) { confirm() }
         executeButton?.getElement()?.setAttribute("class", "button primary")
         updateExecuteButton()
+        scrolls[category]?.let { DlcUiScroll.restore(results, it) }
     }
 
     private fun buildProgressPage() {

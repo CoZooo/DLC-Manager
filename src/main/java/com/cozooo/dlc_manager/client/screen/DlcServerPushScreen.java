@@ -99,8 +99,6 @@ public class DlcServerPushScreen extends DlcFilePageScreen {
         if (results != null) scrolls.put(renderedCategory, DlcUiScroll.capture(results));
         results = node(layout, "div", "sync-results");
         renderedCategory = category;
-        DlcUiScroll.State savedScroll = scrolls.get(category);
-        if (savedScroll != null) DlcUiScroll.restore(results, savedScroll);
         List<Row> shown = visibleRows();
         var list = fileList(loaded && shown.isEmpty() ? tr("dlc_manager.sync.empty") : tr("dlc_manager.sync.differences"));
         results.appendChild(list);
@@ -126,6 +124,8 @@ public class DlcServerPushScreen extends DlcFilePageScreen {
         executeButton = primary(tr("dlc_manager.sync.execute"), this::confirm);
         executeButton.getElement().setAttribute("class", "button primary");
         updateExecuteButton();
+        DlcUiScroll.State savedScroll = scrolls.get(category);
+        if (savedScroll != null) DlcUiScroll.restore(results, savedScroll);
     }
 
     private void buildProgressPage() {

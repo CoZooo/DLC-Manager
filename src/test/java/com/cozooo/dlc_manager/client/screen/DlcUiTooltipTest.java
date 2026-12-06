@@ -44,13 +44,13 @@ class DlcUiTooltipTest {
             mouse(row, "mouseenter", 100, 100);
             tooltip.update();
             var panel = document.getElementById("dlc-tooltip");
-            panel.recomputeStyleSelf();
+            document.commitPendingStyleRecalcForRender();
             int geometryChanges = 0;
             for (int frame = 1; frame <= 100; frame++) {
                 mouse(row, "mousemove", 100 + frame, 100 + frame);
                 document.dirtyMask.set(0);
                 tooltip.update();
-                panel.recomputeStyleSelf();
+                document.commitPendingStyleRecalcForRender();
                 geometryChanges |= document.dirtyMask.get();
                 assertPosition(panel, 116 + frame, 120 + frame);
                 assertEquals("false", panel.getAttribute("aria-hidden"));
@@ -143,22 +143,22 @@ class DlcUiTooltipTest {
             tooltip.update();
             var panel = document.getElementById("dlc-tooltip");
             var title = panel.children.get(0);
-            panel.recomputeStyleSelf();
+            document.commitPendingStyleRecalcForRender();
             document.dirtyMask.set(0);
             tooltip.hide();
-            panel.recomputeStyleSelf();
+            document.commitPendingStyleRecalcForRender();
             assertEquals("hidden", panel.getRawComputedStyle().visibility);
             assertEquals("true", panel.getAttribute("aria-hidden"));
             assertEquals(0, document.dirtyMask.get() & (Drawer.RELAYOUT | Drawer.REORDER));
             for (int frame = 0; frame < 20; frame++) {
                 mouse(row, "mouseenter", 100 + frame, 100);
                 tooltip.update();
-                panel.recomputeStyleSelf();
+                document.commitPendingStyleRecalcForRender();
                 assertSame(title, panel.children.get(0), "Unchanged content should reuse its existing nodes");
                 assertEquals("visible", panel.getRawComputedStyle().visibility);
                 assertPosition(panel, 116 + frame, 120);
                 mouse(row, "mouseleave", 100 + frame, 100);
-                panel.recomputeStyleSelf();
+                document.commitPendingStyleRecalcForRender();
             }
             assertEquals(0, document.dirtyMask.get() & (Drawer.RELAYOUT | Drawer.REORDER));
         });

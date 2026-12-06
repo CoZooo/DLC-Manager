@@ -1,17 +1,28 @@
 package com.cozooo.dlc_manager.client.screen;
 
 import com.sighs.apricityui.init.Element;
-import com.sighs.apricityui.layout.Box;
+import com.sighs.apricityui.layout.ScrollLayout;
 
 final class DlcUiScroll {
     private DlcUiScroll() {}
 
-    record State(double top, double target, double height) {}
-    static State capture(Element element) { return new State(element.getScrollTop(), element.getTargetScrollTop(), element.scrollHeight); }
+    record State(double top, double target) {}
+    static State capture(Element element) { return new State(element.getScrollTop(), element.getTargetScrollTop()); }
+
     static void restore(Element element, State state) {
-        element.scrollHeight = state.height();
-        element.scrollTop = state.top();
-        element.setScrollTop(state.target());
+        double limit = limit(element);
+        double previousTop = element.getScrollTop();
+        element.scrollTop = clamp(state.top(), limit);
+        element.document.commitImmediateScroll(element, 0, element.scrollTop - previousTop);
+        element.setScrollTop(clamp(state.target(), limit));
+        element.document.onScrollMetricsCommitted(element);
+    }
+
+    static boolean scrollBy(Element element, double delta) {
+        double limit = limit(element);
+        if (limit == 0) return false;
+        element.scrollTo(0, clamp(element.getTargetScrollTop() + delta, limit));
+        return true;
     }
 
     static void scrollToEnd(Element element) {
@@ -22,6 +33,12 @@ final class DlcUiScroll {
     }
 
     private static double limit(Element element) {
-        return Math.max(0, element.scrollHeight - Box.of(element).innerSize().height());
+        if (!element.hasVerticalScrollRange()) return 0;
+        var metrics = ScrollLayout.metrics(element);
+        return metrics.content().height() - metrics.port().height();
+    }
+
+    private static double clamp(double offset, double limit) {
+        return Math.max(0, Math.min(limit, offset));
     }
 }

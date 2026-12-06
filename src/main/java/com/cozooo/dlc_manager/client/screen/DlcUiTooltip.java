@@ -3,7 +3,6 @@ package com.cozooo.dlc_manager.client.screen;
 import com.sighs.apricityui.event.MouseEvent;
 import com.sighs.apricityui.init.Document;
 import com.sighs.apricityui.init.Element;
-import com.sighs.apricityui.layout.Box;
 import com.sighs.apricityui.render.Drawer;
 import java.util.List;
 import java.util.function.Supplier;
@@ -33,14 +32,9 @@ final class DlcUiTooltip {
         panel.setTopLayer(true);
         document.addEventListener("wheel", event -> {
             if (visible && event instanceof MouseEvent wheel && event.target instanceof Element target
-                && owner != null && owner.contains(target)) {
-                panel.commitScrollMetricsFromLayout();
-                double limit = Math.max(0, panel.scrollHeight - Box.of(panel).innerSize().height());
-                if (limit > 0) {
-                    event.preventDefault();
-                    panel.scrollTo(0, Math.max(0, Math.min(limit, panel.getTargetScrollTop() + wheel.scrollDelta)));
-                    return;
-                }
+                && owner != null && owner.contains(target) && DlcUiScroll.scrollBy(panel, wheel.scrollDelta)) {
+                event.preventDefault();
+                return;
             }
             hide();
         });

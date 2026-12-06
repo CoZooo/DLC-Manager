@@ -16,69 +16,79 @@ import com.sighs.apricityui.style.StyleFrameCache;
 import com.sighs.apricityui.viewport.ApricityViewport;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class DlcUiScrollTest {
-    private Element output(double height) {
-        Element element = new Element(null, "div");
-        Box box = new Box() {
-            @Override public Size innerSize() { return new Size(200, 100); }
-        };
-        box.applyPaddingAll("16px");
-        element.getLayout().box.set(box);
-        element.scrollHeight = height;
+    private Element output(Document document, double height) {
+        Element element = node(document.body, "");
+        element.setAttribute("style", "width:200px;height:100px;padding:16px;overflow-x:hidden;overflow-y:auto");
+        node(element, "").setAttribute("style", "height:" + height + "px");
         return element;
     }
 
     @Test void consoleScrollUsesNativeLimitWithPaddingWithoutOverscroll() {
-        Element element = output(500);
-        DlcUiScroll.scrollToEnd(element);
-        assertEquals(400, element.getTargetScrollTop());
-        assertTrue(Double.isFinite(element.getTargetScrollTop()));
-        assertTrue(DlcUiScroll.isAtEnd(element, 24));
-        element.scrollHeight = 540;
-        assertFalse(DlcUiScroll.isAtEnd(element, 24));
-        DlcUiScroll.scrollToEnd(element);
-        assertEquals(440, element.getTargetScrollTop());
+        withDocument(newDocument(), document -> {
+            Element element = output(document, 500);
+            DlcUiScroll.scrollToEnd(element);
+            assertEquals(400, element.getTargetScrollTop());
+            assertTrue(DlcUiScroll.isAtEnd(element, 24));
+            element.children.get(0).setAttribute("style", "height:540px");
+            assertFalse(DlcUiScroll.isAtEnd(element, 24));
+            DlcUiScroll.scrollToEnd(element);
+            assertEquals(440, element.getTargetScrollTop());
+        });
     }
 
-    @Test void rebuildingAnInnerListPreservesItsCurrentAndPendingScrollBeforeLayout() {
-        Element previous = output(900);
-        previous.scrollTop = 200;
-        previous.setScrollTop(350);
-        var state = DlcUiScroll.capture(previous);
-        Element rebuilt = output(0);
-        DlcUiScroll.restore(rebuilt, state);
-        assertEquals(200, rebuilt.getScrollTop());
-        assertEquals(350, rebuilt.getTargetScrollTop());
-        assertEquals(900, rebuilt.scrollHeight);
+    @Test void rebuildingAnInnerListPreservesOffsetsWithinTheNewScrollRange() {
+        withDocument(newDocument(), document -> {
+            Element previous = output(document, 900);
+            previous.setScrollTop(350);
+            previous.scrollTop = 200;
+            var state = DlcUiScroll.capture(previous);
+            previous.remove();
+            Element rebuilt = output(document, 450);
+            DlcUiScroll.restore(rebuilt, state);
+            assertEquals(200, rebuilt.getScrollTop());
+            assertEquals(350, rebuilt.getTargetScrollTop());
+            assertEquals(450, rebuilt.scrollHeight);
+            assertEquals(16 - 200, rebuilt.children.get(0).getBoundingClientRect().top - rebuilt.getBoundingClientRect().top, 0.001);
+
+            Element shorter = output(document, 250);
+            DlcUiScroll.restore(shorter, state);
+            assertEquals(150, shorter.getScrollTop());
+            assertEquals(150, shorter.getTargetScrollTop());
+
+            Element returned = output(document, 450);
+            DlcUiScroll.restore(returned, new DlcUiScroll.State(200, 0));
+            document.stepScrollRender();
+            assertTrue(returned.getScrollTop() < 200, "A restored offset must keep animating toward zero");
+        });
     }
 
     @Test void shortOutputRemainsVisibleAndUserScrollingDisablesFollowing() {
-        Element element = output(40);
-        DlcUiScroll.scrollToEnd(element);
-        assertEquals(0, element.getTargetScrollTop());
-        element.scrollHeight = 500;
-        element.setScrollTop(100);
-        assertFalse(DlcUiScroll.isAtEnd(element, 24));
+        withDocument(newDocument(), document -> {
+            Element element = output(document, 40);
+            DlcUiScroll.scrollToEnd(element);
+            assertEquals(0, element.getTargetScrollTop());
+            assertFalse(DlcUiScroll.scrollBy(element, 100));
+            element.children.get(0).setAttribute("style", "height:500px");
+            assertTrue(DlcUiScroll.scrollBy(element, 100));
+            assertEquals(100, element.getTargetScrollTop());
+            assertFalse(DlcUiScroll.isAtEnd(element, 24));
+        });
     }
 
     @Test void loadingTooltipContentDoesNotPullTheSyncListBackToTheTop() throws Exception {
-        var document = new Document("dlc_manager/ui/page.html", false) {
-            @Override public ApricityViewport getViewport() { return new ApricityViewport(1120, 640, 1, 1); }
-            @Override public Size getViewportSize() { return new Size(1120, 640); }
-        };
+        var document = newDocument();
         String cssRoot = "/assets/apricityui/apricity/dlc_manager/ui/";
         try (var manager = getClass().getResourceAsStream(cssRoot + "manager.css");
              var page = getClass().getResourceAsStream(cssRoot + "page.css")) {
             document.registerStylesheet(new String(manager.readAllBytes(), StandardCharsets.UTF_8), "dlc_manager/ui/manager.css", 0);
             document.registerStylesheet(new String(page.readAllBytes(), StandardCharsets.UTF_8), "dlc_manager/ui/page.css", 1);
         }
-        Document.runWithContext(document, () -> {
-            document.documentElement = new Html(document);
-            document.body = new Body(document);
-            document.documentElement.appendChild(document.body);
+        withDocument(document, ignored -> {
             document.body.setAttribute("class", "dlc-manager-ui");
             var shell = node(document.body, "page-shell sync-page");
             node(shell, "page-header");
@@ -131,6 +141,22 @@ class DlcUiScrollTest {
                     RectFrameCache.end();
                 }
             }
+        });
+    }
+
+    private Document newDocument() {
+        return new Document("dlc_manager/ui/page.html", false) {
+            @Override public ApricityViewport getViewport() { return new ApricityViewport(1120, 640, 1, 1); }
+            @Override public Size getViewportSize() { return new Size(1120, 640); }
+        };
+    }
+
+    private void withDocument(Document document, Consumer<Document> test) {
+        Document.runWithContext(document, () -> {
+            document.documentElement = new Html(document);
+            document.body = new Body(document);
+            document.documentElement.appendChild(document.body);
+            test.accept(document);
         });
     }
 
