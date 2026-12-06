@@ -16,7 +16,7 @@ internal object DlcUiScroll {
         element.document.onScrollMetricsCommitted(element)
     }
 
-    fun scrollBy(element: Element, delta: Double): Boolean {
+    @JvmStatic fun scrollBy(element: Element, delta: Double): Boolean {
         val limit = limit(element)
         if (limit == 0.0) return false
         element.scrollTo(0.0, (element.targetScrollTop + delta).coerceIn(0.0, limit))

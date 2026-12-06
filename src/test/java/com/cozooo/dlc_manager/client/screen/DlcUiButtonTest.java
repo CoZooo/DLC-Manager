@@ -8,12 +8,28 @@ import com.sighs.apricityui.init.Element;
 import com.sighs.apricityui.layout.Position;
 import org.junit.jupiter.api.Test;
 
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DlcUiButtonTest {
+    @Test
+    void nativePressIsConsumedBeforeTheButtonActionCanChangeScreens() {
+        withDocument(document -> {
+            var press = new MouseEvent("mousedown", Position.ZERO, 0, false);
+            var consumedBeforeNavigation = new AtomicBoolean();
+            var button = new DlcUiButton(document, document.body, "Back",
+                () -> consumedBeforeNavigation.set(press.isNativeConsumed()));
+
+            MouseEvent.dispatchToTarget(press, document, button.getElement());
+
+            assertTrue(consumedBeforeNavigation.get(), "Minecraft must not receive the press on the next screen");
+        });
+    }
+
     @Test
     void leftPressActivatesImmediatelyAndReleaseDoesNotRepeat() {
         withDocument(document -> {

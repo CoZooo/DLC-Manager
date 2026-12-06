@@ -14,7 +14,10 @@ class DlcUiButton(document: Document, container: Element, label: String, action:
         element.setAttribute("type", "button")
         setDisplayString(label)
         element.addEventListener("mousedown") { event ->
-            if (event is MouseEvent && event.button == 0 && enabled && !element.hasAttribute("disabled")) action.run()
+            if (event is MouseEvent && event.button == 0 && enabled && !element.hasAttribute("disabled")) {
+                event.consumeNative()
+                action.run()
+            }
         }
         element.addEventListener("click") { event ->
             if (event is MouseEvent && event.clickCount > 0) return@addEventListener
