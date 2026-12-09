@@ -1,5 +1,6 @@
 package com.cozooo.dlc_manager.client.update;
 import com.cozooo.dlc_manager.client.helper.DlcFileOpsHelperClient;
+import com.cozooo.dlc_manager.client.notice.DlcNoticeStateStore;
 import com.cozooo.dlc_manager.platform.DlcPlatformServices;
 import com.cozooo.dlc_manager.client.download.DlcDownloadCandidate;
 import com.cozooo.dlc_manager.client.download.DlcDownloadHeaderUtil;
@@ -1370,7 +1371,7 @@ public final class DlcUpdateService {
                 return;
             }
             if (isNoticePath(actualTarget, context.dlcRoot)) {
-                resetNoticeNeverShow(actualTarget);
+                resetNoticeNeverShow(context.dlcRoot);
             }
             if (isRemotePath(actualTarget, context.dlcRoot)) {
                 context.addedRemote = true;
@@ -1409,7 +1410,7 @@ public final class DlcUpdateService {
                 writeString(target, replaced);
             }
             if (isNoticePath(target, context.dlcRoot)) {
-                resetNoticeNeverShow(target);
+                resetNoticeNeverShow(context.dlcRoot);
             }
         }
     }
@@ -3031,13 +3032,8 @@ public final class DlcUpdateService {
         return String.join("\n", failures);
     }
 
-    private static void resetNoticeNeverShow(Path noticePath) {
-        JsonObjectHolder holder = JsonObjectHolder.load(noticePath);
-        if (holder == null || holder.obj == null) {
-            return;
-        }
-        holder.obj.addProperty("neverShow", false);
-        holder.save(noticePath);
+    private static void resetNoticeNeverShow(Path dlcRoot) {
+        DlcNoticeStateStore.clearNeverShow(dlcRoot);
     }
 
     public static void deleteRecursive(Path path) {

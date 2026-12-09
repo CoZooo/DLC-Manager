@@ -1,6 +1,7 @@
 package com.cozooo.dlc_manager.core;
 
 import com.cozooo.dlc_manager.client.notice.DlcNoticeConfig;
+import com.cozooo.dlc_manager.client.notice.DlcNoticeStateStore;
 import com.cozooo.dlc_manager.platform.PlatformServices;
 import com.cozooo.dlc_manager.test.TestPlatformProvider;
 import org.junit.jupiter.api.AfterEach;
@@ -21,18 +22,27 @@ class DlcNoticeConfigTest {
 
     private Path gameDir;
     private Path dlcRoot;
+    private String previousUserDir;
 
     @BeforeEach
     void setUp() throws Exception {
+        previousUserDir = System.getProperty("dlc_manager.user.dir");
+        System.setProperty("dlc_manager.user.dir", tempDir.resolve("user").toString());
         gameDir = tempDir.resolve("game");
         dlcRoot = gameDir.resolve("DLC");
         Files.createDirectories(dlcRoot);
         PlatformServices.setProvider(new TestPlatformProvider(gameDir, tempDir.resolve("config")));
+        DlcConfig.loadClient();
         DlcConfig.setDlcRoot("DLC");
     }
 
     @AfterEach
     void tearDown() {
+        if (previousUserDir == null) {
+            System.clearProperty("dlc_manager.user.dir");
+        } else {
+            System.setProperty("dlc_manager.user.dir", previousUserDir);
+        }
         PlatformServices.setProvider(null);
     }
 
@@ -156,13 +166,57 @@ class DlcNoticeConfigTest {
     }
 
     @Test
-    void savePersistsNeverShowAndFrequency() throws Exception {
-        Path info = dlcRoot.resolve("info");
-        Files.createDirectories(info);
-        Files.writeString(info.resolve("notice.dc"), """
+    void neverShowPersistsImmediatelyInUserStateAndDoesNotReadOrWriteNoticeFile() throws Exception {
+        Path notice = tempDir.resolve("config/dlc_manager/notice.dc");
+        Files.createDirectories(notice.getParent());
+        String source = """
+            # keep comment
             isNoticeEnabled = true
-            neverShow = false
+            neverShow = true
+            ShowFrequency = "perlaunchgame"
+            customField = "keep-me"
+
+            [Title]
+            en_us = "Title"
+
+            [Subhead]
+            enabled = true
+            en_us = "Subhead"
+
+            [Contents]
+            en_us = "Contents"
+            """;
+        Files.writeString(notice, source);
+
+        DlcNoticeConfig config = DlcNoticeConfig.load();
+        assertFalse(config.isNeverShow());
+
+        assertTrue(config.persistNeverShow(true));
+        assertTrue(DlcNoticeStateStore.isNeverShow(dlcRoot));
+        assertEquals(source, Files.readString(notice));
+
+        DlcNoticeConfig reloaded = DlcNoticeConfig.load();
+        assertTrue(reloaded.isNeverShow());
+        assertEquals(DlcNoticeConfig.ShowFrequency.PER_LAUNCH_GAME, reloaded.getShowFrequency());
+
+        reloaded.save();
+        String savedText = Files.readString(notice);
+        assertTrue(savedText.contains("# keep comment"));
+        assertTrue(savedText.contains("customField = \"keep-me\""));
+
+        assertTrue(reloaded.persistNeverShow(false));
+        assertFalse(DlcNoticeConfig.load().isNeverShow());
+    }
+
+    @Test
+    void savePreservesUnknownFieldsAndNeverWritesNeverShowToNoticeFile() throws Exception {
+        Path notice = tempDir.resolve("config/dlc_manager/notice.dc");
+        Files.createDirectories(notice.getParent());
+        Files.writeString(notice, """
+            # header
+            isNoticeEnabled = true
             ShowFrequency = "once"
+            extraFlag = 42
 
             [Title]
             en_us = "Title"
@@ -175,9 +229,13 @@ class DlcNoticeConfigTest {
             en_us = "Contents"
             """);
         DlcNoticeConfig config = DlcNoticeConfig.load();
-
         config.setNeverShow(true);
         config.save();
+
+        String saved = Files.readString(notice);
+        assertTrue(saved.contains("# header"));
+        assertTrue(saved.contains("extraFlag = 42"));
+        assertFalse(saved.contains("neverShow"));
 
         DlcNoticeConfig reloaded = DlcNoticeConfig.load();
         assertTrue(reloaded.isNeverShow());

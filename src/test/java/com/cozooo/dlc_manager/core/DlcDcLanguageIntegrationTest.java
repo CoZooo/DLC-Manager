@@ -308,4 +308,47 @@ class DlcDcLanguageIntegrationTest {
         assertNull(DlcDcFormatUtil.read(path));
         assertNull(DlcDcFormatUtil.readGeneric(path));
     }
+
+    @Test
+    void writeGenericRecoversReadOnlyTargetFreshWriteFixesCorruptStateAndDirectoriesFailCleanly() throws Exception {
+        Path readOnlyPath = directory.resolve("readonly.dc");
+        Files.writeString(readOnlyPath, "value = \"before\"\n");
+        var dosView = Files.getFileAttributeView(readOnlyPath, java.nio.file.attribute.DosFileAttributeView.class);
+        if (dosView != null) {
+            dosView.setReadOnly(true);
+        }
+        var posixView = Files.getFileAttributeView(readOnlyPath, java.nio.file.attribute.PosixFileAttributeView.class);
+        if (posixView != null) {
+            posixView.setPermissions(java.util.Set.of(java.nio.file.attribute.PosixFilePermission.OWNER_READ));
+        }
+        try {
+            JsonObject updated = new JsonObject();
+            updated.addProperty("value", "after");
+            assertTrue(DlcDcFormatUtil.writeGeneric(readOnlyPath, updated));
+            assertEquals("after", DlcDcFormatUtil.readGeneric(readOnlyPath).get("value").getAsString());
+        } finally {
+            if (dosView != null) {
+                dosView.setReadOnly(false);
+            }
+            if (posixView != null) {
+                posixView.setPermissions(java.util.Set.of(
+                    java.nio.file.attribute.PosixFilePermission.OWNER_READ,
+                    java.nio.file.attribute.PosixFilePermission.OWNER_WRITE
+                ));
+            }
+        }
+
+        Path corruptedState = directory.resolve("corrupt-state.dc");
+        Files.writeString(corruptedState, "shown = \"unterminated\n");
+        JsonObject replacement = new JsonObject();
+        replacement.addProperty("recovered", true);
+        assertFalse(DlcDcFormatUtil.writeGeneric(corruptedState, replacement));
+        assertTrue(DlcDcFormatUtil.writeGenericFresh(corruptedState, replacement));
+        assertTrue(DlcDcFormatUtil.readGeneric(corruptedState).get("recovered").getAsBoolean());
+
+        Path dirTarget = directory.resolve("as-dir.dc");
+        Files.createDirectories(dirTarget);
+        assertFalse(DlcDcFormatUtil.writeGeneric(dirTarget, replacement));
+        assertFalse(DlcDcFormatUtil.writeGenericFresh(dirTarget, replacement));
+    }
 }

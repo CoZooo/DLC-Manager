@@ -7,16 +7,24 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.DosFileAttributeView;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFilePermission;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 public final class DlcDcFormatUtil {
+    private static final Logger LOGGER = Logger.getLogger(DlcDcFormatUtil.class.getName());
     public static final String DC_EXTENSION = ".dc";
     public static final String FOLDER_METADATA_FILE_NAME = "_metadata.dc";
     private static final Set<String> DOWNLOAD_KEYS = Set.of(
@@ -123,6 +131,17 @@ public final class DlcDcFormatUtil {
         return writeDocument(path, obj, false);
     }
 
+    public static boolean writeGenericFresh(Path path, JsonObject obj) {
+        if (path == null || obj == null) return false;
+        try {
+            writeDocumentText(path, DcDocuments.fromJson(obj));
+            return true;
+        } catch (IOException | IllegalArgumentException | IllegalStateException e) {
+            LOGGER.log(Level.WARNING, "Failed to write fresh DC document to " + path + ": " + e.getMessage(), e);
+            return false;
+        }
+    }
+
     private static boolean writeDocument(Path path, JsonObject value, boolean structured) {
         if (path == null || value == null) return false;
         try {
@@ -134,10 +153,114 @@ public final class DlcDcFormatUtil {
                 document.root().entrySet().clear();
                 for (var entry : value.entrySet()) document.root().add(entry.getKey(), entry.getValue().deepCopy());
             }
-            DcDocuments.write(path, document);
+            writeDocumentText(path, document);
             return true;
-        } catch (IOException | IllegalArgumentException | IllegalStateException ignored) {
+        } catch (IOException | IllegalArgumentException | IllegalStateException e) {
+            LOGGER.log(Level.WARNING, "Failed to write DC document to " + path + ": " + e.getMessage(), e);
             return false;
+        }
+    }
+
+    private static void writeDocumentText(Path path, DcDocument document) throws IOException {
+        String text = DcDocuments.writeText(document);
+        try {
+            DcDocuments.write(path, document);
+        } catch (IOException primaryError) {
+            try {
+                writeTextAtomically(path, text);
+            } catch (IOException fallbackError) {
+                fallbackError.addSuppressed(primaryError);
+                throw fallbackError;
+            }
+        }
+    }
+
+    private static void writeTextAtomically(Path path, String text) throws IOException {
+        Path target = path.toAbsolutePath().normalize();
+        if (Files.isSymbolicLink(target)) {
+            target = target.toRealPath();
+        }
+        if (Files.isDirectory(target)) {
+            throw new IOException("Target path is a directory: " + target);
+        }
+        Path parent = target.getParent();
+        if (parent != null) {
+            Files.createDirectories(parent);
+        }
+        Path temp = Files.createTempFile(parent, ".dlc-", ".tmp");
+        try {
+            Files.writeString(temp, text, StandardCharsets.UTF_8);
+            copyWritablePosixPermissions(target, temp);
+            moveReplacingTarget(temp, target, text);
+        } finally {
+            try {
+                Files.deleteIfExists(temp);
+            } catch (IOException ignored) {
+            }
+        }
+    }
+
+    private static void copyWritablePosixPermissions(Path source, Path destination) {
+        if (!Files.exists(source)) {
+            return;
+        }
+        try {
+            PosixFileAttributeView sourceView = Files.getFileAttributeView(source, PosixFileAttributeView.class);
+            PosixFileAttributeView destView = Files.getFileAttributeView(destination, PosixFileAttributeView.class);
+            if (sourceView != null && destView != null) {
+                Set<PosixFilePermission> permissions = sourceView.readAttributes().permissions();
+                if (permissions.contains(PosixFilePermission.OWNER_WRITE)) {
+                    destView.setPermissions(permissions);
+                }
+            }
+        } catch (IOException | UnsupportedOperationException | SecurityException ignored) {
+        }
+    }
+
+    private static void moveReplacingTarget(Path temp, Path target, String text) throws IOException {
+        try {
+            Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            return;
+        } catch (IOException ignored) {
+        }
+        try {
+            Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException moveError) {
+            clearReadOnlyAttribute(target);
+            try {
+                Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
+            } catch (IOException retryError) {
+                try {
+                    Files.writeString(target, text, StandardCharsets.UTF_8);
+                } catch (IOException directError) {
+                    directError.addSuppressed(retryError);
+                    directError.addSuppressed(moveError);
+                    throw directError;
+                }
+            }
+        }
+    }
+
+    private static void clearReadOnlyAttribute(Path target) {
+        if (!Files.exists(target)) {
+            return;
+        }
+        try {
+            DosFileAttributeView dosView = Files.getFileAttributeView(target, DosFileAttributeView.class);
+            if (dosView != null) {
+                dosView.setReadOnly(false);
+            }
+        } catch (IOException | UnsupportedOperationException | SecurityException ignored) {
+        }
+        try {
+            PosixFileAttributeView posixView = Files.getFileAttributeView(target, PosixFileAttributeView.class);
+            if (posixView != null) {
+                Set<PosixFilePermission> permissions = new HashSet<>(posixView.readAttributes().permissions());
+                if (permissions.add(PosixFilePermission.OWNER_WRITE)) {
+                    posixView.setPermissions(permissions);
+                }
+            }
+        } catch (IOException | UnsupportedOperationException | SecurityException ignored) {
         }
     }
 

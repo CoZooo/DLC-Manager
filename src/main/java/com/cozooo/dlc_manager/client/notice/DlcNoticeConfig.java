@@ -5,10 +5,13 @@ import com.cozooo.dlc_manager.core.DlcDcConfigIO;
 import com.cozooo.dlc_manager.core.DlcPaths;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonPrimitive;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -77,6 +80,7 @@ public class DlcNoticeConfig {
     }
 
     private Path path;
+    private Path dlcRoot;
     private boolean exists;
     private boolean noticeEnabled = true;
     private boolean neverShow = false;
@@ -96,6 +100,8 @@ public class DlcNoticeConfig {
         DlcNoticeConfig config = new DlcNoticeConfig();
         Path resolvedPath = migrateLegacyPath(path);
         config.path = resolvedPath;
+        Path configuredRoot = DlcNoticeStateStore.resolveDlcRoot();
+        config.dlcRoot = configuredRoot != null ? configuredRoot : (resolvedPath != null ? resolvedPath.getParent() : null);
         if (resolvedPath == null || !Files.exists(resolvedPath)) {
             config.noticeEnabled = false;
             config.exists = false;
@@ -108,7 +114,7 @@ public class DlcNoticeConfig {
             return config;
         }
         config.noticeEnabled = getBoolean(obj, "isNoticeEnabled", true);
-        config.neverShow = getBoolean(obj, "neverShow", false);
+        config.neverShow = config.dlcRoot != null && DlcNoticeStateStore.isNeverShow(config.dlcRoot);
         config.showFrequency = ShowFrequency.fromString(getString(obj, "ShowFrequency"));
         config.title.values.putAll(readLocalized(DlcDcConfigIO.getObjectIgnoreCase(obj, "Title")));
         JsonObject subheadObj = DlcDcConfigIO.getObjectIgnoreCase(obj, "Subhead");
@@ -125,23 +131,30 @@ public class DlcNoticeConfig {
         if (path == null || !exists || !Files.exists(path)) {
             return;
         }
-        JsonObject obj = new JsonObject();
-        obj.addProperty("isNoticeEnabled", noticeEnabled);
-        obj.addProperty("neverShow", neverShow);
-        obj.addProperty("ShowFrequency", showFrequency.getKey());
-        obj.add("Title", writeLocalized(title));
-        JsonObject subheadObj = new JsonObject();
-        subheadObj.addProperty("enabled", subhead.enabled);
-        JsonObject subheadText = writeLocalized(subhead.text);
-        for (Map.Entry<String, JsonElement> entry : subheadText.entrySet()) {
-            subheadObj.add(entry.getKey(), entry.getValue());
+        JsonObject existing = DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.GENERIC);
+        if (existing == null) {
+            return;
         }
-        obj.add("Subhead", subheadObj);
+        JsonObject obj = existing.deepCopy();
+        putPreservingKey(obj, "isNoticeEnabled", new JsonPrimitive(noticeEnabled));
+        putPreservingKey(obj, "ShowFrequency", new JsonPrimitive(showFrequency.getKey()));
+        mergeLocalizedSection(obj, "Title", title, false);
+        JsonObject existingSubhead = DlcDcConfigIO.getObjectIgnoreCase(obj, "Subhead");
+        JsonObject subheadObj = existingSubhead != null ? existingSubhead.deepCopy() : new JsonObject();
+        putPreservingKey(subheadObj, "enabled", new JsonPrimitive(subhead.enabled));
+        mergeLocalizedKeys(subheadObj, subhead.text, true);
+        putPreservingKey(obj, "Subhead", subheadObj);
         if (!contentUrls.values.isEmpty()) {
-            obj.add("ContentUrl", writeLocalized(contentUrls));
+            mergeLocalizedSection(obj, "ContentUrl", contentUrls, false);
+        } else {
+            DlcDcConfigIO.removeIgnoreCase(obj, "ContentUrl");
         }
-        obj.add("Contents", writeLocalized(contents));
+        mergeLocalizedSection(obj, "Contents", contents, false);
         DlcDcConfigIO.write(path, obj, DlcDcConfigIO.Layout.GENERIC);
+    }
+
+    public Path getDlcRoot() {
+        return dlcRoot;
     }
 
     public boolean isNoticeEnabled() {
@@ -149,11 +162,28 @@ public class DlcNoticeConfig {
     }
 
     public boolean isNeverShow() {
+        if (exists && dlcRoot != null) {
+            return DlcNoticeStateStore.isNeverShow(dlcRoot);
+        }
         return neverShow;
+    }
+
+    public boolean persistNeverShow(boolean neverShow) {
+        if (!exists || dlcRoot == null) {
+            return false;
+        }
+        boolean written = DlcNoticeStateStore.setNeverShow(dlcRoot, neverShow);
+        if (written) {
+            this.neverShow = neverShow;
+        }
+        return written;
     }
 
     public void setNeverShow(boolean neverShow) {
         this.neverShow = neverShow;
+        if (exists && dlcRoot != null) {
+            DlcNoticeStateStore.setNeverShow(dlcRoot, neverShow);
+        }
     }
 
 
@@ -261,6 +291,44 @@ public class DlcNoticeConfig {
             obj.addProperty(entry.getKey(), entry.getValue());
         }
         return obj;
+    }
+
+    private static void mergeLocalizedSection(JsonObject parent, String sectionKey, LocalizedText text, boolean preserveEnabled) {
+        JsonObject existing = DlcDcConfigIO.getObjectIgnoreCase(parent, sectionKey);
+        JsonObject sectionObj = existing != null ? existing.deepCopy() : new JsonObject();
+        mergeLocalizedKeys(sectionObj, text, preserveEnabled);
+        putPreservingKey(parent, sectionKey, sectionObj);
+    }
+
+    private static void mergeLocalizedKeys(JsonObject target, LocalizedText text, boolean preserveEnabled) {
+        Map<String, String> desired = text.getValues();
+        List<String> keys = new ArrayList<>(target.keySet());
+        for (String existingKey : keys) {
+            if (preserveEnabled && "enabled".equalsIgnoreCase(existingKey)) {
+                continue;
+            }
+            String normalized = DlcDcConfigIO.normalizeLangKey(existingKey);
+            if (!desired.containsKey(normalized)) {
+                target.remove(existingKey);
+            }
+        }
+        for (Map.Entry<String, String> entry : desired.entrySet()) {
+            putPreservingKey(target, entry.getKey(), new JsonPrimitive(entry.getValue()));
+        }
+    }
+
+    private static void putPreservingKey(JsonObject obj, String canonicalKey, JsonElement value) {
+        if (obj.has(canonicalKey)) {
+            obj.add(canonicalKey, value);
+            return;
+        }
+        for (String candidate : obj.keySet()) {
+            if (candidate != null && candidate.equalsIgnoreCase(canonicalKey)) {
+                obj.add(candidate, value);
+                return;
+            }
+        }
+        obj.add(canonicalKey, value);
     }
 
     private static boolean getBoolean(JsonObject obj, String key, boolean fallback) {

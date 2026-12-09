@@ -67,4 +67,16 @@ class DlcFirstRunStoreTest {
         assertFalse(Files.exists(dlcRoot.resolve("ShownOnFirstRun")));
         assertTrue(DlcFirstRunStore.wasShown(dlcRoot, store));
     }
+
+    @Test
+    void recoversWhenFirstRunStoreFileIsCorrupted() throws Exception {
+        Path dlcRoot = tempDir.resolve("instance").resolve("dlc");
+        Path store = tempDir.resolve("user").resolve("state").resolve("first-run.dc");
+        Files.createDirectories(store.getParent());
+        Files.writeString(store, "shown = \"unterminated\n");
+
+        assertFalse(DlcFirstRunStore.wasShown(dlcRoot, store));
+        assertTrue(DlcFirstRunStore.markShown(dlcRoot, store));
+        assertTrue(DlcFirstRunStore.wasShown(dlcRoot, store));
+    }
 }

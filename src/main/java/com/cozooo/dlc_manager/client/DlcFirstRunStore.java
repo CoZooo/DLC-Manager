@@ -2,6 +2,7 @@ package com.cozooo.dlc_manager.client;
 
 import com.cozooo.dlc_manager.core.DlcConfig;
 import com.cozooo.dlc_manager.core.DlcDcConfigIO;
+import com.cozooo.dlc_manager.core.DlcDcFormatUtil;
 import com.cozooo.dlc_manager.core.DlcPaths;
 import com.cozooo.dlc_manager.core.DlcUserPaths;
 import com.google.gson.JsonArray;
@@ -13,11 +14,15 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashSet;
 import java.util.Set;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 public final class DlcFirstRunStore {
+    private static final Logger LOGGER = Logger.getLogger(DlcFirstRunStore.class.getName());
     private static final String STORE_FILE = "first-run.dc";
     private static final String LEGACY_MARKER = "ShownOnFirstRun";
     private static final String SHOWN_KEY = "shown";
+    private static final Object LOCK = new Object();
 
     private DlcFirstRunStore() {
     }
@@ -34,12 +39,14 @@ public final class DlcFirstRunStore {
         if (dlcRoot == null || storePath == null) {
             return false;
         }
-        String key = keyFor(dlcRoot);
-        if (clearLegacyMarker(dlcRoot)) {
-            markShown(dlcRoot, storePath);
-            return true;
+        synchronized (LOCK) {
+            String key = keyFor(dlcRoot);
+            if (clearLegacyMarker(dlcRoot)) {
+                markShown(dlcRoot, storePath);
+                return true;
+            }
+            return readKeys(storePath).contains(key);
         }
-        return readKeys(storePath).contains(key);
     }
 
     public static boolean markShown(Path dlcRoot) {
@@ -50,26 +57,39 @@ public final class DlcFirstRunStore {
         if (dlcRoot == null || storePath == null) {
             return false;
         }
-        clearLegacyMarker(dlcRoot);
-        String key = keyFor(dlcRoot);
-        Set<String> keys = readKeys(storePath);
-        if (!keys.add(key)) {
-            return true;
-        }
-        JsonObject object = new JsonObject();
-        JsonArray shown = new JsonArray();
-        for (String existing : keys) {
-            shown.add(existing);
-        }
-        object.add(SHOWN_KEY, shown);
-        try {
-            Path parent = storePath.getParent();
-            if (parent != null) {
-                Files.createDirectories(parent);
+        synchronized (LOCK) {
+            clearLegacyMarker(dlcRoot);
+            String key = keyFor(dlcRoot);
+            boolean readable = !Files.exists(storePath) || DlcDcConfigIO.read(storePath, DlcDcConfigIO.Layout.GENERIC) != null;
+            Set<String> keys = readKeys(storePath);
+            if (!keys.add(key) && readable && Files.exists(storePath)) {
+                return true;
             }
-            return DlcDcConfigIO.write(storePath, object, DlcDcConfigIO.Layout.GENERIC);
-        } catch (IOException ignored) {
-            return false;
+            JsonObject object = new JsonObject();
+            JsonArray shown = new JsonArray();
+            for (String existing : keys) {
+                shown.add(existing);
+            }
+            object.add(SHOWN_KEY, shown);
+            try {
+                Path parent = storePath.getParent();
+                if (parent != null) {
+                    Files.createDirectories(parent);
+                }
+                if (DlcDcConfigIO.write(storePath, object, DlcDcConfigIO.Layout.GENERIC)) {
+                    return true;
+                }
+                if (Files.exists(storePath)
+                    && DlcDcConfigIO.read(storePath, DlcDcConfigIO.Layout.GENERIC) == null
+                    && DlcDcFormatUtil.writeGenericFresh(storePath, object)) {
+                    return true;
+                }
+                LOGGER.log(Level.WARNING, "Failed to persist first-run state to {0}", storePath);
+                return false;
+            } catch (IOException e) {
+                LOGGER.log(Level.WARNING, "Failed to persist first-run state to " + storePath + ": " + e.getMessage(), e);
+                return false;
+            }
         }
     }
 

@@ -5,8 +5,15 @@ import com.cozooo.dlc_manager.client.notice.DlcNoticeConfig;
 public final class DlcNoticeRuntime {
     private static boolean shownOnGameLaunch = false;
     private static boolean shownOnManagerOpen = false;
+    private static boolean shownOnceInSession = false;
 
     private DlcNoticeRuntime() {
+    }
+
+    public static void resetSessionState() {
+        shownOnGameLaunch = false;
+        shownOnManagerOpen = false;
+        shownOnceInSession = false;
     }
 
     public static DlcNoticeConfig consumeTitleNoticeConfig() {
@@ -40,11 +47,11 @@ public final class DlcNoticeRuntime {
             return config;
         }
         if (config.getShowFrequency() == DlcNoticeConfig.ShowFrequency.ONCE) {
-            if (config.isNeverShow()) {
+            if (shownOnceInSession) {
                 return null;
             }
-            config.setNeverShow(true);
-            config.save();
+            shownOnceInSession = true;
+            config.persistNeverShow(true);
             return config;
         }
         return null;

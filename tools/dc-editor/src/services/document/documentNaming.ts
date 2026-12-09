@@ -1,16 +1,31 @@
-import { EditorDocument, EditorTargetVersion, StructuredModel } from "../../models/editor";
+import { DocumentType, EditorDocument, EditorTargetVersion, StructuredModel } from "../../models/editor";
 import { getDocumentSchemas } from "../../schemas/versionedSchemas";
+
+const FIXED_DOCUMENT_FILE_NAMES: Partial<Record<DocumentType, string>> = {
+  notice: "notice.dc",
+  required_notice: "notice.dc",
+  version: "version.dc",
+  config: "config.dc",
+  update: "update.dc",
+  pack: "pack.dc",
+  folder_metadata: "_metadata.dc"
+};
 
 function readIdentifier(model: StructuredModel | null): string {
   const identifier = model?.basic?.identifier;
   return typeof identifier === "string" ? identifier.trim() : "";
 }
 
+export function fixedDocumentFileName(type: DocumentType): string | undefined {
+  return FIXED_DOCUMENT_FILE_NAMES[type];
+}
+
+export function isFixedFileNameDocument(type: DocumentType): boolean {
+  return FIXED_DOCUMENT_FILE_NAMES[type] !== undefined;
+}
+
 export function effectiveDocumentName(document: Pick<EditorDocument, "type" | "name">): string {
-  if (document.type === "folder_metadata") return "_metadata.dc";
-  if (document.type === "pack") return "pack.dc";
-  if (document.type === "config") return "config.dc";
-  return document.name;
+  return fixedDocumentFileName(document.type) ?? document.name;
 }
 
 export function documentSavePath(path: string | undefined, name: string): string | undefined {
@@ -24,12 +39,14 @@ export function deriveDocumentNaming(
   model: StructuredModel | null,
   version: EditorTargetVersion = "5.0"
 ): Pick<EditorDocument, "name" | "lastIdentifier"> {
+  const fixedName = fixedDocumentFileName(document.type);
+  if (fixedName) return { name: fixedName };
   const name = effectiveDocumentName(document);
   const schema = getDocumentSchemas(version)[document.type];
   const hasIdentifier = schema.sections.some((section) =>
     section.key === "basic" && section.fields.some((field) => field.key === "identifier")
   );
-  if (document.type === "pack" || !hasIdentifier) return { name };
+  if (!hasIdentifier) return { name };
   const previousIdentifier = document.lastIdentifier ?? readIdentifier(document.structuredModel);
   const identifier = readIdentifier(model);
   const followsIdentifier = name === schema.defaultFileName

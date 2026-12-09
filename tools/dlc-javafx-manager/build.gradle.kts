@@ -72,6 +72,7 @@ val reusedCommonJavaFiles = listOf(
     "com/cozooo/dlc_manager/client/helper/DlcFileOpsHelperClient.java",
     "com/cozooo/dlc_manager/client/notice/DlcNoticeConfig.java",
     "com/cozooo/dlc_manager/client/notice/DlcNoticeRuntime.java",
+    "com/cozooo/dlc_manager/client/notice/DlcNoticeStateStore.java",
     "com/cozooo/dlc_manager/client/pack/DlcPackArchive.java",
     "com/cozooo/dlc_manager/client/pack/DlcPackCFResolver.java",
     "com/cozooo/dlc_manager/client/pack/DlcPackDcFiles.java",
@@ -160,6 +161,7 @@ val reusedCommonJavaFiles = listOf(
     "com/cozooo/dlc_manager/core/DlcTmpPaths.java",
     "com/cozooo/dlc_manager/core/DlcTooltipLoader.java",
     "com/cozooo/dlc_manager/core/DlcType.java",
+    "com/cozooo/dlc_manager/core/DlcUserPaths.java",
     "com/cozooo/dlc_manager/platform/DlcPlatformServices.java",
     "com/cozooo/dlc_manager/platform/PlatformServices.java",
 )

@@ -28,7 +28,8 @@ import java.util.concurrent.CompletableFuture;
 public final class DlcFxNoticeOverlay {
     private final Scene scene;
     private final DlcNoticeConfig config;
-    private final Runnable onSaved;
+    private final boolean allowNeverShow;
+    private final Runnable onClosed;
     private StackPane overlay;
     private Label titleLabel;
     private Label subheadLabel;
@@ -38,13 +39,18 @@ public final class DlcFxNoticeOverlay {
     private CompletableFuture<String> contentFuture;
 
     public DlcFxNoticeOverlay(Scene scene, DlcNoticeConfig config) {
-        this(scene, config, null);
+        this(scene, config, true, null);
     }
 
-    public DlcFxNoticeOverlay(Scene scene, DlcNoticeConfig config, Runnable onSaved) {
+    public DlcFxNoticeOverlay(Scene scene, DlcNoticeConfig config, Runnable onClosed) {
+        this(scene, config, false, onClosed);
+    }
+
+    public DlcFxNoticeOverlay(Scene scene, DlcNoticeConfig config, boolean allowNeverShow, Runnable onClosed) {
         this.scene = scene;
         this.config = config;
-        this.onSaved = onSaved;
+        this.allowNeverShow = allowNeverShow;
+        this.onClosed = onClosed;
     }
 
     public void show() {
@@ -103,22 +109,27 @@ public final class DlcFxNoticeOverlay {
 
     private Node footer() {
         CheckBox neverShow = new CheckBox(DlcFxI18n.tr("dlc_manager.notice.never_show"));
-        boolean showNever = config.getShowFrequency() != DlcNoticeConfig.ShowFrequency.ONCE;
+        boolean showNever = allowNeverShow && config.getShowFrequency() != DlcNoticeConfig.ShowFrequency.ONCE;
         neverShow.setVisible(showNever);
         neverShow.setManaged(showNever);
         neverShow.setSelected(config.isNeverShow());
+        neverShow.setOnAction(event -> {
+            if (!showNever) {
+                return;
+            }
+            boolean selected = neverShow.isSelected();
+            if (!config.persistNeverShow(selected)) {
+                neverShow.setSelected(config.isNeverShow());
+            }
+        });
 
         Button read = new Button(DlcFxI18n.tr("dlc_manager.notice.read"));
         DlcFxStyle.primary(read);
         read.setOnAction(event -> {
-            if (showNever) {
-                config.setNeverShow(neverShow.isSelected());
-                config.save();
-                if (onSaved != null) {
-                    onSaved.run();
-                }
-            }
             close();
+            if (onClosed != null) {
+                onClosed.run();
+            }
         });
 
         Region spacer = new Region();

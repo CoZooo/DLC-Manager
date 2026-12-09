@@ -5,6 +5,7 @@ import com.cozooo.dlc_manager.core.DlcDcConfigIO
 import com.cozooo.dlc_manager.core.DlcPaths
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
+import com.google.gson.JsonPrimitive
 import java.net.HttpURLConnection
 import java.net.URI
 import java.nio.charset.StandardCharsets
@@ -78,6 +79,7 @@ class DlcNoticeConfig {
     }
 
     private var path: Path? = null
+    private var dlcRoot: Path? = null
     private var exists = false
     private var noticeEnabled = true
     private var neverShow = false
@@ -94,35 +96,57 @@ class DlcNoticeConfig {
         if (noticePath == null || !exists || !Files.exists(noticePath)) {
             return
         }
-        val obj = JsonObject()
-        obj.addProperty("isNoticeEnabled", noticeEnabled)
-        obj.addProperty("neverShow", neverShow)
-        obj.addProperty("ShowFrequency", showFrequency.getKey())
-        obj.add("Title", writeLocalized(title))
-        val subheadObj = JsonObject()
-        subheadObj.addProperty("enabled", subhead.enabled)
-        val subheadText = writeLocalized(subhead.text)
-        for ((key, value) in subheadText.entrySet()) {
-            subheadObj.add(key, value)
-        }
-        obj.add("Subhead", subheadObj)
+        val existing = DlcDcConfigIO.read(noticePath, DlcDcConfigIO.Layout.GENERIC) ?: return
+        val obj = existing.deepCopy()
+        putPreservingKey(obj, "isNoticeEnabled", JsonPrimitive(noticeEnabled))
+        putPreservingKey(obj, "ShowFrequency", JsonPrimitive(showFrequency.getKey()))
+        mergeLocalizedSection(obj, "Title", title, false)
+        val existingSubhead = DlcDcConfigIO.getObjectIgnoreCase(obj, "Subhead")
+        val subheadObj = existingSubhead?.deepCopy() ?: JsonObject()
+        putPreservingKey(subheadObj, "enabled", JsonPrimitive(subhead.enabled))
+        mergeLocalizedKeys(subheadObj, subhead.text, true)
+        putPreservingKey(obj, "Subhead", subheadObj)
         if (contentUrls.getValues().isNotEmpty()) {
-            obj.add("ContentUrl", writeLocalized(contentUrls))
+            mergeLocalizedSection(obj, "ContentUrl", contentUrls, false)
+        } else {
+            DlcDcConfigIO.removeIgnoreCase(obj, "ContentUrl")
         }
-        obj.add("Contents", writeLocalized(contents))
+        mergeLocalizedSection(obj, "Contents", contents, false)
         DlcDcConfigIO.write(noticePath, obj, DlcDcConfigIO.Layout.GENERIC)
     }
+
+    fun getDlcRoot(): Path? = dlcRoot
 
     fun isNoticeEnabled(): Boolean {
         return noticeEnabled
     }
 
     fun isNeverShow(): Boolean {
+        val root = dlcRoot
+        if (exists && root != null) {
+            return DlcNoticeStateStore.isNeverShow(root)
+        }
         return neverShow
+    }
+
+    fun persistNeverShow(neverShow: Boolean): Boolean {
+        val root = dlcRoot
+        if (!exists || root == null) {
+            return false
+        }
+        val written = DlcNoticeStateStore.setNeverShow(root, neverShow)
+        if (written) {
+            this.neverShow = neverShow
+        }
+        return written
     }
 
     fun setNeverShow(neverShow: Boolean) {
         this.neverShow = neverShow
+        val root = dlcRoot
+        if (exists && root != null) {
+            DlcNoticeStateStore.setNeverShow(root, neverShow)
+        }
     }
 
     fun getShowFrequency(): ShowFrequency {
@@ -209,6 +233,7 @@ class DlcNoticeConfig {
             val config = DlcNoticeConfig()
             val resolvedPath = migrateLegacyPath(path)
             config.path = resolvedPath
+            config.dlcRoot = DlcNoticeStateStore.resolveDlcRoot() ?: resolvedPath?.parent
             if (resolvedPath == null || !Files.exists(resolvedPath)) {
                 config.noticeEnabled = false
                 config.exists = false
@@ -221,7 +246,7 @@ class DlcNoticeConfig {
                 return config
             }
             config.noticeEnabled = getBoolean(obj, "isNoticeEnabled", true)
-            config.neverShow = getBoolean(obj, "neverShow", false)
+            config.neverShow = config.dlcRoot?.let { DlcNoticeStateStore.isNeverShow(it) } ?: false
             config.showFrequency = ShowFrequency.fromString(getString(obj, "ShowFrequency"))
             config.title.getValues().putAll(readLocalized(DlcDcConfigIO.getObjectIgnoreCase(obj, "Title")))
             val subheadObj = DlcDcConfigIO.getObjectIgnoreCase(obj, "Subhead")
@@ -304,6 +329,44 @@ class DlcNoticeConfig {
                 obj.addProperty(key, value)
             }
             return obj
+        }
+
+        private fun mergeLocalizedSection(parent: JsonObject, sectionKey: String, text: LocalizedText, preserveEnabled: Boolean) {
+            val existing = DlcDcConfigIO.getObjectIgnoreCase(parent, sectionKey)
+            val sectionObj = existing?.deepCopy() ?: JsonObject()
+            mergeLocalizedKeys(sectionObj, text, preserveEnabled)
+            putPreservingKey(parent, sectionKey, sectionObj)
+        }
+
+        private fun mergeLocalizedKeys(target: JsonObject, text: LocalizedText, preserveEnabled: Boolean) {
+            val desired = text.getValues()
+            val keys = ArrayList(target.keySet())
+            for (existingKey in keys) {
+                if (preserveEnabled && existingKey.equals("enabled", ignoreCase = true)) {
+                    continue
+                }
+                val normalized = DlcDcConfigIO.normalizeLangKey(existingKey)
+                if (!desired.containsKey(normalized)) {
+                    target.remove(existingKey)
+                }
+            }
+            for ((key, value) in desired) {
+                putPreservingKey(target, key, JsonPrimitive(value))
+            }
+        }
+
+        private fun putPreservingKey(obj: JsonObject, canonicalKey: String, value: JsonElement) {
+            if (obj.has(canonicalKey)) {
+                obj.add(canonicalKey, value)
+                return
+            }
+            for (candidate in obj.keySet()) {
+                if (candidate != null && candidate.equals(canonicalKey, ignoreCase = true)) {
+                    obj.add(candidate, value)
+                    return
+                }
+            }
+            obj.add(canonicalKey, value)
         }
 
         private fun getBoolean(obj: JsonObject, key: String, fallback: Boolean): Boolean {

@@ -2,6 +2,7 @@ package com.cozooo.dlc_manager.client
 
 import com.cozooo.dlc_manager.core.DlcConfig
 import com.cozooo.dlc_manager.core.DlcDcConfigIO
+import com.cozooo.dlc_manager.core.DlcDcFormatUtil
 import com.cozooo.dlc_manager.core.DlcPaths
 import com.cozooo.dlc_manager.core.DlcUserPaths
 import com.google.gson.JsonArray
@@ -9,11 +10,15 @@ import com.google.gson.JsonObject
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.logging.Level
+import java.util.logging.Logger
 
 object DlcFirstRunStore {
+    private val logger: Logger = Logger.getLogger(DlcFirstRunStore::class.java.name)
     private const val STORE_FILE = "first-run.dc"
     private const val LEGACY_MARKER = "ShownOnFirstRun"
     private const val SHOWN_KEY = "shown"
+    private val lock = Any()
 
     @JvmStatic
     fun defaultStorePath(): Path = DlcUserPaths.stateFile(STORE_FILE)
@@ -24,12 +29,14 @@ object DlcFirstRunStore {
     @JvmStatic
     fun wasShown(dlcRoot: Path?, storePath: Path?): Boolean {
         if (dlcRoot == null || storePath == null) return false
-        val key = keyFor(dlcRoot)
-        if (clearLegacyMarker(dlcRoot)) {
-            markShown(dlcRoot, storePath)
-            return true
+        synchronized(lock) {
+            val key = keyFor(dlcRoot)
+            if (clearLegacyMarker(dlcRoot)) {
+                markShown(dlcRoot, storePath)
+                return true
+            }
+            return readKeys(storePath).contains(key)
         }
-        return readKeys(storePath).contains(key)
     }
 
     @JvmStatic
@@ -38,21 +45,35 @@ object DlcFirstRunStore {
     @JvmStatic
     fun markShown(dlcRoot: Path?, storePath: Path?): Boolean {
         if (dlcRoot == null || storePath == null) return false
-        clearLegacyMarker(dlcRoot)
-        val key = keyFor(dlcRoot)
-        val keys = readKeys(storePath)
-        if (!keys.add(key)) return true
-        val objectValue = JsonObject()
-        val shown = JsonArray()
-        for (existing in keys) {
-            shown.add(existing)
-        }
-        objectValue.add(SHOWN_KEY, shown)
-        return try {
-            storePath.parent?.let { Files.createDirectories(it) }
-            DlcDcConfigIO.write(storePath, objectValue, DlcDcConfigIO.Layout.GENERIC)
-        } catch (_: IOException) {
-            false
+        synchronized(lock) {
+            clearLegacyMarker(dlcRoot)
+            val key = keyFor(dlcRoot)
+            val readable = !Files.exists(storePath) || DlcDcConfigIO.read(storePath, DlcDcConfigIO.Layout.GENERIC) != null
+            val keys = readKeys(storePath)
+            if (!keys.add(key) && readable && Files.exists(storePath)) return true
+            val objectValue = JsonObject()
+            val shown = JsonArray()
+            for (existing in keys) {
+                shown.add(existing)
+            }
+            objectValue.add(SHOWN_KEY, shown)
+            return try {
+                storePath.parent?.let { Files.createDirectories(it) }
+                if (DlcDcConfigIO.write(storePath, objectValue, DlcDcConfigIO.Layout.GENERIC)) {
+                    return true
+                }
+                if (Files.exists(storePath) &&
+                    DlcDcConfigIO.read(storePath, DlcDcConfigIO.Layout.GENERIC) == null &&
+                    DlcDcFormatUtil.writeGenericFresh(storePath, objectValue)
+                ) {
+                    return true
+                }
+                logger.log(Level.WARNING, "Failed to persist first-run state to {0}", storePath)
+                false
+            } catch (e: IOException) {
+                logger.log(Level.WARNING, "Failed to persist first-run state to $storePath: ${e.message}", e)
+                false
+            }
         }
     }
 

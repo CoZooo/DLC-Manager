@@ -21,7 +21,12 @@ import {
 } from "../schemas/versionedSchemas";
 import { EditorBackend } from "../services/backend/EditorBackend";
 import { LocalBackend } from "../services/backend/LocalBackend";
-import { deriveDocumentNaming, documentSavePath, effectiveDocumentName } from "../services/document/documentNaming";
+import {
+  deriveDocumentNaming,
+  documentSavePath,
+  effectiveDocumentName,
+  isFixedFileNameDocument
+} from "../services/document/documentNaming";
 import { formatPresetListFieldsInRaw, serializeStructuredDocumentWithPreservedRaw } from "../services/document/simpleDc";
 import { EDITOR_LOCALE_STORAGE_KEY, EditorLocale, t, translateStaticText } from "../i18n/editorI18n";
 
@@ -112,11 +117,23 @@ function loadPersistedState(): PersistedAppState | null {
     const activeView = isEditorViewValue(parsed.activeView) ? parsed.activeView : "form";
     const sidebarVisible = typeof parsed.sidebarVisible === "boolean" ? parsed.sidebarVisible : true;
     const legacyDocument = (parsed as { document?: EditorDocument | null }).document;
-    const documents = Array.isArray(parsed.documents)
+    const rawDocuments = Array.isArray(parsed.documents)
       ? parsed.documents.filter((item) => item && isDocumentTypeValue(item.type))
       : legacyDocument && isDocumentTypeValue(legacyDocument.type)
         ? [legacyDocument]
         : [];
+    const documents = rawDocuments.map((item) => {
+      const normalizedName = effectiveDocumentName(item);
+      const normalizedOriginalName = effectiveDocumentName({
+        type: item.type,
+        name: item.originalName ?? item.name
+      });
+      return {
+        ...item,
+        name: normalizedName,
+        originalName: normalizedOriginalName
+      };
+    });
     const activeDocumentId = typeof parsed.activeDocumentId === "string"
       ? parsed.activeDocumentId
       : documents[0]?.id ?? null;
@@ -250,7 +267,7 @@ function buildDocument(
   source: "new" | "imported",
   path?: string
 ): EditorDocument {
-  const documentName = type === "folder_metadata" ? "_metadata.dc" : type === "pack" ? "pack.dc" : name;
+  const documentName = effectiveDocumentName({ type, name });
   return {
     id: makeDocumentId(),
     name: documentName,
@@ -278,15 +295,22 @@ function snapshotDocument(document: EditorDocument): DocumentHistoryEntry {
 }
 
 function restoreDocumentSnapshot(document: EditorDocument, snapshot: DocumentHistoryEntry): EditorDocument {
-  const originalName = document.originalName ?? document.name;
+  const originalName = effectiveDocumentName({
+    type: document.type,
+    name: document.originalName ?? document.name
+  });
+  const restoredName = effectiveDocumentName({
+    type: document.type,
+    name: snapshot.name
+  });
   return {
     ...document,
-    name: snapshot.name,
+    name: restoredName,
     lastIdentifier: snapshot.lastIdentifier,
     rawText: snapshot.rawText,
     structuredModel: snapshot.structuredModel ? structuredClone(snapshot.structuredModel) : null,
     structuredEnabled: snapshot.structuredEnabled,
-    isDirty: snapshot.rawText !== document.originalText || snapshot.name !== originalName
+    isDirty: snapshot.rawText !== document.originalText || restoredName !== originalName
   };
 }
 
@@ -474,7 +498,7 @@ export function App() {
             structuredModel: model,
             ...naming,
             isDirty: formattedRawText !== current.originalText || currentName !== (current.originalName ?? current.name),
-            issues: current.type === "pack" ? issues : [...issues, ...validateDocumentFileName(currentName)]
+            issues: isFixedFileNameDocument(current.type) ? issues : [...issues, ...validateDocumentFileName(currentName)]
           };
           const copy = [...previous];
           copy[index] = next;
@@ -724,7 +748,7 @@ export function App() {
   };
 
   const updateDocumentName = (name: string) => {
-    if (!editingDocument || editingDocument.type === "pack" || editingDocument.type === "folder_metadata") {
+    if (!editingDocument || isFixedFileNameDocument(editingDocument.type)) {
       return;
     }
     preserveStructuredDraftRef.current = editingDocument.id;
@@ -754,10 +778,12 @@ export function App() {
       rawText: nextRaw,
       ...naming,
       isDirty: nextRaw !== editingDocument.originalText || naming.name !== (editingDocument.originalName ?? editingDocument.name),
-      issues: [
-        ...editingDocument.issues.filter((issue) => issue.source !== "filename"),
-        ...validateDocumentFileName(naming.name)
-      ]
+      issues: isFixedFileNameDocument(editingDocument.type)
+        ? editingDocument.issues.filter((issue) => issue.source !== "filename")
+        : [
+            ...editingDocument.issues.filter((issue) => issue.source !== "filename"),
+            ...validateDocumentFileName(naming.name)
+          ]
     });
   };
 
@@ -822,7 +848,7 @@ export function App() {
       await saveCurrentDocument();
       return;
     }
-    const invalidDocument = documents.find((doc) => doc.type !== "pack" && validateDocumentFileName(effectiveDocumentName(doc)).some((issue) => issue.severity === "error"));
+    const invalidDocument = documents.find((doc) => !isFixedFileNameDocument(doc.type) && validateDocumentFileName(effectiveDocumentName(doc)).some((issue) => issue.severity === "error"));
     if (invalidDocument) {
       setActiveDocumentId(invalidDocument.id);
       setActiveView("validation");
@@ -1006,8 +1032,8 @@ export function App() {
                   schema={schema}
                   model={editingDocument.structuredModel}
                   enabled={editingDocument.structuredEnabled}
-                  fileName={editingDocument.type === "pack" || editingDocument.type === "folder_metadata" ? undefined : editingDocument.name}
-                  onFileNameChange={editingDocument.type === "pack" || editingDocument.type === "folder_metadata" ? undefined : updateDocumentName}
+                  fileName={isFixedFileNameDocument(editingDocument.type) ? undefined : editingDocument.name}
+                  onFileNameChange={isFixedFileNameDocument(editingDocument.type) ? undefined : updateDocumentName}
                   onChange={updateStructured}
                 />
               )}

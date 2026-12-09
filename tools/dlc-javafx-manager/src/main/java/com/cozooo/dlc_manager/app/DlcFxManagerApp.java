@@ -1016,15 +1016,7 @@ public final class DlcFxManagerApp extends Application {
                 DlcFxStyle.setStatus(DlcFxI18n.tr("dlc_manager.notice.unavailable"));
                 return;
             }
-            new com.cozooo.dlc_manager.ui.notice.DlcFxNoticeOverlay(scene(), config, () -> {
-                DlcFxStyle.setStatus(DlcFxI18n.tr("dlc_manager.config.saving"));
-                remoteConnection.runAsync(session -> {
-                    session.uploadFile(file.remotePath(), file.localPath());
-                    deleteQuietly(file.localPath());
-                    return true;
-                }, ok -> DlcFxStyle.setStatus(DlcFxI18n.tr("dlc_manager.config.saved")),
-                        err -> DlcFxStyle.setStatus(DlcFxI18n.tr("dlc_manager.status.failed", safeMessage(err))));
-            }).show();
+            new com.cozooo.dlc_manager.ui.notice.DlcFxNoticeOverlay(scene(), config, () -> deleteQuietly(file.localPath())).show();
         }, err -> DlcFxStyle.setStatus(DlcFxI18n.tr("dlc_manager.status.failed", safeMessage(err))));
     }
 

@@ -101,6 +101,7 @@ val sharedClasses = listOf(
     "client/download/DlcModrinthClient",
     "client/download/DlcSharedService",
     "client/helper/DlcFileOpsHelperClient",
+    "client/notice/DlcNoticeStateStore",
     "client/pack/DlcPackArchive",
     "client/pack/DlcPackCFResolver",
     "client/pack/DlcPackDcFiles",
@@ -167,6 +168,7 @@ val sharedClasses = listOf(
     "core/DlcTmpPaths",
     "core/DlcTooltipLoader",
     "core/DlcType",
+    "core/DlcUserPaths",
     "platform/DlcPlatformServices",
     "platform/PlatformServices",
 

@@ -96,7 +96,6 @@ export function createEmptyTemplate(type: DocumentType, version: EditorTargetVer
     case "notice":
       return [
         "isNoticeEnabled = false",
-        "neverShow = false",
         'ShowFrequency = "perlaunchmanager"',
         "",
         "[Title]",

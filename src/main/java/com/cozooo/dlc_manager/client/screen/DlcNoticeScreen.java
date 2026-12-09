@@ -31,7 +31,10 @@ public class DlcNoticeScreen extends DlcPageScreen {
         markdown(body, resolvedContents);
         if (config.getShowFrequency() != DlcNoticeConfig.ShowFrequency.ONCE) {
             footerLeading.setAttribute("style", "display:flex");
-            toggle(footerLeading, tr("dlc_manager.notice.never_show"), neverShow, value -> { neverShow = value; refreshPage(); });
+            toggle(footerLeading, tr("dlc_manager.notice.never_show"), neverShow, value -> {
+                neverShow = config.persistNeverShow(value) ? value : config.isNeverShow();
+                refreshPage();
+            });
         }
         primary(tr("dlc_manager.notice.read"), this::onClose);
         status(future == null ? "" : tr("dlc_manager.notice.loading"));
@@ -51,7 +54,6 @@ public class DlcNoticeScreen extends DlcPageScreen {
         }
     }
     @Override public void onClose() {
-        if (config.getShowFrequency() != DlcNoticeConfig.ShowFrequency.ONCE) { config.setNeverShow(neverShow); config.save(); }
         super.onClose();
     }
 }

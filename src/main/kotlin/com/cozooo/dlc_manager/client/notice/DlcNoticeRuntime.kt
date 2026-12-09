@@ -5,6 +5,14 @@ import com.cozooo.dlc_manager.client.notice.DlcNoticeConfig
 object DlcNoticeRuntime {
     private var shownOnGameLaunch = false
     private var shownOnManagerOpen = false
+    private var shownOnceInSession = false
+
+    @JvmStatic
+    fun resetSessionState() {
+        shownOnGameLaunch = false
+        shownOnManagerOpen = false
+        shownOnceInSession = false
+    }
 
     @JvmStatic
     fun consumeTitleNoticeConfig(): DlcNoticeConfig? {
@@ -39,11 +47,11 @@ object DlcNoticeRuntime {
             return config
         }
         if (config.getShowFrequency() == DlcNoticeConfig.ShowFrequency.ONCE) {
-            if (config.isNeverShow()) {
+            if (shownOnceInSession) {
                 return null
             }
-            config.setNeverShow(true)
-            config.save()
+            shownOnceInSession = true
+            config.persistNeverShow(true)
             return config
         }
         return null

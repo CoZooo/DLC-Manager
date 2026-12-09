@@ -6,12 +6,20 @@ import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonPrimitive
 import java.io.IOException
+import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.DosFileAttributeView
+import java.nio.file.attribute.PosixFileAttributeView
+import java.nio.file.attribute.PosixFilePermission
 import java.util.ArrayDeque
 import java.util.Locale
+import java.util.logging.Level
+import java.util.logging.Logger
 
 object DlcDcFormatUtil {
+    private val logger: Logger = Logger.getLogger(DlcDcFormatUtil::class.java.name)
     const val DC_EXTENSION: String = ".dc"
     const val FOLDER_METADATA_FILE_NAME: String = "_metadata.dc"
     private val downloadKeys = setOf(
@@ -99,6 +107,24 @@ object DlcDcFormatUtil {
     @JvmStatic
     fun writeGeneric(path: Path?, obj: JsonObject?): Boolean = writeDocument(path, obj, false)
 
+    @JvmStatic
+    fun writeGenericFresh(path: Path?, obj: JsonObject?): Boolean {
+        if (path == null || obj == null) return false
+        return try {
+            writeDocumentText(path, DcDocuments.fromJson(obj))
+            true
+        } catch (e: IOException) {
+            logger.log(Level.WARNING, "Failed to write fresh DC document to $path: ${e.message}", e)
+            false
+        } catch (e: IllegalArgumentException) {
+            logger.log(Level.WARNING, "Failed to write fresh DC document to $path: ${e.message}", e)
+            false
+        } catch (e: IllegalStateException) {
+            logger.log(Level.WARNING, "Failed to write fresh DC document to $path: ${e.message}", e)
+            false
+        }
+    }
+
     private fun writeDocument(path: Path?, value: JsonObject?, structured: Boolean): Boolean {
         if (path == null || value == null) return false
         return try {
@@ -111,14 +137,123 @@ object DlcDcFormatUtil {
                 document.root().entrySet().clear()
                 value.entrySet().forEach { (key, child) -> document.root().add(key, child.deepCopy()) }
             }
-            DcDocuments.write(path, document)
+            writeDocumentText(path, document)
             true
+        } catch (e: IOException) {
+            logger.log(Level.WARNING, "Failed to write DC document to $path: ${e.message}", e)
+            false
+        } catch (e: IllegalArgumentException) {
+            logger.log(Level.WARNING, "Failed to write DC document to $path: ${e.message}", e)
+            false
+        } catch (e: IllegalStateException) {
+            logger.log(Level.WARNING, "Failed to write DC document to $path: ${e.message}", e)
+            false
+        }
+    }
+
+    @Throws(IOException::class)
+    private fun writeDocumentText(path: Path, document: DcDocument) {
+        val text = DcDocuments.writeText(document)
+        try {
+            DcDocuments.write(path, document)
+        } catch (primaryError: IOException) {
+            try {
+                writeTextAtomically(path, text)
+            } catch (fallbackError: IOException) {
+                fallbackError.addSuppressed(primaryError)
+                throw fallbackError
+            }
+        }
+    }
+
+    @Throws(IOException::class)
+    private fun writeTextAtomically(path: Path, text: String) {
+        var target = path.toAbsolutePath().normalize()
+        if (Files.isSymbolicLink(target)) {
+            target = target.toRealPath()
+        }
+        if (Files.isDirectory(target)) {
+            throw IOException("Target path is a directory: $target")
+        }
+        val parent = target.parent
+        if (parent != null) {
+            Files.createDirectories(parent)
+        }
+        val temp = Files.createTempFile(parent, ".dlc-", ".tmp")
+        try {
+            Files.writeString(temp, text, StandardCharsets.UTF_8)
+            copyWritablePosixPermissions(target, temp)
+            moveReplacingTarget(temp, target, text)
+        } finally {
+            try {
+                Files.deleteIfExists(temp)
+            } catch (_: IOException) {
+            }
+        }
+    }
+
+    private fun copyWritablePosixPermissions(source: Path, destination: Path) {
+        if (!Files.exists(source)) return
+        try {
+            val sourceView = Files.getFileAttributeView(source, PosixFileAttributeView::class.java)
+            val destView = Files.getFileAttributeView(destination, PosixFileAttributeView::class.java)
+            if (sourceView != null && destView != null) {
+                val permissions = sourceView.readAttributes().permissions()
+                if (PosixFilePermission.OWNER_WRITE in permissions) {
+                    destView.setPermissions(permissions)
+                }
+            }
         } catch (_: IOException) {
-            false
-        } catch (_: IllegalArgumentException) {
-            false
-        } catch (_: IllegalStateException) {
-            false
+        } catch (_: UnsupportedOperationException) {
+        } catch (_: SecurityException) {
+        }
+    }
+
+    @Throws(IOException::class)
+    private fun moveReplacingTarget(temp: Path, target: Path, text: String) {
+        try {
+            Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            return
+        } catch (_: IOException) {
+        }
+        try {
+            Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING)
+        } catch (moveError: IOException) {
+            clearReadOnlyAttribute(target)
+            try {
+                Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING)
+            } catch (retryError: IOException) {
+                try {
+                    Files.writeString(target, text, StandardCharsets.UTF_8)
+                } catch (directError: IOException) {
+                    directError.addSuppressed(retryError)
+                    directError.addSuppressed(moveError)
+                    throw directError
+                }
+            }
+        }
+    }
+
+    private fun clearReadOnlyAttribute(target: Path) {
+        if (!Files.exists(target)) return
+        try {
+            val dosView = Files.getFileAttributeView(target, DosFileAttributeView::class.java)
+            dosView?.setReadOnly(false)
+        } catch (_: IOException) {
+        } catch (_: UnsupportedOperationException) {
+        } catch (_: SecurityException) {
+        }
+        try {
+            val posixView = Files.getFileAttributeView(target, PosixFileAttributeView::class.java)
+            if (posixView != null) {
+                val permissions = HashSet(posixView.readAttributes().permissions())
+                if (permissions.add(PosixFilePermission.OWNER_WRITE)) {
+                    posixView.setPermissions(permissions)
+                }
+            }
+        } catch (_: IOException) {
+        } catch (_: UnsupportedOperationException) {
+        } catch (_: SecurityException) {
         }
     }
 

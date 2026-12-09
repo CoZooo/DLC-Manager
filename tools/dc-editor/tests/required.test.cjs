@@ -329,3 +329,8 @@ test("collection fields stay in the 5.0 info schema", () => {
   assert.ok(versionFields("5.0", "info", "basic").some((field) => field.key === "include"));
   assert.ok(!versionFields("4.0", "info", "basic").some((field) => field.key === "include"));
 });
+
+test("5.0 notice template omits neverShow while 4.0 keeps it for compatibility", () => {
+  assert.doesNotMatch(createEmptyTemplate("notice", "5.0"), /neverShow/);
+  assert.match(createEmptyTemplate("notice", "4.0"), /\nneverShow = false\n/);
+});

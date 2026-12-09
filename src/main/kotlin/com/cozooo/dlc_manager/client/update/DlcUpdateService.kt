@@ -5,6 +5,7 @@ import com.cozooo.dlc_manager.client.download.DlcDownloadHeaderUtil
 import com.cozooo.dlc_manager.client.download.DlcDownloadService
 import com.cozooo.dlc_manager.client.download.DlcDownloadUtil
 import com.cozooo.dlc_manager.client.helper.DlcFileOpsHelperClient
+import com.cozooo.dlc_manager.client.notice.DlcNoticeStateStore
 import com.cozooo.dlc_manager.client.preset.DlcPresetLoader
 import com.cozooo.dlc_manager.client.preset.DlcPresetRuntimeState
 import com.cozooo.dlc_manager.client.preset.DlcPresetStateStore
@@ -1467,7 +1468,7 @@ object DlcUpdateService {
                 return
             }
             if (isNoticePath(actualTarget, context.dlcRoot)) {
-                resetNoticeNeverShow(actualTarget)
+                resetNoticeNeverShow(context.dlcRoot)
             }
             if (isRemotePath(actualTarget, context.dlcRoot)) {
                 context.addedRemote = true
@@ -1503,7 +1504,7 @@ object DlcUpdateService {
                 writeString(target, replaced)
             }
             if (isNoticePath(target, context.dlcRoot)) {
-                resetNoticeNeverShow(target)
+                resetNoticeNeverShow(context.dlcRoot)
             }
         }
     }
@@ -3190,13 +3191,8 @@ object DlcUpdateService {
         return failures.joinToString("\n")
     }
 
-    private fun resetNoticeNeverShow(noticePath: Path?) {
-        val holder: JsonObjectHolder? = JsonObjectHolder.Companion.load(noticePath)
-        if (holder == null || holder.obj == null) {
-            return
-        }
-        holder.obj.addProperty("neverShow", false)
-        holder.save(noticePath)
+    private fun resetNoticeNeverShow(dlcRoot: Path?) {
+        DlcNoticeStateStore.clearNeverShow(dlcRoot)
     }
 
     @JvmStatic

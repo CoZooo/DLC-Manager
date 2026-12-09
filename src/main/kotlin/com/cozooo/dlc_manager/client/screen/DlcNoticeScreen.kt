@@ -27,7 +27,10 @@ class DlcNoticeScreen(parent: Screen?, private val config: DlcNoticeConfig) : Dl
         markdown(body, resolvedContents)
         if (config.getShowFrequency() != DlcNoticeConfig.ShowFrequency.ONCE) {
             footerLeading.setAttribute("style", "display:flex")
-            toggle(footerLeading, tr("dlc_manager.notice.never_show"), neverShow) { neverShow = it; refreshPage() }
+            toggle(footerLeading, tr("dlc_manager.notice.never_show"), neverShow) {
+                neverShow = if (config.persistNeverShow(it)) it else config.isNeverShow()
+                refreshPage()
+            }
         }
         primary(tr("dlc_manager.notice.read")) { onClose() }
         status(if (future == null) "" else tr("dlc_manager.notice.loading"))
@@ -48,7 +51,6 @@ class DlcNoticeScreen(parent: Screen?, private val config: DlcNoticeConfig) : Dl
         }
     }
     override fun onClose() {
-        if (config.getShowFrequency() != DlcNoticeConfig.ShowFrequency.ONCE) { config.setNeverShow(neverShow); config.save() }
         super.onClose()
     }
 }
