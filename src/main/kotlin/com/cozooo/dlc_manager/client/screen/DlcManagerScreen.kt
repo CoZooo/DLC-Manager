@@ -196,6 +196,21 @@ class DlcManagerScreen(private val parent: Screen?) : DlcManagerPageScreen(DlcUi
         }
         var applyResult: DlcApplier.ApplyResult? = null
         if (applyNeeded) {
+            val eventChanges = ArrayList<com.cozooo.dlc_manager.core.control.DlcControlModels.DlcChangeView>()
+            for (item in allItems) {
+                if (hasPendingApplyChange(item)) {
+                    eventChanges.add(
+                        com.cozooo.dlc_manager.core.control.DlcControlModels.DlcChangeView(
+                            item.getId(),
+                            item.getIdentifier(),
+                            DlcDisplayNameUtil.resolveDisplayName(item),
+                            item.isEnabled(),
+                            true,
+                            false,
+                        )
+                    )
+                }
+            }
             applyResult = DlcApplier.apply(allItems, applyMode)
             if (applyResult.requiresRestart()) {
                 modReloadNeeded = true
@@ -209,6 +224,17 @@ class DlcManagerScreen(private val parent: Screen?) : DlcManagerPageScreen(DlcUi
                 showApplyFailureScreen(applyResult)
                 return
             }
+            com.cozooo.dlc_manager.core.control.DlcControlEvents.fireApplied(
+                if (applyMode == DlcApplyMode.TRY_HOT_RELOAD) "reload" else "restart",
+                eventChanges.size,
+                eventChanges,
+                modReloadNeeded,
+                !modReloadNeeded && otherReloadNeeded,
+                false,
+                applyResult.helperScheduled(),
+                applyResult.messages(),
+                "ui",
+            )
             val completion = DlcRequiredRuntime.collectMissingOrApply()
             if (completion.isNotEmpty()) {
                 Minecraft.getInstance().setScreen(DlcRequiredDownloadScreen(this, completion))

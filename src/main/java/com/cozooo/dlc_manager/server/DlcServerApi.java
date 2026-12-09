@@ -124,7 +124,7 @@ public final class DlcServerApi {
         return RUNNING.get();
     }
 
-    static void notifyClientStateChanged() {
+    public static void notifyClientStateChanged() {
         Runnable listener = clientStateChangedListener;
         if (listener == null) {
             return;

@@ -29,6 +29,11 @@ object DlcPlatformServices {
     }
 
     @JvmStatic
+    fun hasProvider(): Boolean {
+        return provider != null
+    }
+
+    @JvmStatic
     fun get(): Provider {
         return provider ?: DefaultProvider
     }

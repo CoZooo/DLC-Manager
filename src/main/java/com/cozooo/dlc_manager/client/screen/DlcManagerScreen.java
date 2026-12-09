@@ -222,6 +222,19 @@ public class DlcManagerScreen extends DlcManagerPageScreen implements DlcReturnP
 
         DlcApplier.ApplyResult applyResult = null;
         if (applyNeeded) {
+            List<com.cozooo.dlc_manager.core.control.DlcControlModels.DlcChangeView> eventChanges = new ArrayList<>();
+            for (DlcItem item : allItems) {
+                if (hasPendingApplyChange(item)) {
+                    eventChanges.add(new com.cozooo.dlc_manager.core.control.DlcControlModels.DlcChangeView(
+                        item.getId(),
+                        item.getIdentifier(),
+                        DlcDisplayNameUtil.resolveDisplayName(item),
+                        item.isEnabled(),
+                        true,
+                        false
+                    ));
+                }
+            }
             applyResult = DlcApplier.apply(allItems, applyMode);
             if (applyResult != null && applyResult.requiresRestart()) {
                 modReloadNeeded = true;
@@ -235,6 +248,17 @@ public class DlcManagerScreen extends DlcManagerPageScreen implements DlcReturnP
                 showApplyFailureScreen(applyResult);
                 return;
             }
+            com.cozooo.dlc_manager.core.control.DlcControlEvents.fireApplied(
+                applyMode == DlcApplyMode.TRY_HOT_RELOAD ? "reload" : "restart",
+                eventChanges.size(),
+                eventChanges,
+                modReloadNeeded,
+                !modReloadNeeded && otherReloadNeeded,
+                false,
+                applyResult != null && applyResult.helperScheduled(),
+                applyResult == null ? List.of() : applyResult.messages(),
+                "ui"
+            );
             List<com.cozooo.dlc_manager.client.required.DlcRequiredEntry> completion = DlcRequiredRuntime.collectMissingOrApply();
             if (!completion.isEmpty()) {
                 minecraft.setScreen(new DlcRequiredDownloadScreen(this, completion));

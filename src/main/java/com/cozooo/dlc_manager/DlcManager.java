@@ -1,9 +1,14 @@
 package com.cozooo.dlc_manager;
 
 import com.cozooo.dlc_manager.bootstrap.DlcBootstrap;
+import com.cozooo.dlc_manager.compat.ftbquests.DlcFtbQuestsIntegration;
+import com.cozooo.dlc_manager.compat.ftbquests.DlcFtbQuestsNetwork;
 import com.cozooo.dlc_manager.platform.DlcPlatformServicesProvider;
 import com.cozooo.dlc_manager.server.DlcServerCommands;
 import com.cozooo.dlc_manager.world.DlcWorldSync;
+//? if !fabric {
+import dev.architectury.event.events.common.LifecycleEvent;
+//?}
 import dev.architectury.utils.Env;
 import dev.architectury.utils.EnvExecutor;
 //? if fabric {
@@ -43,6 +48,12 @@ public class DlcManager
         DlcBootstrap.initializeCore();
         DlcWorldSync.register();
         DlcServerCommands.register();
+        DlcFtbQuestsNetwork.registerCommon();
+        //? if fabric {
+        /*DlcFtbQuestsIntegration.register();
+        *///?} else {
+        LifecycleEvent.SETUP.register(DlcFtbQuestsIntegration::register);
+        //?}
         EnvExecutor.runInEnv(Env.CLIENT, () -> DlcManagerClient::init);
     }
 }

@@ -14,6 +14,20 @@ object DlcStateConfig {
     private val GSON: Gson = GsonBuilder().setPrettyPrinting().create()
 
     private var stateById: MutableMap<String, DlcState> = HashMap()
+    @Volatile
+    private var loaded = false
+
+    @JvmStatic
+    fun isLoaded(): Boolean {
+        return loaded
+    }
+
+    @JvmStatic
+    fun ensureLoaded() {
+        if (!loaded) {
+            load()
+        }
+    }
 
     @JvmStatic
     fun load() {
@@ -33,6 +47,7 @@ object DlcStateConfig {
             }
         }
         save()
+        loaded = true
     }
 
     @JvmStatic

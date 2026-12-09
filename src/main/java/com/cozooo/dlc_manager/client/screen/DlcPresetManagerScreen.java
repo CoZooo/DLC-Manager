@@ -60,6 +60,14 @@ public class DlcPresetManagerScreen extends DlcPageScreen {
     }
     private void apply(DlcPresetEntry preset, boolean enabled) {
         DlcPresetRuntimeState.setPresetEnabled(preset.getId(), enabled);
+        DlcPresetStatus status = DlcPresetRuntimeState.getPresetStatus(preset.getId());
+        com.cozooo.dlc_manager.core.control.DlcControlEvents.firePresetChanged(
+            preset.getId(),
+            preset.resolveDisplayName(Minecraft.getInstance().options.languageCode),
+            enabled,
+            status.name().toLowerCase(java.util.Locale.ROOT),
+            "ui"
+        );
         if (pageParent instanceof DlcManagerScreen manager) manager.refreshAfterStateChange();
         else if (pageParent instanceof DlcServerScreen server) server.refreshAfterPresetChange();
         renderPresets();

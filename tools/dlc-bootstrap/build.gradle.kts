@@ -1,5 +1,8 @@
 import com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar
 import dev.kikugie.stonecutter.build.StonecutterBuildExtension
+import org.gradle.api.provider.Provider
+import org.gradle.api.services.BuildService
+import org.gradle.api.services.BuildServiceParameters
 import java.util.Properties
 
 plugins {
@@ -7,6 +10,24 @@ plugins {
     id("org.jetbrains.kotlin.jvm") apply false
     id("com.gradleup.shadow") version "8.3.11"
 }
+
+abstract class DlcBootstrapTestExecutionService : BuildService<BuildServiceParameters.None>
+
+if (!rootProject.extensions.extraProperties.has("dlcBootstrapTestExecutionService")) {
+    val maxConcurrentBootstrapTests = (
+        providers.gradleProperty("dlc_test_max_concurrent").orNull?.toIntOrNull() ?: 1
+    ).coerceAtLeast(1)
+    val service = gradle.sharedServices.registerIfAbsent(
+        "dlcBootstrapTestExecutionService",
+        DlcBootstrapTestExecutionService::class.java
+    ) {
+        maxParallelUsages.set(maxConcurrentBootstrapTests)
+    }
+    rootProject.extensions.extraProperties.set("dlcBootstrapTestExecutionService", service)
+}
+@Suppress("UNCHECKED_CAST")
+val dlcBootstrapTestExecutionService = rootProject.extensions.extraProperties.get("dlcBootstrapTestExecutionService")
+    as Provider<out BuildService<*>>
 
 val managerRoot = rootProject.projectDir.resolve("../..").canonicalFile
 data class BootstrapTarget(val node: String, val loader: String, val minecraft: String)
@@ -448,6 +469,10 @@ if (currentTarget == null) {
     tasks.test {
         useJUnitPlatform()
         systemProperty("java.awt.headless", "true")
+        systemProperty("apple.awt.UIElement", "true")
+        maxParallelForks = 1
+        forkEvery = 0
+        usesService(dlcBootstrapTestExecutionService)
         jvmArgs("--add-opens=java.base/java.lang.invoke=ALL-UNNAMED")
         javaLauncher.set(javaToolchains.launcherFor { languageVersion.set(JavaLanguageVersion.of(21)) })
         inputs.files(neoForgeModLauncher, forgeLocatorApi, neoForgeLocatorApi, bootstrapLibraries)

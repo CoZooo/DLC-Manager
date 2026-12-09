@@ -129,6 +129,7 @@ public class DlcConfig {
     private static int connectTimeoutSeconds = DEFAULT_CONNECT_TIMEOUT_SECONDS;
     private static int taskTimeoutSeconds = DEFAULT_TASK_TIMEOUT_SECONDS;
     private static String downloadMirrorMode = DEFAULT_DOWNLOAD_MIRROR_MODE;
+    private static volatile boolean loaded = false;
 
     public static void load() {
         loadClient();
@@ -138,12 +139,29 @@ public class DlcConfig {
         loadClientFromDisk();
         ensureClientConfigFile();
         migrateKnownConfigsToDc();
+        loaded = true;
     }
 
     public static void loadServer() {
         loadServerFromDisk();
         ensureServerConfigFile();
         migrateKnownConfigsToDc();
+        loaded = true;
+    }
+
+    public static boolean isLoaded() {
+        return loaded;
+    }
+
+    public static void ensureLoaded() {
+        if (loaded) {
+            return;
+        }
+        if (DlcPlatformServices.isDedicatedServer()) {
+            loadServer();
+        } else {
+            loadClient();
+        }
     }
 
     public static void reloadFromDisk(boolean server) {

@@ -4,8 +4,10 @@ import com.cozooo.dlc_manager.bootstrap.DlcStartupRequirements
 import com.cozooo.dlc_manager.platform.DlcPlatformServices
 import com.cozooo.dlc_manager.core.DlcItem
 import com.cozooo.dlc_manager.core.DlcConfig
+import com.cozooo.dlc_manager.core.DlcRuntimeState
 import com.cozooo.dlc_manager.core.DlcScanner
 import com.cozooo.dlc_manager.core.DlcType
+import com.cozooo.dlc_manager.core.control.DlcControlEvents
 import com.cozooo.dlc_manager.server.DlcServerApi
 import com.cozooo.dlc_manager.server.DlcServerDownloadService
 import com.cozooo.dlc_manager.server.DlcServerService
@@ -15,7 +17,12 @@ import dev.architectury.event.events.common.LifecycleEvent
 import dev.architectury.event.events.common.PlayerEvent
 import net.minecraft.nbt.ListTag
 import net.minecraft.nbt.StringTag
+import net.minecraft.network.chat.Component
 import net.minecraft.server.MinecraftServer
+import net.minecraft.server.level.ServerPlayer
+//? if >=26.1 {
+/*import net.minecraft.server.permissions.Permissions
+*///?}
 import net.minecraft.world.level.storage.LevelResource
 import java.io.IOException
 import java.nio.file.FileVisitResult
@@ -27,10 +34,16 @@ import java.nio.file.attribute.BasicFileAttributes
 
 object DlcWorldSync {
     private val LOGGER = LogUtils.getLogger()
+    @Volatile
+    private var activeServer: MinecraftServer? = null
+
+    @JvmStatic
+    fun currentServer(): MinecraftServer? = activeServer
 
     @JvmStatic
     fun register() {
         LifecycleEvent.SERVER_STARTED.register { server ->
+            activeServer = server
             applyDatapacks(server)
             if (server.isDedicatedServer) {
                 DlcConfig.loadServer()
@@ -39,7 +52,10 @@ object DlcWorldSync {
                 if (!DlcStartupRequirements.usesEarlyInstallation()) startServerRequiredDownload(server)
             }
         }
-        LifecycleEvent.SERVER_STOPPING.register {
+        LifecycleEvent.SERVER_STOPPING.register { server ->
+            if (activeServer === server) {
+                activeServer = null
+            }
             DlcServerApi.stop()
         }
         PlayerEvent.PLAYER_JOIN.register(DlcServerUpdateNotifier::onPlayerJoin)
@@ -65,10 +81,18 @@ object DlcWorldSync {
     }
 
     private fun applyDatapacks(server: MinecraftServer) {
+        syncDatapacks(server, false, "startup")
+    }
+
+    @JvmStatic
+    fun syncDatapacks(server: MinecraftServer?, triggerReload: Boolean, source: String?): Boolean {
+        if (server == null) {
+            return false
+        }
         val grouped = DlcScanner().scan()
         val dataPacks = grouped[DlcType.DATA_PACK]
-        if (dataPacks.isNullOrEmpty()) {
-            return
+        if (!triggerReload && dataPacks.isNullOrEmpty()) {
+            return false
         }
 
         val worldRoot = server.getWorldPath(LevelResource.ROOT)
@@ -76,24 +100,118 @@ object DlcWorldSync {
         try {
             Files.createDirectories(datapacksDir)
         } catch (_: IOException) {
-            return
+            return false
         }
 
-        for (candidate in dataPacks) {
-            val item = candidate ?: continue
-            val source = item.getSourcePath() ?: continue
-            val target = datapacksDir.resolve(source.fileName.toString())
-            try {
-                if (item.isEnabled()) {
-                    copyRecursive(source, target)
-                } else {
-                    deleteRecursive(target)
+        if (!dataPacks.isNullOrEmpty()) {
+            for (candidate in dataPacks) {
+                val item = candidate ?: continue
+                val sourcePath = item.getSourcePath() ?: continue
+                val target = datapacksDir.resolve(sourcePath.fileName.toString())
+                try {
+                    if (item.isEnabled()) {
+                        copyRecursive(sourcePath, target)
+                    } else {
+                        deleteRecursive(target)
+                    }
+                } catch (_: IOException) {
                 }
-            } catch (_: IOException) {
+            }
+
+            updateLevelDat(worldRoot, dataPacks)
+        }
+
+        if (!triggerReload) {
+            return !dataPacks.isNullOrEmpty()
+        }
+
+        val eventSource = if (source.isNullOrBlank()) "api" else source
+        val snapshot = dataPacks?.filterNotNull()?.toList() ?: emptyList()
+        server.execute {
+            try {
+                val repo = server.packRepository
+                repo.reload()
+                val selected = LinkedHashSet<String>(repo.selectedIds)
+                for (item in snapshot) {
+                    val sourcePath = item.getSourcePath() ?: continue
+                    val packId = "file/" + sourcePath.fileName.toString()
+                    if (item.isEnabled()) {
+                        if (repo.getPack(packId) != null) {
+                            selected.add(packId)
+                        }
+                    } else {
+                        selected.remove(packId)
+                    }
+                }
+                repo.setSelected(selected)
+                DlcControlEvents.fireReloadTriggered("data_pack", "start", eventSource)
+                server.reloadResources(selected).whenComplete { _, _ ->
+                    for (item in snapshot) {
+                        val id = item.getId()
+                        if (id != null) {
+                            DlcRuntimeState.updateBaseline(id, item.isEnabled())
+                            DlcRuntimeState.clearPendingReload(id)
+                        }
+                    }
+                    DlcControlEvents.fireReloadTriggered("data_pack", "done", eventSource)
+                }
+            } catch (error: Throwable) {
+                LOGGER.warn("[dlc-manager] failed to reload server data packs", error)
             }
         }
+        return true
+    }
 
-        updateLevelDat(worldRoot, dataPacks)
+    @JvmStatic
+    fun broadcastSystemMessage(server: MinecraftServer?, message: Component?, opOnly: Boolean): Boolean {
+        if (server == null || message == null) {
+            return false
+        }
+        server.execute {
+            try {
+                sendServerMessage(server, message)
+                val playerList = server.playerList
+                //? if <26.1 {
+                if (playerList != null) {
+                //?}
+                    for (player in playerList.players) {
+                        if (player == null) continue
+                        if (!opOnly || hasOperatorPermission(player)) {
+                            sendPlayerMessage(player, message)
+                        }
+                    }
+                //? if <26.1 {
+                }
+                //?}
+            } catch (error: Throwable) {
+                LOGGER.debug("[dlc-manager] failed to broadcast system message", error)
+            }
+        }
+        return true
+    }
+
+    private fun hasOperatorPermission(player: ServerPlayer): Boolean {
+        //? if >=26.1 {
+        /*return player.permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER)
+        *///?} else {
+        return player.hasPermissions(2)
+        //?}
+    }
+
+    private fun sendServerMessage(server: MinecraftServer, message: Component) {
+        //? if >=1.19.2 {
+        server.sendSystemMessage(message)
+        //?} else {
+        /*server.sendMessage(message, net.minecraft.Util.NIL_UUID)
+        *///?}
+    }
+
+    private fun sendPlayerMessage(player: ServerPlayer, message: Component) {
+        //? if >=1.19.2 {
+        player.sendSystemMessage(message)
+        //?} else {
+        /*player.sendMessage(message, net.minecraft.Util.NIL_UUID)
+        *///?}
     }
 
     private fun updateLevelDat(worldRoot: Path, dataPacks: List<DlcItem?>) {

@@ -597,6 +597,63 @@ object DlcClientRuntime {
     }
 
     @JvmStatic
+    fun openUiPageFromCommand(page: String?): Boolean {
+        val normalized = page?.trim()?.lowercase(java.util.Locale.ROOT) ?: "manager"
+        val minecraft = Minecraft.getInstance() ?: return false
+        return when (normalized) {
+            "", "manager", "main" -> {
+                minecraft.execute { openManagerFromCommand() }
+                true
+            }
+            "presets", "preset" -> {
+                if (!DlcConfig.isPresetFuncOn()) return false
+                minecraft.execute {
+                    val mc = Minecraft.getInstance()
+                    mc.setScreen(com.cozooo.dlc_manager.client.screen.DlcPresetManagerScreen(mc.screen))
+                }
+                true
+            }
+            "packs", "pack" -> {
+                if (!DlcConfig.isPackFuncOn()) return false
+                minecraft.execute {
+                    val mc = Minecraft.getInstance()
+                    mc.setScreen(DlcPackManagerScreen(mc.screen))
+                }
+                true
+            }
+            "notice" -> {
+                minecraft.execute { DlcNoticeManager.forceShow(Minecraft.getInstance().screen) }
+                true
+            }
+            "update" -> {
+                minecraft.execute { openUpdatePromptFromCommand() }
+                true
+            }
+            "updatemanager" -> {
+                minecraft.execute { openUpdateManagerFromCommand() }
+                true
+            }
+            "selfupdate" -> {
+                minecraft.execute { openSelfUpdateFromCommand() }
+                true
+            }
+            "server" -> {
+                if (!canOpenServerManager()) return false
+                minecraft.execute { openServerManagerFromCommand() }
+                true
+            }
+            "settings", "config" -> {
+                minecraft.execute {
+                    val mc = Minecraft.getInstance()
+                    mc.setScreen(com.cozooo.dlc_manager.client.screen.DlcConfigScreen(mc.screen))
+                }
+                true
+            }
+            else -> false
+        }
+    }
+
+    @JvmStatic
     fun openServerManagerFromIngame(parent: Screen?) {
         val minecraft = Minecraft.getInstance()
         val data = minecraft.currentServer
@@ -1029,7 +1086,18 @@ object DlcClientRuntime {
 
     @JvmStatic
     fun syncEnabledResourcePacks() {
-        val minecraft = Minecraft.getInstance()
+        syncResourcePacks(true, "startup")
+    }
+
+    @JvmStatic
+    fun syncResourcePacks(triggerReload: Boolean, source: String?): Boolean {
+        val minecraft = Minecraft.getInstance() ?: return false
+        val eventSource = if (source.isNullOrBlank()) "api" else source
+        minecraft.execute { applyResourcePackSyncOnRenderThread(minecraft, triggerReload, eventSource) }
+        return true
+    }
+
+    private fun applyResourcePackSyncOnRenderThread(minecraft: Minecraft, triggerReload: Boolean, eventSource: String) {
         val repo = minecraft.resourcePackRepository
         try {
             repo.reload()
@@ -1037,20 +1105,26 @@ object DlcClientRuntime {
             val originalSelected = LinkedHashSet(selected)
             var modified = false
             val grouped = DlcScanner().scan()
-            for (item in (grouped.getOrDefault(DlcType.RESOURCE_PACK, listOf()) ?: listOf()).filterNotNull()) {
-                if (!item.isEnabled()) continue
+            val resourcePacks = (grouped.getOrDefault(DlcType.RESOURCE_PACK, listOf()) ?: listOf()).filterNotNull()
+            for (item in resourcePacks) {
                 val sourcePath = item.getSourcePath() ?: continue
                 val fileName = sourcePath.fileName.toString()
                 var packId = resolvePackId(repo, fileName)
-                if (packId == null) {
-                    val target = java.nio.file.Path.of(minecraft.resourcePackDirectory.toString(), fileName)
-                    copyRecursive(sourcePath, target)
-                    repo.reload()
-                    packId = resolvePackId(repo, fileName)
-                    modified = true
-                }
-                if (packId != null && !isPackSelected(repo, selected, fileName)) {
-                    if (selected.add(packId)) {
+                if (item.isEnabled()) {
+                    if (packId == null) {
+                        val target = Path.of(minecraft.resourcePackDirectory.toString(), fileName)
+                        copyRecursive(sourcePath, target)
+                        repo.reload()
+                        packId = resolvePackId(repo, fileName)
+                        modified = true
+                    }
+                    if (packId != null && !isPackSelected(repo, selected, fileName)) {
+                        if (selected.add(packId)) {
+                            modified = true
+                        }
+                    }
+                } else {
+                    if (selected.removeIf { id -> isMatchingPackId(id, fileName) }) {
                         modified = true
                     }
                 }
@@ -1059,10 +1133,39 @@ object DlcClientRuntime {
                 repo.setSelected(selected)
                 minecraft.options.resourcePacks = ArrayList(selected)
                 minecraft.options.save()
-                minecraft.reloadResourcePacks()
+            }
+            if (triggerReload && (modified || selected != originalSelected || eventSource != "startup")) {
+                DlcScreenCompat.addOrUpdatePeriodicNotification(
+                    DlcScreenCompat.toastManager(minecraft),
+                    DlcTextCompat.translatable("dlc_manager.toast.reload_title"),
+                    DlcTextCompat.translatable("dlc_manager.toast.reload_start"),
+                )
+                com.cozooo.dlc_manager.core.control.DlcControlEvents.fireReloadTriggered("resource_pack", "start", eventSource)
+                minecraft.reloadResourcePacks().thenRun {
+                    minecraft.execute {
+                        for (item in resourcePacks) {
+                            item.getId()?.let { id ->
+                                com.cozooo.dlc_manager.core.DlcRuntimeState.updateBaseline(id, item.isEnabled())
+                                com.cozooo.dlc_manager.core.DlcRuntimeState.clearPendingReload(id)
+                            }
+                        }
+                        DlcScreenCompat.addOrUpdatePeriodicNotification(
+                            DlcScreenCompat.toastManager(minecraft),
+                            DlcTextCompat.translatable("dlc_manager.toast.reload_title"),
+                            DlcTextCompat.translatable("dlc_manager.toast.reload_done"),
+                        )
+                        com.cozooo.dlc_manager.core.control.DlcControlEvents.fireReloadTriggered("resource_pack", "done", eventSource)
+                    }
+                }
             }
         } catch (_: Throwable) {
         }
+    }
+
+    private fun isMatchingPackId(id: String?, fileName: String?): Boolean {
+        if (id.isNullOrBlank() || fileName.isNullOrBlank()) return false
+        val fileId = "file/$fileName"
+        return id == fileId || id == fileName || id.endsWith("/$fileName") || id.endsWith(fileName)
     }
 
     private fun createEntryFromServer(data: ServerData): DlcServerEntry? {

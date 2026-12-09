@@ -205,6 +205,8 @@ object DlcApiService {
         }
 
         val changed = JsonArray()
+        val eventChanges = ArrayList<com.cozooo.dlc_manager.core.control.DlcControlModels.DlcChangeView>()
+        val eventLinkedChanges = ArrayList<com.cozooo.dlc_manager.core.control.DlcControlModels.DlcChangeView>()
         val unknownIds = JsonArray()
         val unknownIdentifiers = JsonArray()
         val ids = ArrayList<String>()
@@ -312,6 +314,7 @@ object DlcApiService {
             for (item in requestedItems.values) {
                 applyOverrideState(item, true)
                 changed.add(toChangeJson(item, true, false))
+                eventChanges.add(toChangeView(item, true, false))
             }
             for (item in dependencyResult.getItemsToEnable()) {
                 if (requestedItems.containsKey(item.getId())) {
@@ -319,6 +322,7 @@ object DlcApiService {
                 }
                 applyOverrideState(item, true)
                 linkedChanges.add(toChangeJson(item, true, true))
+                eventLinkedChanges.add(toChangeView(item, true, true))
             }
         } else {
             val linkedToDisable = LinkedHashMap<String, DlcItem>()
@@ -340,6 +344,7 @@ object DlcApiService {
             for (item in requestedItems.values) {
                 applyOverrideState(item, false)
                 changed.add(toChangeJson(item, false, false))
+                eventChanges.add(toChangeView(item, false, false))
             }
             for (item in linkedToDisable.values) {
                 if (requestedItems.containsKey(item.getId())) {
@@ -347,6 +352,7 @@ object DlcApiService {
                 }
                 applyOverrideState(item, false)
                 linkedChanges.add(toChangeJson(item, false, true))
+                eventLinkedChanges.add(toChangeView(item, false, true))
             }
         }
 
@@ -357,6 +363,7 @@ object DlcApiService {
         data.add("unknownIds", unknownIds)
         data.add("unknownIdentifiers", unknownIdentifiers)
         DlcServerApi.notifyClientStateChanged()
+        com.cozooo.dlc_manager.core.control.DlcControlEvents.fireStateChanged(enabled, eventChanges, eventLinkedChanges, "api")
         return ok(data)
     }
 
@@ -386,6 +393,7 @@ object DlcApiService {
         }
 
         val appliedChanges = JsonArray()
+        val eventApplied = ArrayList<com.cozooo.dlc_manager.core.control.DlcControlModels.DlcChangeView>()
         var changedCount = 0
         for (item in items) {
             if (item.getId() == null) {
@@ -399,6 +407,16 @@ object DlcApiService {
             applied.addProperty("id", item.getId())
             applied.addProperty("enabled", item.isEnabled())
             appliedChanges.add(applied)
+            eventApplied.add(
+                com.cozooo.dlc_manager.core.control.DlcControlModels.DlcChangeView(
+                    blank(item.getId()),
+                    blank(item.getIdentifier()),
+                    resolveApiDisplayName(item),
+                    item.isEnabled(),
+                    false,
+                    false,
+                )
+            )
         }
         if (changedCount == 0) {
             return error(400, "changes_empty", "No pending DLC changes were provided.")
@@ -413,6 +431,17 @@ object DlcApiService {
             DlcRuntimeState.clearOverride(item.getId())
         }
         DlcServerApi.notifyClientStateChanged()
+        com.cozooo.dlc_manager.core.control.DlcControlEvents.fireApplied(
+            responseMode,
+            changedCount,
+            eventApplied,
+            result.requiresRestart(),
+            !result.requiresRestart(),
+            result.hotReloaded(),
+            result.helperScheduled(),
+            result.messages(),
+            "api",
+        )
         val data = JsonObject()
         data.addProperty("mode", responseMode)
         data.addProperty("changedCount", changedCount)
@@ -460,6 +489,20 @@ object DlcApiService {
         } else {
             DlcRuntimeState.setOverride(item.getId(), enabled)
         }
+    }
+
+    private fun toChangeView(item: DlcItem?, enabled: Boolean, linked: Boolean): com.cozooo.dlc_manager.core.control.DlcControlModels.DlcChangeView {
+        if (item == null) {
+            return com.cozooo.dlc_manager.core.control.DlcControlModels.DlcChangeView("", "", "", enabled, false, linked)
+        }
+        return com.cozooo.dlc_manager.core.control.DlcControlModels.DlcChangeView(
+            blank(item.getId()),
+            blank(item.getIdentifier()),
+            resolveApiDisplayName(item),
+            enabled,
+            DlcRuntimeState.isBaselineDifferent(item.getId(), enabled),
+            linked,
+        )
     }
 
     private fun toChangeJson(item: DlcItem?, enabled: Boolean, linked: Boolean): JsonObject {

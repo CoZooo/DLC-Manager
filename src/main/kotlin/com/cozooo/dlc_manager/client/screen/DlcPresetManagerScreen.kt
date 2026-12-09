@@ -53,6 +53,14 @@ open class DlcPresetManagerScreen(page: DlcUiPage, parent: Screen?) : DlcPageScr
     }
     private fun apply(preset: DlcPresetEntry, enabled: Boolean) {
         DlcPresetRuntimeState.setPresetEnabled(preset.getId(), enabled)
+        val status = DlcPresetRuntimeState.getPresetStatus(preset.getId())
+        com.cozooo.dlc_manager.core.control.DlcControlEvents.firePresetChanged(
+            preset.getId(),
+            preset.resolveDisplayName(Minecraft.getInstance().options.languageCode),
+            enabled,
+            status.name.lowercase(java.util.Locale.ROOT),
+            "ui",
+        )
         when (val parent = pageParent) { is DlcManagerScreen -> parent.refreshAfterStateChange(); is DlcServerScreen -> parent.refreshAfterPresetChange() }
         renderPresets()
     }

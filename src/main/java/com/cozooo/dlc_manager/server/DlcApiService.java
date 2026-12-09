@@ -208,6 +208,8 @@ public final class DlcApiService {
         }
 
         JsonArray changed = new JsonArray();
+        List<com.cozooo.dlc_manager.core.control.DlcControlModels.DlcChangeView> eventChanges = new ArrayList<>();
+        List<com.cozooo.dlc_manager.core.control.DlcControlModels.DlcChangeView> eventLinkedChanges = new ArrayList<>();
         JsonArray unknownIds = new JsonArray();
         JsonArray unknownIdentifiers = new JsonArray();
         List<String> ids = new ArrayList<>();
@@ -320,6 +322,7 @@ public final class DlcApiService {
             for (DlcItem item : requestedItems.values()) {
                 applyOverrideState(item, true);
                 changed.add(toChangeJson(item, true, false));
+                eventChanges.add(toChangeView(item, true, false));
             }
             for (DlcItem item : dependencyResult.getItemsToEnable()) {
                 if (item == null || requestedItems.containsKey(item.getId())) {
@@ -327,6 +330,7 @@ public final class DlcApiService {
                 }
                 applyOverrideState(item, true);
                 linkedChanges.add(toChangeJson(item, true, true));
+                eventLinkedChanges.add(toChangeView(item, true, true));
             }
         } else {
             java.util.LinkedHashMap<String, DlcItem> linkedToDisable = new java.util.LinkedHashMap<>();
@@ -346,6 +350,7 @@ public final class DlcApiService {
             for (DlcItem item : requestedItems.values()) {
                 applyOverrideState(item, false);
                 changed.add(toChangeJson(item, false, false));
+                eventChanges.add(toChangeView(item, false, false));
             }
             for (DlcItem item : linkedToDisable.values()) {
                 if (item == null || requestedItems.containsKey(item.getId())) {
@@ -353,6 +358,7 @@ public final class DlcApiService {
                 }
                 applyOverrideState(item, false);
                 linkedChanges.add(toChangeJson(item, false, true));
+                eventLinkedChanges.add(toChangeView(item, false, true));
             }
         }
 
@@ -363,6 +369,7 @@ public final class DlcApiService {
         data.add("unknownIds", unknownIds);
         data.add("unknownIdentifiers", unknownIdentifiers);
         DlcServerApi.notifyClientStateChanged();
+        com.cozooo.dlc_manager.core.control.DlcControlEvents.fireStateChanged(enabled, eventChanges, eventLinkedChanges, "api");
         return ok(data);
     }
 
@@ -394,6 +401,7 @@ public final class DlcApiService {
         }
 
         JsonArray appliedChanges = new JsonArray();
+        List<com.cozooo.dlc_manager.core.control.DlcControlModels.DlcChangeView> eventApplied = new ArrayList<>();
         int changedCount = 0;
         for (DlcItem item : items) {
             if (item == null || item.getId() == null) {
@@ -407,6 +415,14 @@ public final class DlcApiService {
             applied.addProperty("id", item.getId());
             applied.addProperty("enabled", item.isEnabled());
             appliedChanges.add(applied);
+            eventApplied.add(new com.cozooo.dlc_manager.core.control.DlcControlModels.DlcChangeView(
+                blank(item.getId()),
+                blank(item.getIdentifier()),
+                resolveApiDisplayName(item),
+                item.isEnabled(),
+                false,
+                false
+            ));
         }
         if (changedCount == 0) {
             return error(400, "changes_empty", "No pending DLC changes were provided.");
@@ -421,6 +437,17 @@ public final class DlcApiService {
             DlcRuntimeState.clearOverride(item.getId());
         }
         DlcServerApi.notifyClientStateChanged();
+        com.cozooo.dlc_manager.core.control.DlcControlEvents.fireApplied(
+            responseMode,
+            changedCount,
+            eventApplied,
+            result.requiresRestart(),
+            !result.requiresRestart(),
+            result.hotReloaded(),
+            result.helperScheduled(),
+            result.messages(),
+            "api"
+        );
         JsonObject data = new JsonObject();
         data.addProperty("mode", responseMode);
         data.addProperty("changedCount", changedCount);
@@ -464,6 +491,20 @@ public final class DlcApiService {
         } else {
             DlcRuntimeState.setOverride(item.getId(), enabled);
         }
+    }
+
+    private static com.cozooo.dlc_manager.core.control.DlcControlModels.DlcChangeView toChangeView(DlcItem item, boolean enabled, boolean linked) {
+        if (item == null) {
+            return new com.cozooo.dlc_manager.core.control.DlcControlModels.DlcChangeView("", "", "", enabled, false, linked);
+        }
+        return new com.cozooo.dlc_manager.core.control.DlcControlModels.DlcChangeView(
+            blank(item.getId()),
+            blank(item.getIdentifier()),
+            resolveApiDisplayName(item),
+            enabled,
+            DlcRuntimeState.isBaselineDifferent(item.getId(), enabled),
+            linked
+        );
     }
 
     private static JsonObject toChangeJson(DlcItem item, boolean enabled, boolean linked) {

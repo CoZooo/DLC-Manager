@@ -17,6 +17,17 @@ public class DlcStateConfig {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 
     private static Map<String, DlcState> stateById = new HashMap<>();
+    private static volatile boolean loaded = false;
+
+    public static boolean isLoaded() {
+        return loaded;
+    }
+
+    public static void ensureLoaded() {
+        if (!loaded) {
+            load();
+        }
+    }
 
     public static void load() {
         reloadFromDisk();
@@ -34,6 +45,7 @@ public class DlcStateConfig {
             }
         }
         save();
+        loaded = true;
     }
 
     public static void reloadFromDisk() {

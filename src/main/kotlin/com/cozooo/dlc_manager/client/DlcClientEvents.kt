@@ -80,6 +80,19 @@ object DlcClientEvents {
                             1
                         }
                     )
+                    .then(
+                        ClientCommandRegistrationEvent.literal("ui")
+                            .executes { if (DlcClientRuntime.openUiPageFromCommand("manager")) 1 else 0 }
+                            .then(ClientCommandRegistrationEvent.literal("manager").executes { if (DlcClientRuntime.openUiPageFromCommand("manager")) 1 else 0 })
+                            .then(ClientCommandRegistrationEvent.literal("presets").executes { if (DlcClientRuntime.openUiPageFromCommand("presets")) 1 else 0 })
+                            .then(ClientCommandRegistrationEvent.literal("packs").executes { if (DlcClientRuntime.openUiPageFromCommand("packs")) 1 else 0 })
+                            .then(ClientCommandRegistrationEvent.literal("notice").executes { if (DlcClientRuntime.openUiPageFromCommand("notice")) 1 else 0 })
+                            .then(ClientCommandRegistrationEvent.literal("update").executes { if (DlcClientRuntime.openUiPageFromCommand("update")) 1 else 0 })
+                            .then(ClientCommandRegistrationEvent.literal("updatemanager").executes { if (DlcClientRuntime.openUiPageFromCommand("updatemanager")) 1 else 0 })
+                            .then(ClientCommandRegistrationEvent.literal("selfupdate").executes { if (DlcClientRuntime.openUiPageFromCommand("selfupdate")) 1 else 0 })
+                            .then(ClientCommandRegistrationEvent.literal("server").executes { if (DlcClientRuntime.openUiPageFromCommand("server")) 1 else 0 })
+                            .then(ClientCommandRegistrationEvent.literal("settings").executes { if (DlcClientRuntime.openUiPageFromCommand("settings")) 1 else 0 })
+                    )
             )
         })
     }

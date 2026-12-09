@@ -673,6 +673,62 @@ public final class DlcClientRuntime {
         openServerManagerFromIngame(null);
     }
 
+    public static boolean openUiPageFromCommand(String page) {
+        String normalized = page == null ? "manager" : page.trim().toLowerCase(java.util.Locale.ROOT);
+        Minecraft minecraft = Minecraft.getInstance();
+        if (minecraft == null) {
+            return false;
+        }
+        return switch (normalized) {
+            case "", "manager", "main" -> {
+                minecraft.execute(DlcClientRuntime::openManagerFromCommand);
+                yield true;
+            }
+            case "presets", "preset" -> {
+                if (!DlcConfig.isPresetFuncOn()) {
+                    yield false;
+                }
+                minecraft.execute(() -> Minecraft.getInstance().setScreen(new com.cozooo.dlc_manager.client.screen.DlcPresetManagerScreen(Minecraft.getInstance().screen)));
+                yield true;
+            }
+            case "packs", "pack" -> {
+                if (!DlcConfig.isPackFuncOn()) {
+                    yield false;
+                }
+                minecraft.execute(() -> Minecraft.getInstance().setScreen(new DlcPackManagerScreen(Minecraft.getInstance().screen)));
+                yield true;
+            }
+            case "notice" -> {
+                minecraft.execute(() -> DlcNoticeManager.forceShow(Minecraft.getInstance().screen));
+                yield true;
+            }
+            case "update" -> {
+                minecraft.execute(DlcClientRuntime::openUpdatePromptFromCommand);
+                yield true;
+            }
+            case "updatemanager" -> {
+                minecraft.execute(DlcClientRuntime::openUpdateManagerFromCommand);
+                yield true;
+            }
+            case "selfupdate" -> {
+                minecraft.execute(DlcClientRuntime::openSelfUpdateFromCommand);
+                yield true;
+            }
+            case "server" -> {
+                if (!canOpenServerManager()) {
+                    yield false;
+                }
+                minecraft.execute(DlcClientRuntime::openServerManagerFromCommand);
+                yield true;
+            }
+            case "settings", "config" -> {
+                minecraft.execute(() -> Minecraft.getInstance().setScreen(new com.cozooo.dlc_manager.client.screen.DlcConfigScreen(Minecraft.getInstance().screen)));
+                yield true;
+            }
+            default -> false;
+        };
+    }
+
     public static void openServerManagerFromIngame(Screen parent) {
         Minecraft minecraft = Minecraft.getInstance();
         ServerData data = minecraft.getCurrentServer();
@@ -1132,7 +1188,20 @@ public final class DlcClientRuntime {
     }
 
     public static void syncEnabledResourcePacks() {
+        syncResourcePacks(true, "startup");
+    }
+
+    public static boolean syncResourcePacks(boolean triggerReload, String source) {
         Minecraft minecraft = Minecraft.getInstance();
+        if (minecraft == null) {
+            return false;
+        }
+        String eventSource = source == null || source.isBlank() ? "api" : source;
+        minecraft.execute(() -> applyResourcePackSyncOnRenderThread(minecraft, triggerReload, eventSource));
+        return true;
+    }
+
+    private static void applyResourcePackSyncOnRenderThread(Minecraft minecraft, boolean triggerReload, String eventSource) {
         PackRepository repo = minecraft.getResourcePackRepository();
         try {
             repo.reload();
@@ -1140,21 +1209,29 @@ public final class DlcClientRuntime {
             java.util.Set<String> originalSelected = new java.util.LinkedHashSet<>(selected);
             boolean modified = false;
             var grouped = new DlcScanner().scan();
-            for (DlcItem item : grouped.getOrDefault(DlcType.RESOURCE_PACK, java.util.List.of())) {
-                if (!item.isEnabled()) {
+            java.util.List<DlcItem> resourcePacks = grouped.getOrDefault(DlcType.RESOURCE_PACK, java.util.List.of());
+            for (DlcItem item : resourcePacks) {
+                if (item == null || item.getSourcePath() == null) {
                     continue;
                 }
                 String fileName = item.getSourcePath().getFileName().toString();
                 String packId = resolvePackId(repo, fileName);
-                if (packId == null) {
-                    java.nio.file.Path target = java.nio.file.Path.of(minecraft.getResourcePackDirectory().toString(), fileName);
-                    copyRecursive(item.getSourcePath(), target);
-                    repo.reload();
-                    packId = resolvePackId(repo, fileName);
-                    modified = true;
-                }
-                if (packId != null && !isPackSelected(repo, selected, fileName)) {
-                    if (selected.add(packId)) {
+                if (item.isEnabled()) {
+                    if (packId == null) {
+                        java.nio.file.Path target = java.nio.file.Path.of(minecraft.getResourcePackDirectory().toString(), fileName);
+                        copyRecursive(item.getSourcePath(), target);
+                        repo.reload();
+                        packId = resolvePackId(repo, fileName);
+                        modified = true;
+                    }
+                    if (packId != null && !isPackSelected(repo, selected, fileName)) {
+                        if (selected.add(packId)) {
+                            modified = true;
+                        }
+                    }
+                } else {
+                    boolean removed = selected.removeIf(id -> isMatchingPackId(id, fileName));
+                    if (removed) {
                         modified = true;
                     }
                 }
@@ -1163,10 +1240,39 @@ public final class DlcClientRuntime {
                 repo.setSelected(selected);
                 minecraft.options.resourcePacks = new java.util.ArrayList<>(selected);
                 minecraft.options.save();
-                minecraft.reloadResourcePacks();
+            }
+            if (triggerReload && (modified || !selected.equals(originalSelected) || !"startup".equals(eventSource))) {
+                DlcScreenCompat.addOrUpdatePeriodicNotification(
+                    DlcScreenCompat.toastManager(minecraft),
+                    DlcTextCompat.translatable("dlc_manager.toast.reload_title"),
+                    DlcTextCompat.translatable("dlc_manager.toast.reload_start")
+                );
+                com.cozooo.dlc_manager.core.control.DlcControlEvents.fireReloadTriggered("resource_pack", "start", eventSource);
+                minecraft.reloadResourcePacks().thenRun(() -> minecraft.execute(() -> {
+                    for (DlcItem item : resourcePacks) {
+                        if (item != null && item.getId() != null) {
+                            com.cozooo.dlc_manager.core.DlcRuntimeState.updateBaseline(item.getId(), item.isEnabled());
+                            com.cozooo.dlc_manager.core.DlcRuntimeState.clearPendingReload(item.getId());
+                        }
+                    }
+                    DlcScreenCompat.addOrUpdatePeriodicNotification(
+                        DlcScreenCompat.toastManager(minecraft),
+                        DlcTextCompat.translatable("dlc_manager.toast.reload_title"),
+                        DlcTextCompat.translatable("dlc_manager.toast.reload_done")
+                    );
+                    com.cozooo.dlc_manager.core.control.DlcControlEvents.fireReloadTriggered("resource_pack", "done", eventSource);
+                }));
             }
         } catch (Throwable ignored) {
         }
+    }
+
+    private static boolean isMatchingPackId(String id, String fileName) {
+        if (id == null || fileName == null || fileName.isBlank()) {
+            return false;
+        }
+        String fileId = "file/" + fileName;
+        return id.equals(fileId) || id.equals(fileName) || id.endsWith("/" + fileName) || id.endsWith(fileName);
     }
 
     private static DlcServerEntry createEntryFromServer(ServerData data) {

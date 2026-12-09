@@ -30,6 +30,10 @@ public final class DlcPlatformServices {
         DlcPlatformServices.provider = provider;
     }
 
+    public static boolean hasProvider() {
+        return provider != null;
+    }
+
     public static Provider get() {
         if (provider == null) {
             return DefaultProvider.INSTANCE;

@@ -122,17 +122,26 @@ object DlcConfig {
     private var connectTimeoutSeconds = DEFAULT_CONNECT_TIMEOUT_SECONDS
     private var taskTimeoutSeconds = DEFAULT_TASK_TIMEOUT_SECONDS
     private var downloadMirrorMode = DEFAULT_DOWNLOAD_MIRROR_MODE
+    @Volatile
+    private var loaded = false
 
     @JvmStatic fun load() = loadClient()
     @JvmStatic fun loadClient() {
         loadClientFromDisk()
         ensureClientConfigFile()
         migrateKnownConfigsToDc()
+        loaded = true
     }
     @JvmStatic fun loadServer() {
         loadServerFromDisk()
         ensureServerConfigFile()
         migrateKnownConfigsToDc()
+        loaded = true
+    }
+    @JvmStatic fun isLoaded(): Boolean = loaded
+    @JvmStatic fun ensureLoaded() {
+        if (loaded) return
+        if (DlcPlatformServices.isDedicatedServer()) loadServer() else loadClient()
     }
     @JvmStatic fun reloadFromDisk(server: Boolean) {
         if (server) loadServerFromDisk() else loadClientFromDisk()

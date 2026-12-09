@@ -77,6 +77,17 @@ public final class DlcClientEvents {
                     DlcClientRuntime.openServerManagerFromCommand();
                     return 1;
                 }))
+                .then(ClientCommandRegistrationEvent.literal("ui")
+                    .executes(ctx -> DlcClientRuntime.openUiPageFromCommand("manager") ? 1 : 0)
+                    .then(ClientCommandRegistrationEvent.literal("manager").executes(ctx -> DlcClientRuntime.openUiPageFromCommand("manager") ? 1 : 0))
+                    .then(ClientCommandRegistrationEvent.literal("presets").executes(ctx -> DlcClientRuntime.openUiPageFromCommand("presets") ? 1 : 0))
+                    .then(ClientCommandRegistrationEvent.literal("packs").executes(ctx -> DlcClientRuntime.openUiPageFromCommand("packs") ? 1 : 0))
+                    .then(ClientCommandRegistrationEvent.literal("notice").executes(ctx -> DlcClientRuntime.openUiPageFromCommand("notice") ? 1 : 0))
+                    .then(ClientCommandRegistrationEvent.literal("update").executes(ctx -> DlcClientRuntime.openUiPageFromCommand("update") ? 1 : 0))
+                    .then(ClientCommandRegistrationEvent.literal("updatemanager").executes(ctx -> DlcClientRuntime.openUiPageFromCommand("updatemanager") ? 1 : 0))
+                    .then(ClientCommandRegistrationEvent.literal("selfupdate").executes(ctx -> DlcClientRuntime.openUiPageFromCommand("selfupdate") ? 1 : 0))
+                    .then(ClientCommandRegistrationEvent.literal("server").executes(ctx -> DlcClientRuntime.openUiPageFromCommand("server") ? 1 : 0))
+                    .then(ClientCommandRegistrationEvent.literal("settings").executes(ctx -> DlcClientRuntime.openUiPageFromCommand("settings") ? 1 : 0)))
         ));
     }
 
