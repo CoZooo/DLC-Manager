@@ -1,6 +1,7 @@
 package com.cozooo.dlc_manager.client.update;
 
 import com.cozooo.dclanguage.DcDocuments;
+import com.cozooo.dlc_manager.core.DlcDcFormatUtil;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import java.io.IOException;
@@ -285,7 +286,7 @@ public final class DlcUpdateWorldBackup {
         var document = Files.exists(file) ? DcDocuments.read(file) : DcDocuments.create();
         JsonObject current = document.root();
         for (var entry : data.entrySet()) current.add(entry.getKey(), entry.getValue());
-        DcDocuments.write(file, document);
+        DlcDcFormatUtil.writeDocument(file, document);
     }
 
     private static JsonObject read(Path root, String id) throws IOException {

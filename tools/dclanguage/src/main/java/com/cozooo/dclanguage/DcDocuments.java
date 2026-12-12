@@ -4,8 +4,8 @@ import com.google.gson.JsonObject;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
-import java.nio.file.attribute.AclFileAttributeView;
 import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFilePermission;
 import java.util.Objects;
 
 public final class DcDocuments {
@@ -28,29 +28,28 @@ public final class DcDocuments {
         Path target = Objects.requireNonNull(path).toAbsolutePath().normalize();
         if (Files.isSymbolicLink(target)) target = target.toRealPath();
         if (Files.isDirectory(target)) throw new IOException("Document target is a directory: " + path);
-        Files.createDirectories(target.getParent());
-        Path staging = Files.createTempFile(target.getParent(), ".dclanguage-", ".tmp");
+        Path parent = target.getParent();
+        if (parent == null) throw new IOException("Document target has no parent directory: " + path);
+        Files.createDirectories(parent);
+        Path staging = Files.createTempFile(parent, ".dclanguage-", ".tmp");
         try {
             Files.writeString(staging, text, StandardCharsets.UTF_8);
             if (Files.exists(target)) copyPermissions(target, staging);
             try { Files.move(staging, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); }
-            catch (AtomicMoveNotSupportedException exception) { Files.move(staging, target, StandardCopyOption.REPLACE_EXISTING); }
+            catch (IOException exception) { Files.move(staging, target, StandardCopyOption.REPLACE_EXISTING); }
         } finally { Files.deleteIfExists(staging); }
     }
-    private static void copyPermissions(Path source, Path target) throws IOException {
-        PosixFileAttributeView fromPosix = Files.getFileAttributeView(source, PosixFileAttributeView.class);
-        PosixFileAttributeView toPosix = Files.getFileAttributeView(target, PosixFileAttributeView.class);
-        if (fromPosix != null && toPosix != null) {
-            var attributes = fromPosix.readAttributes();
-            toPosix.setOwner(attributes.owner());
-            toPosix.setGroup(attributes.group());
-            toPosix.setPermissions(attributes.permissions());
-        }
-        AclFileAttributeView fromAcl = Files.getFileAttributeView(source, AclFileAttributeView.class);
-        AclFileAttributeView toAcl = Files.getFileAttributeView(target, AclFileAttributeView.class);
-        if (fromAcl != null && toAcl != null) {
-            toAcl.setOwner(fromAcl.getOwner());
-            toAcl.setAcl(fromAcl.getAcl());
+    private static void copyPermissions(Path source, Path target) {
+        try {
+            PosixFileAttributeView fromPosix = Files.getFileAttributeView(source, PosixFileAttributeView.class);
+            PosixFileAttributeView toPosix = Files.getFileAttributeView(target, PosixFileAttributeView.class);
+            if (fromPosix != null && toPosix != null) {
+                var permissions = fromPosix.readAttributes().permissions();
+                if (permissions.contains(PosixFilePermission.OWNER_WRITE)) {
+                    toPosix.setPermissions(permissions);
+                }
+            }
+        } catch (IOException | UnsupportedOperationException | SecurityException ignored) {
         }
     }
     public static String writeValue(com.google.gson.JsonElement value) {

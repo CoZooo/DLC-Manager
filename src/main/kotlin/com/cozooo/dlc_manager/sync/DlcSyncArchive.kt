@@ -50,6 +50,7 @@ object DlcSyncArchive {
     @JvmStatic @Throws(IOException::class) fun pack(source: Path, archive: Path, canceled: BooleanSupplier) = pack(source, archive, canceled, emptyList())
     @JvmStatic @Throws(IOException::class) fun pack(source: Path, archive: Path, canceled: BooleanSupplier, reused: List<DlcSyncModel.File>) {
         val omitted = reused.map { it.id }.toSet()
+        archive.toAbsolutePath().normalize().parent?.let { Files.createDirectories(it) }
         ZipOutputStream(Files.newOutputStream(archive)).use { output ->
             Files.walk(source).use { paths ->
                 output.setLevel(0)
@@ -113,7 +114,7 @@ object DlcSyncArchive {
             if (received != size || DlcFileMatch.fullHash(staging) != hash) throw DlcSyncFailure("directory_integrity")
             check(canceled); journal.capture(target); DlcResourceHistory.delete(target)
             try { Files.move(staging, target, StandardCopyOption.ATOMIC_MOVE) }
-            catch (_: AtomicMoveNotSupportedException) { Files.move(staging, target) }
+            catch (_: IOException) { Files.move(staging, target) }
         } finally { DlcResourceHistory.delete(staging) }
     }
     private fun check(canceled: BooleanSupplier) {

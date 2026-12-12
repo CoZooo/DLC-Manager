@@ -86,18 +86,18 @@ public final class DlcPackOrder {
 
     private static boolean writeAtomicLines(Path path, List<String> lines) {
         try {
-            Path target = DlcDcConfigIO.toDcPath(path);
-            if (target == null) {
+            Path dcPath = DlcDcConfigIO.toDcPath(path);
+            if (dcPath == null) {
                 return false;
             }
+            Path target = dcPath.toAbsolutePath().normalize();
+            Path original = path.toAbsolutePath().normalize();
             Path parent = target.getParent();
-            Path temp;
-            if (parent != null) {
-                Files.createDirectories(parent);
-                temp = Files.createTempFile(parent, target.getFileName().toString() + ".", ".tmp");
-            } else {
-                temp = Files.createTempFile(target.getFileName().toString() + ".", ".tmp");
+            if (parent == null) {
+                return false;
             }
+            Files.createDirectories(parent);
+            Path temp = Files.createTempFile(parent, target.getFileName().toString() + ".", ".tmp");
             try {
                 Files.write(temp, lines);
                 try {
@@ -105,8 +105,8 @@ public final class DlcPackOrder {
                 } catch (IOException ex) {
                     Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
                 }
-                if (!target.equals(path)) {
-                    Files.deleteIfExists(path);
+                if (!target.equals(original)) {
+                    Files.deleteIfExists(original);
                 }
                 return true;
             } finally {

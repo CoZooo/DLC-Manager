@@ -129,6 +129,7 @@ public final class DlcSyncEndpoint implements Peer, AutoCloseable {
                         Path wire = path;
                         boolean directory = Files.isDirectory(path);
                         if (directory) {
+                            Files.createDirectories(adapter.workDirectory());
                             wire = Files.createTempFile(adapter.workDirectory(), "outgoing-", ".zip");
                             List<File> existing = request.has("existing") ? Arrays.asList(JSON.fromJson(request.get("existing"), File[].class)) : List.of();
                             List<File> reused = DlcSyncArchive.reusable(path, existing, () -> canceled || disconnected);
@@ -166,6 +167,7 @@ public final class DlcSyncEndpoint implements Peer, AutoCloseable {
                         uploadReused = uploadDirectory && request.has("reused") ? Arrays.asList(JSON.fromJson(request.get("reused"), File[].class)) : List.of();
                         resourceSize = request.has("resourceSize") ? request.get("resourceSize").getAsLong() : uploading.size();
                         if (resourceSize < 0 || uploadDirectory && uploading.id().equals(key)) throw new DlcSyncFailure("invalid_directory");
+                        Files.createDirectories(adapter.workDirectory());
                         upload = Files.createTempFile(adapter.workDirectory(), "incoming-", ".part"); received = 0;
                     }
                     case "write_chunk" -> {
@@ -182,9 +184,9 @@ public final class DlcSyncEndpoint implements Peer, AutoCloseable {
                             Files.deleteIfExists(upload); upload = null; adapter.reload(); break;
                         }
                         current.capture(target);
-                        Files.createDirectories(target.getParent());
+                        if (target.getParent() != null) Files.createDirectories(target.getParent());
                         try { Files.move(upload, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); }
-                        catch (AtomicMoveNotSupportedException error) { Files.move(upload, target, StandardCopyOption.REPLACE_EXISTING); }
+                        catch (IOException error) { Files.move(upload, target, StandardCopyOption.REPLACE_EXISTING); }
                         upload = null; adapter.reload();
                     }
                     case "apply" -> {

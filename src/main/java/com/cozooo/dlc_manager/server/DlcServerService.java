@@ -1636,6 +1636,10 @@ public class DlcServerService {
     }
 
     private static void zipDirectory(Path sourceDir, Path zipPath) throws IOException {
+        Path parent = zipPath.toAbsolutePath().normalize().getParent();
+        if (parent != null) {
+            Files.createDirectories(parent);
+        }
         try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(zipPath))) {
             Files.walk(sourceDir)
                 .filter(path -> !Files.isDirectory(path))
@@ -1768,6 +1772,10 @@ public class DlcServerService {
     }
 
     private static void writeEntry(InputStream zip, Path target) throws IOException {
+        Path parent = target.toAbsolutePath().normalize().getParent();
+        if (parent != null) {
+            Files.createDirectories(parent);
+        }
         try (var out = Files.newOutputStream(target, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING)) {
             byte[] buffer = new byte[8192];
             int len;

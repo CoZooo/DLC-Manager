@@ -1,12 +1,24 @@
 package com.cozooo.dlc_manager.core;
 
+import com.cozooo.dclanguage.DcDocument;
 import com.cozooo.dclanguage.DcDocuments;
+import com.cozooo.dlc_manager.client.update.DlcUpdateHashIndex;
+import com.cozooo.dlc_manager.client.update.DlcUpdateJournal;
+import com.cozooo.dlc_manager.platform.PlatformServices;
+import com.cozooo.dlc_manager.test.TestPlatformProvider;
 import com.google.gson.JsonObject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.DosFileAttributeView;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -350,5 +362,136 @@ class DlcDcLanguageIntegrationTest {
         Files.createDirectories(dirTarget);
         assertFalse(DlcDcFormatUtil.writeGeneric(dirTarget, replacement));
         assertFalse(DlcDcFormatUtil.writeGenericFresh(dirTarget, replacement));
+    }
+
+    @Test
+    void writeDocumentCreatesDirsPreservesFormattingPermissionsSymlinksRecoversReadOnlyAndRejectsDirs() throws Exception {
+        Path nested = directory.resolve("deep/nested/dir/doc.dc");
+        DcDocument initial = DcDocuments.fromJson(new JsonObject());
+        initial.root().addProperty("value", 1);
+        DlcDcFormatUtil.writeDocument(nested, initial);
+        assertEquals(1, DcDocuments.read(nested).toJson().get("value").getAsInt());
+
+        Path formatted = directory.resolve("formatted.dc");
+        Files.writeString(formatted, "# keep comment\n[basic]\nvalue = 1 # inline\n");
+        PosixFileAttributeView posixView = Files.getFileAttributeView(formatted, PosixFileAttributeView.class);
+        Set<PosixFilePermission> customPerms = PosixFilePermissions.fromString("rw-r-----");
+        if (posixView != null) {
+            posixView.setPermissions(customPerms);
+        }
+        DcDocument updated = DcDocuments.read(formatted);
+        updated.set("basic", "value", 2);
+        DlcDcFormatUtil.writeDocument(formatted, updated);
+        String written = Files.readString(formatted);
+        assertTrue(written.contains("# keep comment"));
+        assertTrue(written.contains("# inline"));
+        assertEquals(2, DcDocuments.read(formatted).get("basic", "value").getAsInt());
+        if (posixView != null) {
+            assertEquals(customPerms, posixView.readAttributes().permissions());
+        }
+
+        if (!System.getProperty("os.name").startsWith("Windows")) {
+            Path symlinkTarget = directory.resolve("link-target.dc");
+            Path symlink = directory.resolve("link.dc");
+            Files.writeString(symlinkTarget, "[basic]\nvalue = 10\n");
+            Files.createSymbolicLink(symlink, symlinkTarget.getFileName());
+            DlcDcFormatUtil.writeDocument(symlink, DcDocuments.read(symlink).set("basic", "value", 20));
+            assertTrue(Files.isSymbolicLink(symlink));
+            assertEquals(20, DcDocuments.read(symlinkTarget).get("basic", "value").getAsInt());
+        }
+
+        DosFileAttributeView dosView = Files.getFileAttributeView(formatted, DosFileAttributeView.class);
+        if (dosView != null) {
+            dosView.setReadOnly(true);
+        }
+        if (posixView != null) {
+            posixView.setPermissions(Set.of(PosixFilePermission.OWNER_READ));
+        }
+        try {
+            DlcDcFormatUtil.writeDocument(formatted, DcDocuments.read(formatted).set("basic", "value", 3));
+            assertEquals(3, DcDocuments.read(formatted).get("basic", "value").getAsInt());
+        } finally {
+            if (dosView != null) {
+                dosView.setReadOnly(false);
+            }
+            if (posixView != null) {
+                posixView.setPermissions(Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE));
+            }
+        }
+
+        Path dirTarget = Files.createDirectories(directory.resolve("sub/dir-target.dc"));
+        assertThrows(IOException.class, () -> DlcDcFormatUtil.writeDocument(dirTarget, DcDocuments.create()));
+        try (var children = Files.list(dirTarget.getParent())) {
+            assertEquals(List.of(dirTarget), children.toList());
+        }
+    }
+
+    @Test
+    void updateHashIndexJournalAndResourceHistoryHandleReadOnlyTargetsAndStalePendingFiles() throws Exception {
+        Path game = directory.resolve("game");
+        Path dlcRoot = game.resolve("DLC");
+        Files.createDirectories(game.resolve("mods"));
+        Path modA = Files.writeString(game.resolve("mods/a.jar"), "mod-a");
+        Path modB = Files.writeString(game.resolve("mods/b.jar"), "mod-b");
+
+        PlatformServices.setProvider(new TestPlatformProvider(game, game.resolve("config")));
+        DlcConfig.setDlcRoot("DLC");
+        try {
+            DlcUpdateHashIndex.prepare(game, dlcRoot);
+            Path hashListPath = dlcRoot.resolve("tmp/update/hash_list.dc");
+            assertTrue(Files.exists(hashListPath));
+            setReadOnly(hashListPath, true);
+            try {
+                Files.writeString(modA, "mod-a-updated");
+                DlcUpdateHashIndex.invalidate(game, dlcRoot, List.of("mods/a.jar"));
+                DlcUpdateHashIndex index = DlcUpdateHashIndex.prepare(game, dlcRoot);
+                assertEquals(List.of(modA), index.findDeleteMatches(game, "mods/missing.jar", DlcFileMatch.hash(modA)));
+            } finally {
+                setReadOnly(hashListPath, false);
+            }
+
+            Path journalDir = dlcRoot.resolve("tmp/sync/op-1/journal");
+            Path recoveryPath = journalDir.resolve("recovery.dc");
+            try (DlcUpdateJournal journal = DlcUpdateJournal.open(game, journalDir)) {
+                journal.capture(modA);
+                assertTrue(Files.exists(recoveryPath));
+                setReadOnly(recoveryPath, true);
+                try {
+                    journal.capture(modB);
+                    assertEquals(2, DcDocuments.read(recoveryPath).toJson().getAsJsonArray("entries").size());
+                } finally {
+                    setReadOnly(recoveryPath, false);
+                }
+            }
+
+            Path reqTmp = Files.createDirectories(dlcRoot.resolve("tmp/required"));
+            Files.writeString(reqTmp.resolve("history.pending.dc"), "corrupt = \"unterminated\n");
+            Path reqConfig = Files.createDirectories(dlcRoot.resolve("required")).resolve("req.dc");
+            Files.writeString(reqConfig, "[basic]\nidentifier = \"req\"\n");
+            Path reqDownloaded = Files.createDirectories(dlcRoot.resolve("downloaded/required")).resolve("req.jar");
+            Files.writeString(reqDownloaded, "jar");
+            DlcResourceHistory.downloaded(dlcRoot, DlcResourceHistory.key(DlcResourceHistory.relativePath(reqConfig), "req"), "req", reqConfig, reqDownloaded);
+            assertTrue(Files.exists(reqTmp.resolve("history.dc")));
+            assertNotNull(DcDocuments.read(reqTmp.resolve("history.dc")).toJson().getAsJsonObject("resources"));
+        } finally {
+            PlatformServices.setProvider(null);
+            DlcConfig.setDlcRoot("DLC");
+        }
+    }
+
+    private static void setReadOnly(Path path, boolean readOnly) throws IOException {
+        if (!Files.exists(path)) {
+            return;
+        }
+        DosFileAttributeView dosView = Files.getFileAttributeView(path, DosFileAttributeView.class);
+        if (dosView != null) {
+            dosView.setReadOnly(readOnly);
+        }
+        PosixFileAttributeView posixView = Files.getFileAttributeView(path, PosixFileAttributeView.class);
+        if (posixView != null) {
+            posixView.setPermissions(readOnly
+                ? Set.of(PosixFilePermission.OWNER_READ)
+                : Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE));
+        }
     }
 }

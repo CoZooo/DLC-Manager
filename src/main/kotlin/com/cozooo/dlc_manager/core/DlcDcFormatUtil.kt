@@ -111,7 +111,7 @@ object DlcDcFormatUtil {
     fun writeGenericFresh(path: Path?, obj: JsonObject?): Boolean {
         if (path == null || obj == null) return false
         return try {
-            writeDocumentText(path, DcDocuments.fromJson(obj))
+            writeDocument(path, DcDocuments.fromJson(obj))
             true
         } catch (e: IOException) {
             logger.log(Level.WARNING, "Failed to write fresh DC document to $path: ${e.message}", e)
@@ -137,7 +137,7 @@ object DlcDcFormatUtil {
                 document.root().entrySet().clear()
                 value.entrySet().forEach { (key, child) -> document.root().add(key, child.deepCopy()) }
             }
-            writeDocumentText(path, document)
+            writeDocument(path, document)
             true
         } catch (e: IOException) {
             logger.log(Level.WARNING, "Failed to write DC document to $path: ${e.message}", e)
@@ -151,19 +151,13 @@ object DlcDcFormatUtil {
         }
     }
 
+    @JvmStatic
     @Throws(IOException::class)
-    private fun writeDocumentText(path: Path, document: DcDocument) {
+    fun writeDocument(path: Path?, document: DcDocument?) {
+        if (path == null) throw IOException("Target path is null")
+        if (document == null) throw IOException("Document is null")
         val text = DcDocuments.writeText(document)
-        try {
-            DcDocuments.write(path, document)
-        } catch (primaryError: IOException) {
-            try {
-                writeTextAtomically(path, text)
-            } catch (fallbackError: IOException) {
-                fallbackError.addSuppressed(primaryError)
-                throw fallbackError
-            }
-        }
+        writeTextAtomically(path, text)
     }
 
     @Throws(IOException::class)
@@ -175,10 +169,8 @@ object DlcDcFormatUtil {
         if (Files.isDirectory(target)) {
             throw IOException("Target path is a directory: $target")
         }
-        val parent = target.parent
-        if (parent != null) {
-            Files.createDirectories(parent)
-        }
+        val parent = target.parent ?: throw IOException("Target path has no parent directory: $target")
+        Files.createDirectories(parent)
         val temp = Files.createTempFile(parent, ".dlc-", ".tmp")
         try {
             Files.writeString(temp, text, StandardCharsets.UTF_8)

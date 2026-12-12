@@ -4,6 +4,7 @@ import com.cozooo.dlc_manager.core.DlcDcConfigIO
 import com.cozooo.dlc_manager.core.DlcPathUtil
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 
@@ -35,6 +36,15 @@ class DlcPackMeta(
         if (path == null) {
             return false
         }
+        return DlcPackDcFiles.writeAtomic(path, toJsonObject())
+    }
+
+    @Throws(IOException::class)
+    fun saveOrThrow(path: Path?) {
+        DlcPackDcFiles.writeAtomicOrThrow(path, toJsonObject())
+    }
+
+    private fun toJsonObject(): JsonObject {
         val obj = JsonObject()
         val basic = JsonObject()
         basic.addProperty("identifier", identifier)
@@ -47,7 +57,7 @@ class DlcPackMeta(
             files.add(installed)
         }
         obj.add("installed", files)
-        return DlcPackDcFiles.writeAtomic(path, obj)
+        return obj
     }
 
     companion object {

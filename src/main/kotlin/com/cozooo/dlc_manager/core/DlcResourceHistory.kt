@@ -1,10 +1,10 @@
 package com.cozooo.dlc_manager.core
 
+import com.cozooo.dclanguage.DcDocuments
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import java.io.IOException
 import java.nio.charset.StandardCharsets
-import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
@@ -34,10 +34,7 @@ object DlcResourceHistory {
     private fun save(root: Path, kind: String, data: JsonObject) {
         val file = root.resolve("tmp").resolve(kind).resolve("history.dc")
         com.cozooo.dlc_manager.client.update.DlcUpdateJournal.beforeWrite(file)
-        Files.createDirectories(file.parent)
-        val staging = file.resolveSibling("history.pending.dc")
-        if (!DlcDcConfigIO.write(staging, data, DlcDcConfigIO.Layout.GENERIC)) throw IOException("Cannot save resource history: $file")
-        move(staging, file)
+        DlcDcFormatUtil.writeDocument(file, DcDocuments.fromJson(data))
     }
 
     @JvmStatic @Synchronized @Throws(IOException::class)
@@ -270,8 +267,9 @@ object DlcResourceHistory {
     }
 
     private fun move(source: Path, target: Path) {
+        target.toAbsolutePath().normalize().parent?.let { Files.createDirectories(it) }
         try { Files.move(source, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING) }
-        catch (_: AtomicMoveNotSupportedException) { Files.move(source, target, StandardCopyOption.REPLACE_EXISTING) }
+        catch (_: IOException) { Files.move(source, target, StandardCopyOption.REPLACE_EXISTING) }
     }
 
     @JvmStatic @Throws(IOException::class)

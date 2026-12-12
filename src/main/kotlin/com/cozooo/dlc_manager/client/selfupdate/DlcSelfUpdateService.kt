@@ -401,6 +401,7 @@ object DlcSelfUpdateService {
             } else {
                 history.oldFileName
             }
+            Files.createDirectories(modsDir)
             val target = modsDir.resolve(restoreName)
             Files.move(backup, target, StandardCopyOption.REPLACE_EXISTING)
             clearHistory()
@@ -569,6 +570,7 @@ object DlcSelfUpdateService {
             if (connection.responseCode >= 400) {
                 throw IOException("http " + connection.responseCode)
             }
+            target.toAbsolutePath().normalize().parent?.let { Files.createDirectories(it) }
             BufferedInputStream(connection.inputStream).use { input ->
                 Files.newOutputStream(target).use { output: OutputStream ->
                     val buffer = ByteArray(8192)

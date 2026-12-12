@@ -173,12 +173,16 @@ public final class DlcFxDcEditorLauncher {
 
         private static void atomicWrite(Path target, byte[] content) throws IOException {
             Path absolute = target.toAbsolutePath().normalize();
+            Path parent = absolute.getParent();
+            if (parent != null) {
+                Files.createDirectories(parent);
+            }
             Path temporary = absolute.resolveSibling(absolute.getFileName() + ".tmp-" + System.nanoTime());
             try {
                 Files.write(temporary, content);
                 try {
                     Files.move(temporary, absolute, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-                } catch (java.nio.file.AtomicMoveNotSupportedException ignored) {
+                } catch (IOException ignored) {
                     Files.move(temporary, absolute, StandardCopyOption.REPLACE_EXISTING);
                 }
             } finally {

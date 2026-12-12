@@ -1,6 +1,7 @@
 package com.cozooo.dlc_manager.client.update
 
 import com.cozooo.dclanguage.DcDocuments
+import com.cozooo.dlc_manager.core.DlcDcFormatUtil
 import com.cozooo.dlc_manager.core.DlcPaths
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
@@ -39,7 +40,7 @@ class DlcUpdateJournal private constructor(game: Path, directory: Path, private 
         val root = JsonObject()
         root.add("entries", entries)
         root.add("roots", trusted)
-        DcDocuments.write(directory.resolve("recovery.dc"), DcDocuments.fromJson(root))
+        DlcDcFormatUtil.writeDocument(directory.resolve("recovery.dc"), DcDocuments.fromJson(root))
     }
 
     fun rollback() {

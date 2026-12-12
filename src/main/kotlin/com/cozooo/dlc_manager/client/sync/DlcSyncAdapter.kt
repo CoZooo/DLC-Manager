@@ -213,11 +213,7 @@ class DlcSyncAdapter @JvmOverloads constructor(private val quiesce: Quiesce = Qu
     }
     private fun mark(directory: Path, status: String) {
         val data = com.google.gson.JsonObject(); data.addProperty("status", status)
-        val temp = directory.resolve("sync.pending.dc")
-        Files.createDirectories(directory)
-        if (!DlcDcConfigIO.write(temp, data, DlcDcConfigIO.Layout.GENERIC)) throw DlcSyncFailure("recovery_save")
-        try { Files.move(temp, directory.resolve("sync.dc"), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING) }
-        catch (_: AtomicMoveNotSupportedException) { Files.move(temp, directory.resolve("sync.dc"), StandardCopyOption.REPLACE_EXISTING) }
+        if (!DlcDcFormatUtil.writeGenericFresh(directory.resolve("sync.dc"), data)) throw DlcSyncFailure("recovery_save")
     }
     override fun recoverOperation(operation: String) {
         java.util.UUID.fromString(operation)

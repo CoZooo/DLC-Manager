@@ -2,6 +2,7 @@ package com.cozooo.dlc_manager.client.update;
 
 import com.cozooo.dclanguage.DcDocument;
 import com.cozooo.dclanguage.DcDocuments;
+import com.cozooo.dlc_manager.core.DlcDcFormatUtil;
 import com.cozooo.dlc_manager.core.DlcFileMatch;
 import com.cozooo.dlc_manager.core.DlcPathUtil;
 import com.google.gson.JsonObject;
@@ -56,7 +57,7 @@ public final class DlcUpdateHashIndex {
                     }
                 }
             }
-            if (dirty) DcDocuments.write(indexPath, document);
+            if (dirty) DlcDcFormatUtil.writeDocument(indexPath, document);
             return null;
         });
     }
@@ -103,7 +104,7 @@ public final class DlcUpdateHashIndex {
         }
         for (String name : new ArrayList<>(files.keySet())) if (!current.containsKey(name)) files.remove(name);
         current.forEach(files::addProperty);
-        DcDocuments.write(path, document);
+        DlcDcFormatUtil.writeDocument(path, document);
         return new DlcUpdateHashIndex(current);
     }
 

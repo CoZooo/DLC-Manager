@@ -223,7 +223,7 @@ public final class DlcPresetLoader {
             document.root().entrySet().clear();
             for (var entry : migrated.entrySet()) document.root().add(entry.getKey(), entry.getValue().deepCopy());
             document.asSection("basic").asSection("dependencies").asSection("conflicts");
-            DcDocuments.write(path, document);
+            DlcDcFormatUtil.writeDocument(path, document);
         } catch (IOException | IllegalArgumentException | IllegalStateException ignored) {
         }
     }

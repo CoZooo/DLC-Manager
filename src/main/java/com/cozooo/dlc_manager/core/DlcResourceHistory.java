@@ -1,5 +1,6 @@
 package com.cozooo.dlc_manager.core;
 
+import com.cozooo.dclanguage.DcDocuments;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
@@ -49,10 +50,7 @@ public final class DlcResourceHistory {
     private static void save(Path root, String kind, JsonObject data) throws IOException {
         Path file = root.resolve("tmp").resolve(kind).resolve("history.dc");
         com.cozooo.dlc_manager.client.update.DlcUpdateJournal.beforeWrite(file);
-        Files.createDirectories(file.getParent());
-        Path staging = file.resolveSibling("history.pending.dc");
-        if (!DlcDcConfigIO.write(staging, data, DlcDcConfigIO.Layout.GENERIC)) throw new IOException("Cannot save resource history: " + file);
-        move(staging, file);
+        DlcDcFormatUtil.writeDocument(file, DcDocuments.fromJson(data));
     }
 
     public static synchronized void downloaded(Path root, String key, String identifier, Path config, Path source) throws IOException {
@@ -322,8 +320,10 @@ public final class DlcResourceHistory {
     }
 
     private static void move(Path source, Path target) throws IOException {
+        Path parent = target.toAbsolutePath().normalize().getParent();
+        if (parent != null) Files.createDirectories(parent);
         try { Files.move(source, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); }
-        catch (java.nio.file.AtomicMoveNotSupportedException exception) { Files.move(source, target, StandardCopyOption.REPLACE_EXISTING); }
+        catch (IOException exception) { Files.move(source, target, StandardCopyOption.REPLACE_EXISTING); }
     }
 
     public static void replace(Path source, Path target) throws IOException {

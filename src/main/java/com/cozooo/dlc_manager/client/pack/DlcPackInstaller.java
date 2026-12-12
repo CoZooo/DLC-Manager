@@ -173,8 +173,10 @@ public class DlcPackInstaller {
             if (effectiveOptions.progressListener != null) {
                 effectiveOptions.progressListener.onProgress("Writing metadata", 0.98f);
             }
-            if (!meta.save(metaPath)) {
-                throw new IOException("Failed to write DLC Pack meta: " + metaPath);
+            try {
+                meta.saveOrThrow(metaPath);
+            } catch (IOException error) {
+                throw new IOException("Failed to write DLC Pack meta: " + metaPath, error);
             }
             txn.status = DlcPackTransaction.Status.COMMITTED;
             txn.save(txnPath);

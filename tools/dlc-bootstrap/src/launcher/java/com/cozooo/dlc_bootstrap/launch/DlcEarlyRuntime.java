@@ -206,7 +206,7 @@ public final class DlcEarlyRuntime {
                 Files.write(temp, bytes);
                 try {
                     Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-                } catch (java.nio.file.AtomicMoveNotSupportedException ex) {
+                } catch (IOException ex) {
                     Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
                 }
             } finally {

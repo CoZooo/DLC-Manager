@@ -5,6 +5,7 @@ import com.cozooo.dlc_manager.core.DlcPathUtil;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -46,6 +47,14 @@ public class DlcPackMeta {
         if (path == null) {
             return false;
         }
+        return DlcPackDcFiles.writeAtomic(path, toJsonObject());
+    }
+
+    public void saveOrThrow(Path path) throws IOException {
+        DlcPackDcFiles.writeAtomicOrThrow(path, toJsonObject());
+    }
+
+    private JsonObject toJsonObject() {
         JsonObject obj = new JsonObject();
         JsonObject basic = new JsonObject();
         basic.addProperty("identifier", identifier);
@@ -58,7 +67,7 @@ public class DlcPackMeta {
             files.add(installed);
         }
         obj.add("installed", files);
-        return DlcPackDcFiles.writeAtomic(path, obj);
+        return obj;
     }
 
     public static DlcPackMeta load(Path path) {

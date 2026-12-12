@@ -1,6 +1,7 @@
 package com.cozooo.dlc_manager.client.preset
 
 import com.cozooo.dlc_manager.core.DlcDcConfigIO
+import com.cozooo.dlc_manager.core.DlcDcFormatUtil
 import com.cozooo.dclanguage.DcDocuments
 import com.cozooo.dlc_manager.core.DlcConfig
 import com.google.gson.JsonElement
@@ -212,7 +213,7 @@ object DlcPresetLoader {
             document.root().entrySet().clear()
             for ((key, value) in migrated.entrySet()) document.root().add(key, value.deepCopy())
             document.asSection("basic").asSection("dependencies").asSection("conflicts")
-            DcDocuments.write(path, document)
+            DlcDcFormatUtil.writeDocument(path, document)
         } catch (_: IOException) {
         } catch (_: IllegalArgumentException) {
         } catch (_: IllegalStateException) {

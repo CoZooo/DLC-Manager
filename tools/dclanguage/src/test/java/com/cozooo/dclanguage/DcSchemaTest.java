@@ -201,4 +201,11 @@ class DcSchemaTest {
         assertEquals("keep", Files.readString(child));
         try (var files = Files.list(directory)) { assertEquals(List.of(target), files.toList()); }
     }
+
+    @Test void writesCreateMissingParentDirectoriesAndLeaveNoStagingFiles() throws Exception {
+        Path target = directory.resolve("nested/sub/created.dc");
+        DcDocuments.write(target, DcDocuments.create().set("basic", "value", 42));
+        assertEquals(42, DcDocuments.read(target).get("basic", "value").getAsInt());
+        try (var files = Files.list(target.getParent())) { assertEquals(List.of(target), files.toList()); }
+    }
 }

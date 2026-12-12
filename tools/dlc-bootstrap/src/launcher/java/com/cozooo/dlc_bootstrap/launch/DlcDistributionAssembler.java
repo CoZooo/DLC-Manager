@@ -1,7 +1,6 @@
 package com.cozooo.dlc_bootstrap.launch;
 
 import java.io.IOException;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -45,7 +44,7 @@ public final class DlcDistributionAssembler {
             }
             try {
                 Files.move(temp, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            } catch (AtomicMoveNotSupportedException ignored) {
+            } catch (IOException ignored) {
                 Files.move(temp, destination, StandardCopyOption.REPLACE_EXISTING);
             }
         } finally {

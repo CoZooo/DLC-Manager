@@ -2,6 +2,7 @@ package com.cozooo.dlc_manager.client.update
 
 import com.cozooo.dclanguage.DcDocument
 import com.cozooo.dclanguage.DcDocuments
+import com.cozooo.dlc_manager.core.DlcDcFormatUtil
 import com.cozooo.dlc_manager.core.DlcFileMatch
 import com.cozooo.dlc_manager.core.DlcPathUtil
 import com.google.gson.JsonObject
@@ -61,7 +62,7 @@ class DlcUpdateHashIndex private constructor(private val hashes: Map<String, Str
                             dirty = true
                         }
                     }
-                    if (dirty) DcDocuments.write(indexPath, document)
+                    if (dirty) DlcDcFormatUtil.writeDocument(indexPath, document)
                 }
             }
         }
@@ -86,7 +87,7 @@ class DlcUpdateHashIndex private constructor(private val hashes: Map<String, Str
             }
             for (name in files.keySet().toList()) if (!current.containsKey(name)) files.remove(name)
             current.forEach { (name, hash) -> files.addProperty(name, hash) }
-            DcDocuments.write(path, document)
+            DlcDcFormatUtil.writeDocument(path, document)
             return DlcUpdateHashIndex(current.toMap())
         }
 

@@ -73,14 +73,12 @@ object DlcPackOrder {
 
     private fun writeAtomicLines(path: Path, lines: List<String>): Boolean {
         return try {
-            val target = DlcDcConfigIO.toDcPath(path) ?: return false
-            val parent = target.parent
-            val temp = if (parent != null) {
-                Files.createDirectories(parent)
-                Files.createTempFile(parent, target.fileName.toString() + ".", ".tmp")
-            } else {
-                Files.createTempFile(target.fileName.toString() + ".", ".tmp")
-            }
+            val dcPath = DlcDcConfigIO.toDcPath(path) ?: return false
+            val target = dcPath.toAbsolutePath().normalize()
+            val original = path.toAbsolutePath().normalize()
+            val parent = target.parent ?: return false
+            Files.createDirectories(parent)
+            val temp = Files.createTempFile(parent, target.fileName.toString() + ".", ".tmp")
             try {
                 Files.write(temp, lines)
                 try {
@@ -88,8 +86,8 @@ object DlcPackOrder {
                 } catch (_: IOException) {
                     Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING)
                 }
-                if (target != path) {
-                    Files.deleteIfExists(path)
+                if (target != original) {
+                    Files.deleteIfExists(original)
                 }
                 true
             } finally {

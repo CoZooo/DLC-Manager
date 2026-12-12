@@ -1,6 +1,7 @@
 package com.cozooo.dlc_manager.client.update
 
 import com.cozooo.dclanguage.DcDocuments
+import com.cozooo.dlc_manager.core.DlcDcFormatUtil
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import java.io.IOException
@@ -277,7 +278,7 @@ object DlcUpdateWorldBackup {
         val document = if (Files.exists(file)) DcDocuments.read(file) else DcDocuments.create()
         val current = document.root()
         for ((key, value) in data.entrySet()) current.add(key, value)
-        DcDocuments.write(file, document)
+        DlcDcFormatUtil.writeDocument(file, document)
     }
 
     private fun read(root: Path, id: String): JsonObject {

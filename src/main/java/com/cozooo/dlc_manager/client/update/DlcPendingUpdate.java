@@ -4,6 +4,7 @@ import com.cozooo.dclanguage.DcDocuments;
 import com.cozooo.dlc_manager.client.pack.DlcPackUpdateCoordinator;
 import com.cozooo.dlc_manager.client.pack.DlcPackRecovery;
 import com.cozooo.dlc_manager.core.DlcConfig;
+import com.cozooo.dlc_manager.core.DlcDcFormatUtil;
 import com.cozooo.dlc_manager.core.DlcFileMatch;
 import com.cozooo.dlc_manager.core.DlcPaths;
 import com.cozooo.dlc_manager.core.DlcStateConfig;
@@ -238,6 +239,6 @@ public final class DlcPendingUpdate {
     }
 
     private static void write(Path path, JsonObject value) throws IOException {
-        DcDocuments.write(path, DcDocuments.fromJson(value));
+        DlcDcFormatUtil.writeDocument(path, DcDocuments.fromJson(value));
     }
 }

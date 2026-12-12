@@ -422,6 +422,7 @@ public final class DlcSelfUpdateService {
             } else {
                 restoreName = history.oldFileName;
             }
+            Files.createDirectories(modsDir);
             Path target = modsDir.resolve(restoreName);
             Files.move(backup, target, StandardCopyOption.REPLACE_EXISTING);
             clearHistory();
@@ -605,6 +606,10 @@ public final class DlcSelfUpdateService {
             connection.connect();
             if (connection.getResponseCode() >= 400) {
                 throw new IOException("http " + connection.getResponseCode());
+            }
+            Path parent = target.toAbsolutePath().normalize().getParent();
+            if (parent != null) {
+                Files.createDirectories(parent);
             }
             try (BufferedInputStream in = new BufferedInputStream(connection.getInputStream());
                  OutputStream out = Files.newOutputStream(target)) {

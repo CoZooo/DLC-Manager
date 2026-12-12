@@ -134,7 +134,7 @@ public final class DlcDcFormatUtil {
     public static boolean writeGenericFresh(Path path, JsonObject obj) {
         if (path == null || obj == null) return false;
         try {
-            writeDocumentText(path, DcDocuments.fromJson(obj));
+            writeDocument(path, DcDocuments.fromJson(obj));
             return true;
         } catch (IOException | IllegalArgumentException | IllegalStateException e) {
             LOGGER.log(Level.WARNING, "Failed to write fresh DC document to " + path + ": " + e.getMessage(), e);
@@ -153,7 +153,7 @@ public final class DlcDcFormatUtil {
                 document.root().entrySet().clear();
                 for (var entry : value.entrySet()) document.root().add(entry.getKey(), entry.getValue().deepCopy());
             }
-            writeDocumentText(path, document);
+            writeDocument(path, document);
             return true;
         } catch (IOException | IllegalArgumentException | IllegalStateException e) {
             LOGGER.log(Level.WARNING, "Failed to write DC document to " + path + ": " + e.getMessage(), e);
@@ -161,18 +161,15 @@ public final class DlcDcFormatUtil {
         }
     }
 
-    private static void writeDocumentText(Path path, DcDocument document) throws IOException {
-        String text = DcDocuments.writeText(document);
-        try {
-            DcDocuments.write(path, document);
-        } catch (IOException primaryError) {
-            try {
-                writeTextAtomically(path, text);
-            } catch (IOException fallbackError) {
-                fallbackError.addSuppressed(primaryError);
-                throw fallbackError;
-            }
+    public static void writeDocument(Path path, DcDocument document) throws IOException {
+        if (path == null) {
+            throw new IOException("Target path is null");
         }
+        if (document == null) {
+            throw new IOException("Document is null");
+        }
+        String text = DcDocuments.writeText(document);
+        writeTextAtomically(path, text);
     }
 
     private static void writeTextAtomically(Path path, String text) throws IOException {
@@ -184,9 +181,10 @@ public final class DlcDcFormatUtil {
             throw new IOException("Target path is a directory: " + target);
         }
         Path parent = target.getParent();
-        if (parent != null) {
-            Files.createDirectories(parent);
+        if (parent == null) {
+            throw new IOException("Target path has no parent directory: " + target);
         }
+        Files.createDirectories(parent);
         Path temp = Files.createTempFile(parent, ".dlc-", ".tmp");
         try {
             Files.writeString(temp, text, StandardCharsets.UTF_8);

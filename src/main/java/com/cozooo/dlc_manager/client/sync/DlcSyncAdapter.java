@@ -215,11 +215,7 @@ public final class DlcSyncAdapter implements Adapter {
     }
     private void mark(Path directory, String status) throws IOException {
         com.google.gson.JsonObject data = new com.google.gson.JsonObject(); data.addProperty("status", status);
-        Path temp = directory.resolve("sync.pending.dc");
-        Files.createDirectories(directory);
-        if (!DlcDcConfigIO.write(temp, data, DlcDcConfigIO.Layout.GENERIC)) throw new DlcSyncFailure("recovery_save");
-        try { Files.move(temp, directory.resolve("sync.dc"), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); }
-        catch (AtomicMoveNotSupportedException error) { Files.move(temp, directory.resolve("sync.dc"), StandardCopyOption.REPLACE_EXISTING); }
+        if (!DlcDcFormatUtil.writeGenericFresh(directory.resolve("sync.dc"), data)) throw new DlcSyncFailure("recovery_save");
     }
     @Override public void recoverOperation(String operation) throws IOException {
         UUID.fromString(operation);

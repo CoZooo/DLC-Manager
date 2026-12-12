@@ -1552,6 +1552,7 @@ object DlcServerService {
 
     @Throws(IOException::class)
     private fun zipDirectory(sourceDir: Path, zipPath: Path) {
+        zipPath.toAbsolutePath().normalize().parent?.let { Files.createDirectories(it) }
         ZipOutputStream(Files.newOutputStream(zipPath)).use { zip ->
             Files.walk(sourceDir).use { stream ->
                 stream.filter { path -> !Files.isDirectory(path) }.forEach { path ->
@@ -1695,6 +1696,7 @@ object DlcServerService {
 
     @Throws(IOException::class)
     private fun writeEntry(zip: InputStream, target: Path) {
+        target.toAbsolutePath().normalize().parent?.let { Files.createDirectories(it) }
         Files.newOutputStream(target, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING).use { output ->
             val buffer = ByteArray(8192)
             var len = zip.read(buffer)

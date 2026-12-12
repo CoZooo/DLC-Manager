@@ -4,6 +4,7 @@ import com.cozooo.dclanguage.DcDocuments
 import com.cozooo.dlc_manager.client.pack.DlcPackUpdateCoordinator
 import com.cozooo.dlc_manager.client.pack.DlcPackRecovery
 import com.cozooo.dlc_manager.core.DlcConfig
+import com.cozooo.dlc_manager.core.DlcDcFormatUtil
 import com.cozooo.dlc_manager.core.DlcFileMatch
 import com.cozooo.dlc_manager.core.DlcPaths
 import com.cozooo.dlc_manager.core.DlcStateConfig
@@ -228,5 +229,5 @@ object DlcPendingUpdate {
         write(resultPath(), result)
     }
 
-    private fun write(path: Path, value: JsonObject) { DcDocuments.write(path, DcDocuments.fromJson(value)) }
+    private fun write(path: Path, value: JsonObject) { DlcDcFormatUtil.writeDocument(path, DcDocuments.fromJson(value)) }
 }

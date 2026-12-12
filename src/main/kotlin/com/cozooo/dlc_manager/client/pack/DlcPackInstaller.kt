@@ -153,8 +153,10 @@ class DlcPackInstaller(
             }
             checkCanceled(effectiveOptions.cancelChecker)
             effectiveOptions.progressListener?.onProgress("Writing metadata", 0.98f)
-            if (!meta.save(metaPath)) {
-                throw IOException("Failed to write DLC Pack meta: $metaPath")
+            try {
+                meta.saveOrThrow(metaPath)
+            } catch (error: IOException) {
+                throw IOException("Failed to write DLC Pack meta: $metaPath", error)
             }
             txn.status = DlcPackTransaction.Status.COMMITTED
             txn.save(txnPath)

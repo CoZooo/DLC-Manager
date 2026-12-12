@@ -50,6 +50,8 @@ public final class DlcSyncArchive {
     public static void pack(Path source, Path archive, BooleanSupplier canceled, java.util.List<DlcSyncModel.File> reused) throws IOException {
         java.util.Set<String> omitted = new java.util.HashSet<>();
         for (DlcSyncModel.File file : reused) omitted.add(file.id());
+        Path parent = archive.toAbsolutePath().normalize().getParent();
+        if (parent != null) Files.createDirectories(parent);
         try (ZipOutputStream output = new ZipOutputStream(Files.newOutputStream(archive)); var paths = Files.walk(source)) {
             output.setLevel(0);
             byte[] buffer = new byte[65536];
@@ -111,7 +113,7 @@ public final class DlcSyncArchive {
             if (received != size || !DlcFileMatch.fullHash(staging).equals(hash)) throw new DlcSyncFailure("directory_integrity");
             check(canceled); journal.capture(target); DlcResourceHistory.delete(target);
             try { Files.move(staging, target, StandardCopyOption.ATOMIC_MOVE); }
-            catch (AtomicMoveNotSupportedException error) { Files.move(staging, target); }
+            catch (IOException error) { Files.move(staging, target); }
         } finally { DlcResourceHistory.delete(staging); }
     }
     private static void check(BooleanSupplier canceled) throws IOException {

@@ -100,7 +100,7 @@ class DlcSyncEndpoint(private val adapter: Adapter) : Peer, AutoCloseable {
                             val hash = DlcFileMatch.hash(path)
                             readSources[id] = path; readHashes[id] = hash
                             val directory = Files.isDirectory(path)
-                            val wire = if (directory) Files.createTempFile(adapter.workDirectory(), "outgoing-", ".zip") else path
+                            val wire = if (directory) { Files.createDirectories(adapter.workDirectory()); Files.createTempFile(adapter.workDirectory(), "outgoing-", ".zip") } else path
                             reads[id] = wire
                             if (directory) {
                                 val existing = if (request.has("existing")) JSON.fromJson(request.get("existing"), Array<File>::class.java).toList() else emptyList()
@@ -139,6 +139,7 @@ class DlcSyncEndpoint(private val adapter: Adapter) : Peer, AutoCloseable {
                             uploadReused = if (uploadDirectory && request.has("reused")) JSON.fromJson(request.get("reused"), Array<File>::class.java).toList() else emptyList()
                             resourceSize = if (request.has("resourceSize")) request.get("resourceSize").asLong else uploading!!.size
                             if (resourceSize < 0 || uploadDirectory && uploading!!.id == key) throw DlcSyncFailure("invalid_directory")
+                            Files.createDirectories(adapter.workDirectory())
                             upload = Files.createTempFile(adapter.workDirectory(), "incoming-", ".part"); received = 0
                         }
                         "write_chunk" -> {
@@ -155,9 +156,9 @@ class DlcSyncEndpoint(private val adapter: Adapter) : Peer, AutoCloseable {
                                 DlcSyncArchive.install(path, target, resourceSize, uploading!!.hash!!, current!!, { canceled || disconnected }, uploadReused)
                                 Files.deleteIfExists(path)
                             } else {
-                                current!!.capture(target); Files.createDirectories(target.parent)
+                                current!!.capture(target); target.parent?.let { Files.createDirectories(it) }
                                 try { Files.move(path, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING) }
-                                catch (_: AtomicMoveNotSupportedException) { Files.move(path, target, StandardCopyOption.REPLACE_EXISTING) }
+                                catch (_: IOException) { Files.move(path, target, StandardCopyOption.REPLACE_EXISTING) }
                             }
                             upload = null; adapter.reload()
                         }
