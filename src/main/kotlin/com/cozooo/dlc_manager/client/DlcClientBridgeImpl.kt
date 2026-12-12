@@ -16,7 +16,7 @@ object DlcClientBridgeImpl : DlcClientBridge.Handler {
     }
 
     override fun refreshOpenScreen() {
-        val minecraft = Minecraft.getInstance() ?: return
+        val minecraft = minecraftOrNull() ?: return
         minecraft.execute { DlcManagerScreen.refreshCurrentOpenScreen() }
     }
 
@@ -25,7 +25,7 @@ object DlcClientBridgeImpl : DlcClientBridge.Handler {
     }
 
     override fun showToast(title: String, message: String): Boolean {
-        val minecraft = Minecraft.getInstance() ?: return false
+        val minecraft = minecraftOrNull() ?: return false
         val titleText = DlcTextCompat.literal(
             if (title.isBlank()) DlcTextCompat.translatable("dlc_manager.title").string else title
         )
@@ -41,7 +41,7 @@ object DlcClientBridgeImpl : DlcClientBridge.Handler {
     }
 
     override fun sendLocalChat(message: String): Boolean {
-        val minecraft = Minecraft.getInstance() ?: return false
+        val minecraft = minecraftOrNull() ?: return false
         val component = DlcTextCompat.literal(message)
         minecraft.execute {
             val player = minecraft.player
@@ -59,7 +59,7 @@ object DlcClientBridgeImpl : DlcClientBridge.Handler {
     }
 
     override fun showRestartDialog(message: String): Boolean {
-        val minecraft = Minecraft.getInstance() ?: return false
+        val minecraft = minecraftOrNull() ?: return false
         val body = DlcTextCompat.literal(
             if (message.isBlank()) DlcTextCompat.translatable("dlc_manager.message.restart").string else message
         )
@@ -85,7 +85,7 @@ object DlcClientBridgeImpl : DlcClientBridge.Handler {
     }
 
     override fun showReloadDialog(message: String, onAfterReload: Runnable?): Boolean {
-        val minecraft = Minecraft.getInstance() ?: return false
+        val minecraft = minecraftOrNull() ?: return false
         val body = DlcTextCompat.literal(
             if (message.isBlank()) DlcTextCompat.translatable("dlc_manager.message.reload_prompt").string else message
         )
@@ -120,5 +120,11 @@ object DlcClientBridgeImpl : DlcClientBridge.Handler {
         //?} else {
         /*player.sendMessage(component, net.minecraft.Util.NIL_UUID)
         *///?}
+    }
+
+    private fun minecraftOrNull(): Minecraft? = try {
+        Minecraft.getInstance()
+    } catch (_: NullPointerException) {
+        null
     }
 }

@@ -141,9 +141,9 @@ object DlcControlService {
         val dlcRoot = DlcConfig.getDlcRoot()
         val version = DlcUpdateVersion.load(dlcRoot)
         return DlcVersionView(
-            blank(version?.getBase()),
-            blank(version?.getVersion()),
-            blank(version?.getDlc()),
+            blank(version.getBase()),
+            blank(version.getVersion()),
+            blank(version.getDlc()),
             blank(DlcServerService.getServerVersionLabel()),
             blank(DlcPlatformServices.modVersion("dlc_manager")),
             blank(DlcPlatformServices.mcVersion()),
@@ -193,9 +193,9 @@ object DlcControlService {
     fun getConfig(): DlcConfigView {
         ensureInitialized()
         val root = DlcConfig.getDlcRoot()
-        val roots = DlcConfig.getDlcRoots().mapNotNull { it?.toString() }
+        val roots = DlcConfig.getDlcRoots().map { it.toString() }
         return DlcConfigView(
-            root?.toString() ?: "",
+            root.toString(),
             roots,
             DlcConfig.isPresetFuncOn(),
             DlcConfig.isPackFuncOn(),
@@ -401,7 +401,7 @@ object DlcControlService {
             if (options.isIncludeDependencies()) {
                 val dependencyResult = DlcRuntimeState.collectMissingDependencies(requestedItems.values)
                 for (dep in dependencyResult.getItemsToEnable()) {
-                    val depId = dep?.getId()
+                    val depId = dep.getId()
                     if (depId != null && !requestedItems.containsKey(depId)) {
                         linkedItems.putIfAbsent(depId, dep)
                     }
@@ -444,7 +444,7 @@ object DlcControlService {
                 val disabledPool = LinkedHashMap(requestedItems)
                 for (item in requestedItems.values) {
                     for (dependent in DlcRuntimeState.collectDependentsRecursive(item)) {
-                        val id = dependent?.getId() ?: continue
+                        val id = dependent.getId() ?: continue
                         disabledPool.putIfAbsent(id, dependent)
                         if (!requestedItems.containsKey(id)) {
                             linkedItems.putIfAbsent(id, dependent)
@@ -452,7 +452,7 @@ object DlcControlService {
                     }
                 }
                 for (hiddenDep in DlcRuntimeState.collectHiddenDependenciesToDisable(disabledPool.values)) {
-                    val id = hiddenDep?.getId() ?: continue
+                    val id = hiddenDep.getId() ?: continue
                     if (!requestedItems.containsKey(id)) {
                         linkedItems.putIfAbsent(id, hiddenDep)
                     }
@@ -656,7 +656,7 @@ object DlcControlService {
         val messages = ArrayList<String>()
         if (applyNeeded) {
             result = DlcApplier.apply(allItems, applyMode)
-            result.messages()?.let(messages::addAll)
+            messages.addAll(result.messages())
             if (hasFailureMessage(result)) {
                 return DlcApplyReport(
                     false,
@@ -1091,7 +1091,7 @@ object DlcControlService {
         val dependents = ArrayList<String>()
         if (identifier.isNotBlank()) {
             for (dependent in DlcRuntimeState.getDependents(identifier)) {
-                val depId = blank(dependent?.getIdentifier())
+                val depId = blank(dependent.getIdentifier())
                 if (depId.isNotBlank()) {
                     dependents.add(depId)
                 }
@@ -1183,12 +1183,12 @@ object DlcControlService {
 
     private fun hasFailureMessage(result: DlcApplier.ApplyResult?): Boolean {
         val messages = result?.messages() ?: return false
-        return messages.any { it != null && it.startsWith("Failed to ") }
+        return messages.any { it.startsWith("Failed to ") }
     }
 
     private fun joinFailureMessages(result: DlcApplier.ApplyResult?): String {
         val messages = result?.messages() ?: return ""
-        return messages.filter { it != null && it.startsWith("Failed to ") }.joinToString("\n")
+        return messages.filter { it.startsWith("Failed to ") }.joinToString("\n")
     }
 
     private fun errorAction(

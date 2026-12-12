@@ -175,7 +175,9 @@ object DlcWorldSync {
                 if (playerList != null) {
                 //?}
                     for (player in playerList.players) {
+                        //? if <26.1 {
                         if (player == null) continue
+                        //?}
                         if (!opOnly || hasOperatorPermission(player)) {
                             sendPlayerMessage(player, message)
                         }

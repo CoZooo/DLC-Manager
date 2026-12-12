@@ -112,11 +112,15 @@ object DlcFtbQuestsCompat {
         runWithPlayerContext(file, player) {
             for (task in file.getAllTasks()) {
                 if (task is DlcStatusTask) {
-                    //? if <1.20.1 {
-                    /*val quest = task.quest
-                    *///?} else {
-                    val quest = task.getQuest()
-                    //?}
+                    val quest = try {
+                        //? if <1.20.1 {
+                        /*task.quest
+                        *///?} else {
+                        task.getQuest()
+                        //?}
+                    } catch (_: NullPointerException) {
+                        null
+                    }
                     if (quest != null && data.canStartTasks(quest)) {
                         task.submitTask(data, player)
                     }
@@ -177,7 +181,11 @@ object DlcFtbQuestsCompat {
             return
         }
         server.execute {
-            val playerList = server.playerList ?: return@execute
+            val playerList = try {
+                server.playerList
+            } catch (_: NullPointerException) {
+                null
+            } ?: return@execute
             for (player in playerList.players) {
                 checkTasks(player)
             }

@@ -13,6 +13,17 @@ import dev.latvian.mods.kubejs.server.ServerScriptManager
 
 object DlcKubeJsEvents {
     private val LOGGER = LogUtils.getLogger()
+    private val HANDLERS_METHOD by lazy {
+        dev.latvian.mods.kubejs.event.EventsJS::class.java.getMethod("handlers", String::class.java)
+    }
+    private val POST_TO_HANDLERS_METHOD by lazy {
+        dev.latvian.mods.kubejs.event.EventsJS::class.java.getMethod(
+            "postToHandlers",
+            String::class.java,
+            List::class.java,
+            EventJS::class.java,
+        )
+    }
     const val BEFORE_STATE_CHANGE = "dlc_manager.before_state_change"
     const val STATE_CHANGED = "dlc_manager.state_changed"
     const val BEFORE_APPLY = "dlc_manager.before_apply"
@@ -92,7 +103,8 @@ object DlcKubeJsEvents {
             if (manager == null || manager.events == null) {
                 return
             }
-            manager.events.postToHandlers(id, manager.events.handlers(id), event)
+            val handlers = HANDLERS_METHOD.invoke(manager.events, id) as? List<*> ?: return
+            POST_TO_HANDLERS_METHOD.invoke(manager.events, id, handlers, event)
         } catch (_: Throwable) {
         }
     }
@@ -622,12 +634,17 @@ object DlcKubeJsEvents {
         return try {
             head.handle(type.console, handler, event)
         } catch (exit: EventExit) {
-            val value = exit.result?.value()
+            val result = try {
+                exit.result
+            } catch (_: NullPointerException) {
+                null
+            }
+            val value = result?.value()
             if (value is Throwable) {
                 LOGGER.warn("[dlc-manager] KubeJS event listener failed on {}", handler, value)
                 return EventResult.PASS
             }
-            exit.result ?: EventResult.PASS
+            result ?: EventResult.PASS
         } catch (_: LinkageError) {
             handler.post(type, event)
         } catch (error: Throwable) {

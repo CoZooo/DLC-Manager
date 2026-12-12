@@ -374,7 +374,7 @@ class DlcScanner {
         val sources = HashSet<Path>()
         if (tooltips == null) return sources
         for (data in tooltips.values) {
-            if (data == null || data.getType() != DlcType.COLLECTION) continue
+            if (data.getType() != DlcType.COLLECTION) continue
             val source = data.getSource()
             if (source.isNullOrBlank()) continue
             val resolved = DlcCollectionSource.resolve(root, source)

@@ -599,7 +599,7 @@ object DlcClientRuntime {
     @JvmStatic
     fun openUiPageFromCommand(page: String?): Boolean {
         val normalized = page?.trim()?.lowercase(java.util.Locale.ROOT) ?: "manager"
-        val minecraft = Minecraft.getInstance() ?: return false
+        val minecraft = minecraftOrNull() ?: return false
         return when (normalized) {
             "", "manager", "main" -> {
                 minecraft.execute { openManagerFromCommand() }
@@ -1091,7 +1091,7 @@ object DlcClientRuntime {
 
     @JvmStatic
     fun syncResourcePacks(triggerReload: Boolean, source: String?): Boolean {
-        val minecraft = Minecraft.getInstance() ?: return false
+        val minecraft = minecraftOrNull() ?: return false
         val eventSource = if (source.isNullOrBlank()) "api" else source
         minecraft.execute { applyResourcePackSyncOnRenderThread(minecraft, triggerReload, eventSource) }
         return true
@@ -1370,5 +1370,11 @@ object DlcClientRuntime {
         } catch (ex: Exception) {
             LOGGER.warn("[dlc-manager] failed to auto uninstall incompatible DLC packs", ex)
         }
+    }
+
+    private fun minecraftOrNull(): Minecraft? = try {
+        Minecraft.getInstance()
+    } catch (_: NullPointerException) {
+        null
     }
 }

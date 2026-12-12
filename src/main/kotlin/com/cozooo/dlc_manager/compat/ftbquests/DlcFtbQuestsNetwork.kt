@@ -142,7 +142,12 @@ object DlcFtbQuestsNetwork {
 
     @JvmStatic
     fun sendActionToPlayer(player: ServerPlayer?, request: RewardRequest?): Boolean {
-        if (player == null || player.connection == null || request == null) {
+        val connection: Any? = try {
+            player?.connection
+        } catch (_: NullPointerException) {
+            null
+        }
+        if (player == null || connection == null || request == null) {
             return false
         }
         return try {
