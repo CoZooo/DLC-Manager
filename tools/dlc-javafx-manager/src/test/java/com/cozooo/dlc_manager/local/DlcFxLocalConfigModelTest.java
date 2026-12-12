@@ -36,10 +36,11 @@ final class DlcFxLocalConfigModelTest {
         DlcFxConfigModel model = new DlcFxConfigModel();
 
         assertEquals(4, model.options(DlcFxConfigModel.Tab.PATHS).size());
-        assertEquals(4, model.options(DlcFxConfigModel.Tab.SERVER).size());
+        assertEquals(3, model.options(DlcFxConfigModel.Tab.SERVER).size());
         assertEquals(26, model.options(DlcFxConfigModel.Tab.UI).size());
-        assertEquals(5, model.options(DlcFxConfigModel.Tab.MODPACK).size());
+        assertEquals(6, model.options(DlcFxConfigModel.Tab.MODPACK).size());
         assertEquals(7, model.options(DlcFxConfigModel.Tab.DOWNLOADS).size());
+        assertEquals(DlcConfig.DEFAULT_PACK_UPDATE_CHANNEL, model.find("packUpdateChannel").value());
     }
     @Test
     void downloadMirrorModeChoicesMatchMainClientValues() {

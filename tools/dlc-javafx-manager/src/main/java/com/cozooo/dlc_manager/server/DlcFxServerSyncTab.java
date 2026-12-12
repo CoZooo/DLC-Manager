@@ -3,7 +3,7 @@ package com.cozooo.dlc_manager.server;
 import com.cozooo.dlc_manager.client.server.*;
 import com.cozooo.dlc_manager.client.sync.DlcSyncAdapter;
 import com.cozooo.dlc_manager.sync.*;
-import com.cozooo.dlc_manager.sync.SyncModel.*;
+import com.cozooo.dlc_manager.sync.DlcSyncModel.*;
 import com.cozooo.dlc_manager.ui.common.*;
 import javafx.application.Platform;
 import javafx.geometry.Pos;
@@ -24,7 +24,7 @@ public final class DlcFxServerSyncTab {
     private final HBox selectionHeader = DlcFxActionPanel.row(selectAll);
     private final Button compare = new Button(tr("compare")), execute = new Button(tr("execute"));
     private final Button rollback = new Button(tr("rollback"));
-    private volatile SyncClient rollbackClient;
+    private volatile DlcSyncClient rollbackClient;
     private DlcServerEntry rollbackEntry;
     private volatile String failureReason;
     private final ProgressBar progress = new ProgressBar(-1);
@@ -32,7 +32,7 @@ public final class DlcFxServerSyncTab {
     private final Set<String> selected = new HashSet<>();
     private List<Item> local = List.of(), remote = List.of();
     private List<Row> rows = List.of();
-    private volatile SyncClient active;
+    private volatile DlcSyncClient active;
     private volatile AutoCloseable connecting;
     private volatile boolean cancelRequested;
     private volatile DlcServerSession previewSession;
@@ -71,17 +71,17 @@ public final class DlcFxServerSyncTab {
             @Override protected void updateItem(Row row, boolean empty) {
                 super.updateItem(row, empty);
                 if (empty || row == null) { setGraphic(null); return; }
-                CheckBox check = new CheckBox(SyncModel.displayName(row.source(), com.cozooo.dlc_manager.platform.DlcPlatformServices.languageCode()));
+                CheckBox check = new CheckBox(DlcSyncModel.displayName(row.source(), com.cozooo.dlc_manager.platform.DlcPlatformServices.languageCode()));
                 check.setSelected(selected.contains(row.key())); check.setDisable(busy);
                 Runnable change = () -> { if (!selected.add(row.key())) selected.remove(row.key()); refreshState(); };
                 check.setOnAction(e -> change.run());
                 HBox.setHgrow(check, Priority.ALWAYS); check.setMaxWidth(Double.MAX_VALUE);
-                Label difference = new Label(tr(SyncModel.status(row, mode.getSelectionModel().getSelectedIndex() == 0 ? Mode.CONFIG : Mode.FILES)));
+                Label difference = new Label(tr(DlcSyncModel.status(row, mode.getSelectionModel().getSelectedIndex() == 0 ? Mode.CONFIG : Mode.FILES)));
                 DlcFxStyle.muted(difference);
                 HBox line = new HBox(12, check, difference); line.setAlignment(Pos.CENTER_LEFT);
                 selectOnRow(line, check, change);
                 String language = com.cozooo.dlc_manager.platform.DlcPlatformServices.languageCode();
-                DlcFxTooltips.install(line, DlcFxTooltips.formatted(SyncModel.displayName(row.source(), language) + "\n" + SyncModel.tooltip(row.source(), language) + "\n" + difference.getText()));
+                DlcFxTooltips.install(line, DlcFxTooltips.formatted(DlcSyncModel.displayName(row.source(), language) + "\n" + DlcSyncModel.tooltip(row.source(), language) + "\n" + difference.getText()));
                 setGraphic(line);
             }
         });
@@ -126,16 +126,16 @@ public final class DlcFxServerSyncTab {
         DlcServerEntry entry = connection.currentEntry();
         run(() -> {
             List<Item> left, right;
-            try (SyncEndpoint endpoint = new SyncEndpoint(new DlcSyncAdapter()); DlcServerSession session = connect(entry)) {
+            try (DlcSyncEndpoint endpoint = new DlcSyncEndpoint(new DlcSyncAdapter()); DlcServerSession session = connect(entry)) {
                 previewSession = session;
-                left = SyncClient.manifest(endpoint, () -> cancelRequested);
-                right = SyncClient.manifest(peer(session), () -> cancelRequested);
+                left = DlcSyncClient.manifest(endpoint, () -> cancelRequested);
+                right = DlcSyncClient.manifest(peer(session), () -> cancelRequested);
             } finally { previewSession = null; }
             Platform.runLater(() -> { local = left; remote = right; loaded = true; status.setText(""); replan(); });
         });
     }
     private void replan() {
-        rows = SyncModel.plan(local, remote, direction.getSelectionModel().getSelectedIndex() == 0 ? Direction.PUSH : Direction.PULL, states.isSelected(), mode.getSelectionModel().getSelectedIndex() == 0 ? Mode.CONFIG : Mode.FILES);
+        rows = DlcSyncModel.plan(local, remote, direction.getSelectionModel().getSelectedIndex() == 0 ? Direction.PUSH : Direction.PULL, states.isSelected(), mode.getSelectionModel().getSelectedIndex() == 0 ? Mode.CONFIG : Mode.FILES);
         selected.clear(); settings.setSelected(false);
         list.getItems().setAll(visibleRows()); refreshState();
     }
@@ -151,29 +151,29 @@ public final class DlcFxServerSyncTab {
         boolean syncStates = states.isSelected();
         run(() -> {
             rollbackClient = null;
-            try (SyncEndpoint endpoint = new SyncEndpoint(new DlcSyncAdapter()); DlcServerSession session = connect(entry)) {
-                SyncClient client = new SyncClient(endpoint, peer(session), control(entry)); active = client; rollbackClient = client; rollbackEntry = entry;
+            try (DlcSyncEndpoint endpoint = new DlcSyncEndpoint(new DlcSyncAdapter()); DlcServerSession session = connect(entry)) {
+                DlcSyncClient client = new DlcSyncClient(endpoint, peer(session), control(entry)); active = client; rollbackClient = client; rollbackEntry = entry;
                 if (cancelRequested) client.cancel();
                 Result result = client.execute(chosen, selectedMode, syncStates, (phase, resource, done, total) -> Platform.runLater(() -> { progress.setProgress(total > 0 && !phase.equals("restoring") ? done / (double) total : -1); String amount = phase.equals("transferring") || phase.equals("downloading") ? com.cozooo.dlc_manager.core.DlcFileSize.formatProgress(done, total) : done + (total >= 0 ? "/" + total : ""); status.setText(tr(phase) + " " + resource.substring(resource.lastIndexOf('/') + 1) + " " + amount); }));
                 String message = tr(result.canceled() ? "canceled" : "finished", result.completed(), result.errors().size()) + (result.requiresRestart() ? " " + tr("restart") : "") + "\n" + String.join("\n", result.succeeded().stream().map(key -> tr("succeeded_item", key)).toList()) + "\n" + String.join("\n", result.errors());
-                String updates = chosen.stream().anyMatch(row -> SyncModel.category(row.source()) == Category.UPDATE && result.succeeded().contains(row.key())) ? "\n" + tr("updates_ready") : "";
+                String updates = chosen.stream().anyMatch(row -> DlcSyncModel.category(row.source()) == Category.UPDATE && result.succeeded().contains(row.key())) ? "\n" + tr("updates_ready") : "";
                 if (!result.errors().isEmpty() && !result.canceled()) failureReason = String.join("\n", result.errors());
                 if (result.canceled()) { Platform.runLater(() -> status.setText(message)); return; }
-                List<Item> left = SyncClient.manifest(endpoint, () -> cancelRequested), right = SyncClient.manifest(peer(session), () -> cancelRequested);
+                List<Item> left = DlcSyncClient.manifest(endpoint, () -> cancelRequested), right = DlcSyncClient.manifest(peer(session), () -> cancelRequested);
                 Platform.runLater(() -> { status.setText(message + updates); local = left; remote = right; replan(); });
             } finally { active = null; }
         }, true);
     }
 
     private void rollback() {
-        SyncClient client = rollbackClient;
+        DlcSyncClient client = rollbackClient;
         if (busy || client == null || !client.canRollback()) return;
         DlcServerEntry entry = rollbackEntry;
         run(() -> {
             Platform.runLater(() -> status.setText(tr("restoring")));
-            try (SyncEndpoint endpoint = new SyncEndpoint(new DlcSyncAdapter()); DlcServerSession session = connect(entry)) {
+            try (DlcSyncEndpoint endpoint = new DlcSyncEndpoint(new DlcSyncAdapter()); DlcServerSession session = connect(entry)) {
                 client.rollback(endpoint, peer(session));
-                List<Item> left = SyncClient.manifest(endpoint), right = SyncClient.manifest(peer(session));
+                List<Item> left = DlcSyncClient.manifest(endpoint), right = DlcSyncClient.manifest(peer(session));
                 Platform.runLater(() -> { local = left; remote = right; status.setText(tr("restored")); replan(); });
             }
         });
@@ -198,8 +198,8 @@ public final class DlcFxServerSyncTab {
         else try { if (connecting != null) connecting.close(); } catch (Exception ignored) {}
         refreshState();
     }
-    private Row settingsRow() { return rows.stream().filter(row -> SyncModel.category(row.source()) == Category.MANAGER_CONFIG).findFirst().orElse(null); }
-    private List<Row> visibleRows() { return rows.stream().filter(row -> SyncModel.category(row.source()) != Category.MANAGER_CONFIG && (category == Category.ALL || SyncModel.category(row.source()) == category)).toList(); }
+    private Row settingsRow() { return rows.stream().filter(row -> DlcSyncModel.category(row.source()) == Category.MANAGER_CONFIG).findFirst().orElse(null); }
+    private List<Row> visibleRows() { return rows.stream().filter(row -> DlcSyncModel.category(row.source()) != Category.MANAGER_CONFIG && (category == Category.ALL || DlcSyncModel.category(row.source()) == category)).toList(); }
     private List<Row> selectedRows() {
         List<Row> chosen = new ArrayList<>(visibleRows().stream().filter(row -> selected.contains(row.key())).toList());
         if (settings.isSelected() && settingsRow() != null) chosen.add(settingsRow());
@@ -227,7 +227,7 @@ public final class DlcFxServerSyncTab {
         execute.getStyleClass().removeAll(DlcFxStyle.PRIMARY, DlcFxStyle.DANGER);
         if (syncing) DlcFxStyle.danger(execute); else DlcFxStyle.primary(execute);
         execute.setDisable(busy ? !syncing || cancelRequested : !ready || selectedRows().isEmpty());
-        boolean stateDifferences = SyncModel.hasStateDifferences(local, remote); states.setVisible(stateDifferences); states.setManaged(stateDifferences);
+        boolean stateDifferences = DlcSyncModel.hasStateDifferences(local, remote); states.setVisible(stateDifferences); states.setManaged(stateDifferences);
         settings.setVisible(settingsRow() != null); settings.setManaged(settingsRow() != null); settings.setDisable(busy);
         mode.setDisable(busy); direction.setDisable(busy); states.setDisable(busy); list.refresh();
     }
@@ -241,7 +241,7 @@ public final class DlcFxServerSyncTab {
         failureReason = null; cancelRequested = false; syncing = synchronizing; busy = true; progress.setProgress(-1);
         status.setText(tr("working")); refreshState();
         Thread thread = new Thread(() -> {
-            try { work.run(); } catch (Exception error) { String reason = error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage(); if (synchronizing && !cancelRequested) failureReason = failureReason == null ? reason : failureReason + "\n" + reason; Platform.runLater(() -> status.setText(cancelRequested && (error instanceof java.net.SocketException || SyncFailure.is(error, "canceled")) ? tr("canceled") : error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage())); }
+            try { work.run(); } catch (Exception error) { String reason = error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage(); if (synchronizing && !cancelRequested) failureReason = failureReason == null ? reason : failureReason + "\n" + reason; Platform.runLater(() -> status.setText(cancelRequested && (error instanceof java.net.SocketException || DlcSyncFailure.is(error, "canceled")) ? tr("canceled") : error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage())); }
             finally { Platform.runLater(() -> { busy = false; syncing = false; connecting = null; refreshState(); if (failureReason != null) showFailure(failureReason); }); }
         }, "dlc-sync");
         thread.setDaemon(true); thread.start();

@@ -74,7 +74,7 @@ final class DlcFxPackRowViewTest {
         VBox actions = assertInstanceOf(VBox.class, row.getChildren().get(3));
         HBox optionalActions = assertInstanceOf(HBox.class, actions.getChildren().get(1));
         assertEquals(1, optionalActions.getChildren().size());
-        assertFalse(optionalActions.getChildren().getFirst().isDisabled());
+        assertFalse(optionalActions.getChildren().get(0).isDisabled());
     }
 
     @Test
@@ -100,9 +100,9 @@ final class DlcFxPackRowViewTest {
         MenuButton button = assertInstanceOf(MenuButton.class, line.getChildren().get(1));
         assertFalse(button.isDisabled());
         assertEquals("1.0.0", button.getText());
-        assertTrue(button.getItems().getFirst().getStyleClass().contains("selected"));
+        assertTrue(button.getItems().get(0).getStyleClass().contains("selected"));
 
-        runMenuAction(button.getItems().getFirst());
+        runMenuAction(button.getItems().get(0));
         runMenuAction(button.getItems().get(1));
 
         assertEquals(1, selectedCount.get());
@@ -142,11 +142,11 @@ final class DlcFxPackRowViewTest {
 
         assertTrue(latch.await(5, TimeUnit.SECONDS));
         StackPane imageBox = assertInstanceOf(StackPane.class, imageIcon[0]);
-        ImageView view = assertInstanceOf(ImageView.class, imageBox.getChildren().getFirst());
+        ImageView view = assertInstanceOf(ImageView.class, imageBox.getChildren().get(0));
         assertEquals(58, view.getFitWidth());
         assertEquals(58, view.getFitHeight());
         StackPane initialBox = assertInstanceOf(StackPane.class, initialIcon[0]);
-        javafx.scene.control.Label initial = assertInstanceOf(javafx.scene.control.Label.class, initialBox.getChildren().getFirst());
+        javafx.scene.control.Label initial = assertInstanceOf(javafx.scene.control.Label.class, initialBox.getChildren().get(0));
         assertEquals("R", initial.getText());
     }
 

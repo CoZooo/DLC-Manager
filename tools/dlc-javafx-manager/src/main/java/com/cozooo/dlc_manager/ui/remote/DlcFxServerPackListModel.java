@@ -50,7 +50,7 @@ public final class DlcFxServerPackListModel {
                     return entry;
                 }
             }
-            return versions.isEmpty() ? null : versions.getFirst();
+            return versions.isEmpty() ? null : versions.get(0);
         }
 
         public Group withSelectedVersionKey(String key) {
@@ -75,7 +75,7 @@ public final class DlcFxServerPackListModel {
                 return compare != 0 ? compare : a.archivePath().compareToIgnoreCase(b.archivePath());
             });
             Entry installed = versions.stream().filter(Entry::installed).findFirst().orElse(null);
-            Entry orderEntry = installed == null ? versions.getFirst() : installed;
+            Entry orderEntry = installed == null ? versions.get(0) : installed;
             groups.add(new Group(mapEntry.getKey(), List.copyOf(versions), orderEntry.orderKey(), orderEntry.orderKey()));
         }
         List<String> normalizedOrder = normalizedOrder(order, groups);

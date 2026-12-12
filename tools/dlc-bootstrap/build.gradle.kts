@@ -3,6 +3,7 @@ import dev.kikugie.stonecutter.build.StonecutterBuildExtension
 import org.gradle.api.provider.Provider
 import org.gradle.api.services.BuildService
 import org.gradle.api.services.BuildServiceParameters
+import org.gradle.api.tasks.Sync
 import java.util.Properties
 
 plugins {
@@ -192,6 +193,9 @@ if (currentTarget == null) {
     tasks.test {
         dependsOn(bootstrapTargets.map { ":${it.node}:test" })
     }
+    tasks.register("prepareIdeSources") {
+        dependsOn(bootstrapTargets.map { ":${it.node}:prepareIdeSources" })
+    }
 } else {
     val target = currentTarget
     val stonecutter = requireNotNull(stonecutterBuild)
@@ -236,13 +240,23 @@ if (currentTarget == null) {
     }
 
     tasks.named<JavaCompile>(launcher.compileJavaTaskName) {
-        setSource(stonecutter.tasks.generatedSourcesDir.dir("launcher"))
+        setSource(stonecutter.tasks.generatedSourcesDir.dir("launcher/java"))
         dependsOn("stonecutterGenerateLauncher")
         javaCompiler.set(javaToolchains.compilerFor { languageVersion.set(JavaLanguageVersion.of(targetJava)) })
         options.release.set(17)
     }
     tasks.matching { it.name == "compileLauncherKotlin" }.configureEach {
         dependsOn("stonecutterGenerateLauncher")
+    }
+
+    val syncSharedMainSources = tasks.register<Sync>("syncSharedMainSources") {
+        val extension = if (kotlinEnabled) "kt" else "java"
+        val sourceDirName = if (kotlinEnabled) "kotlin" else "java"
+        val sourceRoot = managerRoot.resolve("src/main/$sourceDirName")
+        from(sourceRoot) {
+            include(sharedClasses.map { "com/cozooo/dlc_manager/$it.$extension" })
+        }
+        into(layout.buildDirectory.dir("generated/sources/sharedMain/$sourceDirName"))
     }
 
     sourceSets.main {
@@ -252,9 +266,8 @@ if (currentTarget == null) {
         if (kotlinEnabled) {
             java.setSrcDirs(emptyList<String>())
         } else {
-            java.srcDir(managerRoot.resolve("src/main/java"))
-            java.include(listOf("DlcBootstrapService", "DlcModPayload").map { "com/cozooo/dlc_manager/bootstrap/$it.java" })
-            java.include(sharedClasses.map { "com/cozooo/dlc_manager/$it.java" })
+            java.srcDir(syncSharedMainSources)
+            java.exclude("com/cozooo/dlc_manager/client/server/**")
         }
     }
     if (kotlinEnabled) {
@@ -263,11 +276,16 @@ if (currentTarget == null) {
             jvmToolchain(21)
             compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
             sourceSets.named("main") {
-                kotlin.srcDir(managerRoot.resolve("src/main/kotlin"))
+                kotlin.srcDir(syncSharedMainSources)
                 kotlin.exclude("com/cozooo/dlc_manager/client/server/**")
-                kotlin.include(listOf("DlcBootstrapService", "DlcModPayload").map { "com/cozooo/dlc_manager/bootstrap/$it.kt" })
-                kotlin.include(sharedClasses.map { "com/cozooo/dlc_manager/$it.kt" })
             }
+        }
+        tasks.named("compileKotlin") {
+            dependsOn(syncSharedMainSources)
+        }
+    } else {
+        tasks.named("compileJava") {
+            dependsOn(syncSharedMainSources)
         }
     }
 
@@ -289,6 +307,14 @@ if (currentTarget == null) {
         }
     }
 
+    val syncSharedTestSources = tasks.register<Sync>("syncSharedTestSources") {
+        from(managerRoot.resolve("src/test/java")) {
+            include("com/cozooo/dlc_manager/bootstrap/**")
+            include("com/cozooo/dlc_bootstrap/launch/**")
+        }
+        into(layout.buildDirectory.dir("generated/sources/sharedTest/java"))
+    }
+
     sourceSets.test {
         compileClasspath += launcher.output
         runtimeClasspath += launcher.output + launcherJson
@@ -298,9 +324,11 @@ if (currentTarget == null) {
             java.srcDir(stonecutter.tasks.generatedSourcesDir.dir("test/java"))
             tasks.named(compileJavaTaskName) { dependsOn("stonecutterGenerateTest") }
         }
-        java.srcDir(managerRoot.resolve("src/test/java"))
-        java.include("com/cozooo/dlc_manager/bootstrap/**")
-        java.include("com/cozooo/dlc_bootstrap/launch/**")
+        java.srcDir(syncSharedTestSources)
+    }
+
+    tasks.register("prepareIdeSources") {
+        dependsOn("stonecutterGenerateAll", syncSharedMainSources, syncSharedTestSources)
     }
 
     dependencies {

@@ -1,7 +1,7 @@
 package com.cozooo.dlc_bootstrap.launch;
 
 //? if >=1.20.1 <1.21.1 {
-/*import net.minecraftforge.fml.loading.FMLConfig;
+import net.minecraftforge.fml.loading.FMLConfig;
 import net.minecraftforge.fml.loading.FMLLoader;
 import net.minecraftforge.fml.loading.progress.ProgressMeter;
 import net.minecraftforge.fml.loading.progress.StartupNotificationManager;
@@ -42,7 +42,7 @@ final class DlcEarlyNativeDisplay implements DlcEarlyProgress.Display {
         if (old != null) old.complete();
     }
 }
-*///?}
+//?}
 //? if >=1.21.1 <26.1 {
 /*import net.neoforged.fml.loading.FMLConfig;
 import net.neoforged.fml.loading.FMLLoader;

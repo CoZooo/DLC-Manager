@@ -147,7 +147,7 @@ public final class DlcFxServerDownloadTab {
         }
         downloading = true;
         singleDownload = ids.size() == 1;
-        singleDownloadId = singleDownload ? ids.getFirst() : "";
+        singleDownloadId = singleDownload ? ids.get(0) : "";
         setBusy(true);
         shell.setCancelVisible(!singleDownload);
         beginOperation(ids);
@@ -174,7 +174,7 @@ public final class DlcFxServerDownloadTab {
                 ? rows.stream().filter(row -> row.missing).map(row -> row.id).filter(id -> id != null && !id.isBlank()).toList()
                 : ids;
         if (singleDownload && !targets.isEmpty()) {
-            operationModel.beginSingle(targets.getFirst());
+            operationModel.beginSingle(targets.get(0));
         } else {
             operationModel.beginBatch(targets);
         }

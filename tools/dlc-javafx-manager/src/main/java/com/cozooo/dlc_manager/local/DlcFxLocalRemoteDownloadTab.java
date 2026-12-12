@@ -538,7 +538,7 @@ public final class DlcFxLocalRemoteDownloadTab {
                 downloadAll(items);
                 return;
             }
-            DlcRemoteEntry entry = items.getFirst();
+            DlcRemoteEntry entry = items.get(0);
             if (entry != null && DlcRemoteService.isMissing(entry)) {
                 downloadSingle(entry);
             }

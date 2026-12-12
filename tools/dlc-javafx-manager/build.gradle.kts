@@ -3,6 +3,7 @@ import org.gradle.api.artifacts.Configuration
 import org.gradle.api.file.DuplicatesStrategy
 import org.gradle.api.tasks.Delete
 import org.gradle.api.tasks.Exec
+import org.gradle.api.tasks.Sync
 import org.gradle.api.tasks.bundling.Jar
 import org.gradle.api.tasks.bundling.Tar
 import org.gradle.api.tasks.bundling.Zip
@@ -147,6 +148,7 @@ val reusedCommonJavaFiles = listOf(
     "com/cozooo/dlc_manager/client/update/DlcUpdateVersion.java",
     "com/cozooo/dlc_manager/core/DlcApplier.java",
     "com/cozooo/dlc_manager/core/DlcApplyMode.java",
+    "com/cozooo/dlc_manager/core/DlcCollectionSource.java",
     "com/cozooo/dlc_manager/core/DlcConfig.java",
     "com/cozooo/dlc_manager/core/DlcConfigTypeSupport.java",
     "com/cozooo/dlc_manager/core/DlcDcConfigIO.java",
@@ -162,14 +164,22 @@ val reusedCommonJavaFiles = listOf(
     "com/cozooo/dlc_manager/core/DlcTooltipLoader.java",
     "com/cozooo/dlc_manager/core/DlcType.java",
     "com/cozooo/dlc_manager/core/DlcUserPaths.java",
+    "com/cozooo/dlc_manager/core/DlcVersionUtil.java",
     "com/cozooo/dlc_manager/platform/DlcPlatformServices.java",
     "com/cozooo/dlc_manager/platform/PlatformServices.java",
 )
 
+val syncReusedCommonJava = tasks.register<Sync>("syncReusedCommonJava") {
+    from(layout.projectDirectory.dir("../../src/main/java")) {
+        include(reusedCommonJavaFiles)
+    }
+    into(layout.buildDirectory.dir("generated/sources/reusedCommon/java"))
+}
+
 sourceSets {
     main {
         java {
-            exclude(reusedCommonJavaFiles)
+            srcDir(syncReusedCommonJava)
         }
     }
 }
@@ -311,12 +321,6 @@ tasks.named<ProcessResources>("processResources") {
 tasks.named<Test>("test") {
     useJUnitPlatform()
     jvmArgs(classpathJvmArgs)
-}
-
-tasks.named<JavaCompile>("compileJava") {
-    source(fileTree("../../src/main/java") {
-        include(reusedCommonJavaFiles)
-    })
 }
 
 tasks.named<Jar>("jar") {

@@ -423,6 +423,13 @@ if (!rootProject.extensions.extraProperties.has("dlcRootBuildTasksConfigured")) 
         dependsOn(gradle.includedBuild("dlcBootstrap").task(":test"))
     }
 
+    tasks.matching { it.name == "prepareKotlinBuildScriptModel" }.configureEach {
+        dependsOn(
+            gradle.includedBuild("dlcBootstrap").task(":prepareIdeSources"),
+            gradle.includedBuild("dlcJavafxManager").task(":syncReusedCommonJava"),
+        )
+    }
+
     fun registerIncludedBuildTask(name: String, groupName: String, descriptionText: String, buildName: String, taskPath: String) {
         tasks.register(name) {
             group = groupName
@@ -807,6 +814,13 @@ if (stoneNodes.contains(project.name)) {
         tasks.named("compileKotlin") {
             dependsOn("stonecutterGenerate")
         }
+    }
+
+    tasks.matching { it.name == "ideaSyncTask" }.configureEach {
+        dependsOn(
+            gradle.includedBuild("dlcBootstrap").task(":prepareIdeSources"),
+            gradle.includedBuild("dlcJavafxManager").task(":syncReusedCommonJava"),
+        )
     }
 
     if (kotlinExcludeJavaCompile) {

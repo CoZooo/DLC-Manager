@@ -53,7 +53,6 @@ public final class DlcFxConfigModel {
                 string("datapackRoot", "paths", "datapackRoot", "dlc_manager.config.paths.datapackRoot", "dlc_manager.config.comment.paths.datapackRoot", DlcConfig.DEFAULT_DATAPACK_ROOT));
 
         List<Option> serverOptions = new ArrayList<>();
-        serverOptions.add(bool("serverSupport", "ui", "serverSupport", "dlc_manager.config.ui.serverSupport", "dlc_manager.config.comment.ui.serverSupport", DlcConfig.DEFAULT_SERVER_SUPPORT));
         serverOptions.add(bool("apiEnabled", "api", "apiEnabled", "dlc_manager.config.ui.apiEnabled", "dlc_manager.config.comment.ui.apiEnabled", DlcConfig.DEFAULT_API_ENABLED));
         serverOptions.add(integer("apiPort", "api", "apiPort", "dlc_manager.config.ui.apiPort", "dlc_manager.config.comment.ui.apiPort", DlcConfig.DEFAULT_API_PORT, 0, 65535));
         serverOptions.add(string("apiToken", "api", "apiToken", "dlc_manager.config.ui.apiToken", "dlc_manager.config.comment.ui.apiToken", DlcConfig.DEFAULT_API_TOKEN));
@@ -74,9 +73,9 @@ public final class DlcFxConfigModel {
                 bool("isPresetFuncOn", "ui", "isPresetFuncOn", "dlc_manager.config.ui.isPresetFuncOn", "dlc_manager.config.comment.ui.isPresetFuncOn", DlcConfig.DEFAULT_PRESET_FUNC_ON),
                 bool("isPackFuncOn", "ui", "isPackFuncOn", "dlc_manager.config.ui.isPackFuncOn", "dlc_manager.config.comment.ui.isPackFuncOn", DlcConfig.DEFAULT_PACK_FUNC_ON),
                 bool("isPButtomShown", "ui", "isPButtomShown", "dlc_manager.config.ui.isPButtomShown", "dlc_manager.config.comment.ui.isPButtomShown", DlcConfig.DEFAULT_P_BUTTON_SHOWN),
-                bool("ShowOnFirstRun", "ui", "ShowOnFirstRun", "dlc_manager.config.ui.ShowOnFirstRun", "dlc_manager.config.comment.ui.ShowOnFirstRun", DlcConfig.DEFAULT_SHOW_ON_FIRST_RUN),
+                bool("showOnFirstRun", "ui", "showOnFirstRun", "dlc_manager.config.ui.showOnFirstRun", "dlc_manager.config.comment.ui.showOnFirstRun", DlcConfig.DEFAULT_SHOW_ON_FIRST_RUN),
                 bool("showDependencyReminder", "ui", "showDependencyReminder", "dlc_manager.config.ui.showDependencyReminder", "dlc_manager.config.comment.ui.showDependencyReminder", DlcConfig.DEFAULT_SHOW_DEPENDENCY_REMINDER),
-                integer("WaitingTime", "ui", "WaitingTime", "dlc_manager.config.ui.WaitingTime", "dlc_manager.config.comment.ui.WaitingTime", DlcConfig.DEFAULT_ALARM_WAITING_TIME, 0, 10),
+                integer("waitingTime", "ui", "waitingTime", "dlc_manager.config.ui.waitingTime", "dlc_manager.config.comment.ui.waitingTime", DlcConfig.DEFAULT_ALARM_WAITING_TIME, 0, 10),
                 choice("noticeDisplayMode", "ui", "noticeDisplayMode", "dlc_manager.config.ui.noticeDisplayMode", "dlc_manager.config.comment.ui.noticeDisplayMode", DlcConfig.DEFAULT_NOTICE_DISPLAY_MODE, NOTICE_DISPLAY_MODE_VALUES, "dlc_manager.config.ui.noticeDisplayMode."),
                 choice("noticeButtonAnchor", "ui", "noticeButtonAnchor", "dlc_manager.config.ui.noticeButtonAnchor", "dlc_manager.config.comment.ui.noticeButtonAnchor", DlcConfig.DEFAULT_NOTICE_BUTTON_ANCHOR, ANCHOR_VALUES, "dlc_manager.config.ui.noticeButtonAnchor."),
                 integer("noticeButtonOffsetX", "ui", "noticeButtonOffsetX", "dlc_manager.config.ui.noticeButtonOffsetX", "dlc_manager.config.comment.ui.noticeButtonOffsetX", DlcConfig.DEFAULT_NOTICE_BUTTON_OFFSET_X, -DlcConfig.MAX_NOTICE_OFFSET, DlcConfig.MAX_NOTICE_OFFSET),
@@ -98,7 +97,8 @@ public final class DlcFxConfigModel {
                 string("modpackUrl", "modpack", "modpackUrl", "dlc_manager.config.modpack.modpackUrl", "dlc_manager.config.comment.modpack.modpackUrl", DlcConfig.DEFAULT_MODPACK_URL),
                 string("updateGitRepo", "modpack", "updateGitRepo", "dlc_manager.config.modpack.updateGitRepo", "dlc_manager.config.comment.modpack.updateGitRepo", DlcConfig.DEFAULT_UPDATE_GIT_REPO_URL),
                 bool("autoUpdate", "modpack", "autoUpdate", "dlc_manager.config.modpack.autoUpdate", "dlc_manager.config.comment.modpack.autoUpdate", DlcConfig.DEFAULT_MODPACK_AUTO_UPDATE),
-                bool("forceUpdate", "modpack", "forceUpdate", "dlc_manager.config.modpack.forceUpdate", "dlc_manager.config.comment.modpack.forceUpdate", DlcConfig.DEFAULT_MODPACK_FORCE_UPDATE));
+                bool("forceUpdate", "modpack", "forceUpdate", "dlc_manager.config.modpack.forceUpdate", "dlc_manager.config.comment.modpack.forceUpdate", DlcConfig.DEFAULT_MODPACK_FORCE_UPDATE),
+                string("packUpdateChannel", "modpack", "packUpdateChannel", "dlc_manager.config.modpack.packUpdateChannel", "dlc_manager.config.comment.modpack.packUpdateChannel", DlcConfig.DEFAULT_PACK_UPDATE_CHANNEL));
 
         register(Tab.DOWNLOADS,
                 integer("maxConcurrentDownloads", "downloads", "maxConcurrentDownloads", "dlc_manager.config.download.maxConcurrentDownloads", "dlc_manager.config.comment.download.maxConcurrentDownloads", DlcConfig.DEFAULT_MAX_CONCURRENT_DOWNLOADS, 1, 64),
@@ -181,8 +181,7 @@ public final class DlcFxConfigModel {
     }
 
     private static boolean isHiddenServerOption(String name) {
-        return Objects.equals(name, "serverSupport")
-                || Objects.equals(name, "rconHost")
+        return Objects.equals(name, "rconHost")
                 || Objects.equals(name, "rconPort")
                 || Objects.equals(name, "rconPassword");
     }

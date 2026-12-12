@@ -26,9 +26,9 @@ final class DlcFxServerPackListModelTest {
         );
 
         assertEquals(1, groups.size());
-        assertEquals("rail", groups.getFirst().identifier());
-        assertEquals("1.0.0", groups.getFirst().displayEntry().version());
-        assertEquals("rail-1.zip#rail@1.0.0", groups.getFirst().orderKey());
+        assertEquals("rail", groups.get(0).identifier());
+        assertEquals("1.0.0", groups.get(0).displayEntry().version());
+        assertEquals("rail-1.zip#rail@1.0.0", groups.get(0).orderKey());
         assertEquals(List.of("rail-1.zip#rail@1.0.0"), DlcFxServerPackListModel.normalizedOrder(List.of("rail-2.zip#rail@2.0.0"), groups));
     }
 

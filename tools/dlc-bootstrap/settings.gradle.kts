@@ -64,4 +64,7 @@ gradle.rootProject {
             dependsOn(targets.map { ":${it.first}:bootstrapJar" })
         }
     }
+    tasks.register("prepareIdeSources") {
+        dependsOn(bootstrapNodes.map { ":${it.first}:prepareIdeSources" })
+    }
 }
