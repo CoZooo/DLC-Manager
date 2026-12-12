@@ -6,3 +6,4 @@ pluginManagement {
 }
 
 rootProject.name = "dclanguage"
+enableFeaturePreview("ENHANCED_GRAPH_ORDERING")

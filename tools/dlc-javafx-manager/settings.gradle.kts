@@ -13,3 +13,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "dlc-javafx-manager"
+enableFeaturePreview("ENHANCED_GRAPH_ORDERING")

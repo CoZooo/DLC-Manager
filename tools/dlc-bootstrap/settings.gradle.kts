@@ -19,6 +19,7 @@ plugins {
 }
 
 rootProject.name = "dlc-bootstrap"
+enableFeaturePreview("ENHANCED_GRAPH_ORDERING")
 
 val managerRoot = file("../..").canonicalFile
 val managerStonecutterFile = managerRoot.resolve("stonecutter.gradle.kts")

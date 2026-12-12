@@ -1,0 +1,54 @@
+[versions]
+gson = "2.10.1"
+dclanguage = "0.1.1"
+slf4j = "2.0.0"
+mergetool = "2.0.7"
+locatorFmlloader = "1.20.1-47.2.0"
+locatorForgespi = "7.0.1"
+locatorNeoforgeLoader = "4.0.42"
+locatorSecurejarhandler = "3.0.8"
+locatorModlauncher = "11.0.5"
+
+[overrides."1.18.2"]
+modlauncher = "9.0.24"
+securejarhandler = "1.0.3"
+fmlloader = "1.18.2-40.2.0"
+forgespi = "4.0.15-4.x"
+
+[overrides."1.19.2"]
+modlauncher = "10.0.8"
+securejarhandler = "2.1.4"
+fmlloader = "1.19.2-43.2.0"
+forgespi = "6.0.0"
+
+[overrides."1.20.1"]
+modlauncher = "10.0.9"
+securejarhandler = "2.1.10"
+fmlloader = "1.20.1-47.2.0"
+forgespi = "7.0.1"
+
+[overrides."1.21.1"]
+modlauncher = "11.0.3"
+securejarhandler = "3.0.7"
+neoforgeLoader = "4.0.42"
+
+[overrides."26.1"]
+modlauncher = "11.0.5"
+securejarhandler = "3.0.8"
+neoforgeLoader = "11.0.15"
+
+[libraries]
+gson = { module = "com.google.code.gson:gson", version.ref = "gson" }
+dclanguage = { module = "com.cozooo:dclanguage", version.ref = "dclanguage" }
+modlauncher = { module = "cpw.mods:modlauncher", version.ref = "modlauncher" }
+securejarhandler = { module = "cpw.mods:securejarhandler", version.ref = "securejarhandler" }
+fmlloader = { module = "net.minecraftforge:fmlloader", version.ref = "fmlloader" }
+forgespi = { module = "net.minecraftforge:forgespi", version.ref = "forgespi" }
+neoforge-loader = { module = "net.neoforged.fancymodloader:loader", version.ref = "neoforgeLoader" }
+neoforge-mergetool = { module = "net.neoforged:mergetool", version.ref = "mergetool" }
+locator-fmlloader = { module = "net.minecraftforge:fmlloader", version.ref = "locatorFmlloader" }
+locator-forgespi = { module = "net.minecraftforge:forgespi", version.ref = "locatorForgespi" }
+locator-neoforge-loader = { module = "net.neoforged.fancymodloader:loader", version.ref = "locatorNeoforgeLoader" }
+locator-securejarhandler = { module = "cpw.mods:securejarhandler", version.ref = "locatorSecurejarhandler" }
+locator-modlauncher = { module = "cpw.mods:modlauncher", version.ref = "locatorModlauncher" }
+slf4j-api = { module = "org.slf4j:slf4j-api", version.ref = "slf4j" }

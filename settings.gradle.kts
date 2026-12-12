@@ -27,6 +27,7 @@ plugins {
 }
 
 rootProject.name = "DLC-Manager"
+enableFeaturePreview("ENHANCED_GRAPH_ORDERING")
 
 fun discoverActiveStoneNode(defaultNode: String): String {
     val activeFile = file("stonecutter.gradle.kts")
@@ -67,6 +68,12 @@ gradle.beforeProject {
 stonecutter {
     centralScript = "build.gradle.kts"
     kotlinController = true
+
+    catalogs {
+        named("libs") {
+            remap { _, project -> project.project }
+        }
+    }
 
     shared {
         val allVersionNodes = file("versions")

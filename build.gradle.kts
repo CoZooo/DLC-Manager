@@ -65,92 +65,119 @@ plugins {
 
 abstract class DlcTestExecutionService : BuildService<BuildServiceParameters.None>
 
-fun patchFtbControlRewardVoidClaimBridge(classesDir: File) {
-    val classFile = classesDir.resolve("com/cozooo/dlc_manager/compat/ftbquests/DlcControlReward.class")
-    if (!classFile.isFile) {
-        return
-    }
-    val original = classFile.readBytes()
-    val reader = org.objectweb.asm.ClassReader(original)
-    var internalName = "com/cozooo/dlc_manager/compat/ftbquests/DlcControlReward"
-    var playerDescriptor: String? = null
-    var hasBoolClaim = false
-    var hasVoidClaim = false
-    reader.accept(
-        object : org.objectweb.asm.ClassVisitor(org.objectweb.asm.Opcodes.ASM9) {
-            override fun visit(
-                version: Int,
-                access: Int,
-                name: String,
-                signature: String?,
-                superName: String?,
-                interfaces: Array<out String>?,
-            ) {
-                internalName = name
-            }
-
-            override fun visitMethod(
-                access: Int,
-                name: String,
-                descriptor: String,
-                signature: String?,
-                exceptions: Array<out String>?,
-            ): org.objectweb.asm.MethodVisitor? {
-                if (name == "claim") {
-                    if (descriptor.startsWith("(L") && descriptor.endsWith(";Z)Z")) {
-                        hasBoolClaim = true
-                        playerDescriptor = descriptor.substring(1, descriptor.length - 3)
-                    } else if (descriptor.startsWith("(L") && descriptor.endsWith(";Z)V")) {
-                        hasVoidClaim = true
-                    }
+class StonecraftProcessResourcesCleanupAction(
+    private val resourcesMainDir: File,
+    private val removeFabricGametest: Boolean,
+) : org.gradle.api.Action<org.gradle.api.Task> {
+    override fun execute(task: org.gradle.api.Task) {
+        if (removeFabricGametest) {
+            val fabricModJson = resourcesMainDir.resolve("fabric.mod.json")
+            if (fabricModJson.isFile) {
+                @Suppress("UNCHECKED_CAST")
+                val json = JsonSlurper().parse(fabricModJson) as? MutableMap<String, Any?>
+                @Suppress("UNCHECKED_CAST")
+                val entrypoints = json?.get("entrypoints") as? MutableMap<String, Any?>
+                if (entrypoints != null && entrypoints.remove("fabric-gametest") != null) {
+                    fabricModJson.writeText(JsonOutput.prettyPrint(JsonOutput.toJson(json)) + "\n")
                 }
-                return null
             }
-        },
-        org.objectweb.asm.ClassReader.SKIP_CODE or
-            org.objectweb.asm.ClassReader.SKIP_DEBUG or
-            org.objectweb.asm.ClassReader.SKIP_FRAMES,
-    )
-    val resolvedPlayerDesc = playerDescriptor ?: return
-    if (!hasBoolClaim || hasVoidClaim) {
-        return
-    }
-    val boolDescriptor = "($resolvedPlayerDesc" + "Z)Z"
-    val voidDescriptor = "($resolvedPlayerDesc" + "Z)V"
-    val writer = org.objectweb.asm.ClassWriter(reader, 0)
-    val visitor = object : org.objectweb.asm.ClassVisitor(org.objectweb.asm.Opcodes.ASM9, writer) {
-        override fun visitEnd() {
-            val mv = super.visitMethod(
-                org.objectweb.asm.Opcodes.ACC_PUBLIC or
-                    org.objectweb.asm.Opcodes.ACC_SYNTHETIC or
-                    org.objectweb.asm.Opcodes.ACC_BRIDGE,
-                "claim",
-                voidDescriptor,
-                null,
-                null,
-            )
-            if (mv != null) {
-                mv.visitCode()
-                mv.visitVarInsn(org.objectweb.asm.Opcodes.ALOAD, 0)
-                mv.visitVarInsn(org.objectweb.asm.Opcodes.ALOAD, 1)
-                mv.visitVarInsn(org.objectweb.asm.Opcodes.ILOAD, 2)
-                mv.visitMethodInsn(
-                    org.objectweb.asm.Opcodes.INVOKEVIRTUAL,
-                    internalName,
-                    "claim",
-                    boolDescriptor,
-                    false,
-                )
-                mv.visitInsn(org.objectweb.asm.Opcodes.POP)
-                mv.visitInsn(org.objectweb.asm.Opcodes.RETURN)
-                mv.visitMaxs(3, 3)
-                mv.visitEnd()
-            }
-            super.visitEnd()
+        }
+        if (resourcesMainDir.exists()) {
+            resourcesMainDir.walkBottomUp()
+                .filter { it.isDirectory && it.listFiles().isNullOrEmpty() }
+                .forEach(File::delete)
         }
     }
-    reader.accept(visitor, 0)
-    classFile.writeBytes(writer.toByteArray())
+}
+
+object FtbControlRewardVoidClaimBridgePatcher {
+    fun patch(classesDir: File) {
+        val classFile = classesDir.resolve("com/cozooo/dlc_manager/compat/ftbquests/DlcControlReward.class")
+        if (!classFile.isFile) {
+            return
+        }
+        val original = classFile.readBytes()
+        val reader = org.objectweb.asm.ClassReader(original)
+        var internalName = "com/cozooo/dlc_manager/compat/ftbquests/DlcControlReward"
+        var playerDescriptor: String? = null
+        var hasBoolClaim = false
+        var hasVoidClaim = false
+        reader.accept(
+            object : org.objectweb.asm.ClassVisitor(org.objectweb.asm.Opcodes.ASM9) {
+                override fun visit(
+                    version: Int,
+                    access: Int,
+                    name: String,
+                    signature: String?,
+                    superName: String?,
+                    interfaces: Array<out String>?,
+                ) {
+                    internalName = name
+                }
+
+                override fun visitMethod(
+                    access: Int,
+                    name: String,
+                    descriptor: String,
+                    signature: String?,
+                    exceptions: Array<out String>?,
+                ): org.objectweb.asm.MethodVisitor? {
+                    if (name == "claim") {
+                        if (descriptor.startsWith("(L") && descriptor.endsWith(";Z)Z")) {
+                            hasBoolClaim = true
+                            playerDescriptor = descriptor.substring(1, descriptor.length - 3)
+                        } else if (descriptor.startsWith("(L") && descriptor.endsWith(";Z)V")) {
+                            hasVoidClaim = true
+                        }
+                    }
+                    return null
+                }
+            },
+            org.objectweb.asm.ClassReader.SKIP_CODE or
+                org.objectweb.asm.ClassReader.SKIP_DEBUG or
+                org.objectweb.asm.ClassReader.SKIP_FRAMES,
+        )
+        val resolvedPlayerDesc = playerDescriptor ?: return
+        if (!hasBoolClaim || hasVoidClaim) {
+            return
+        }
+        val boolDescriptor = "($resolvedPlayerDesc" + "Z)Z"
+        val voidDescriptor = "($resolvedPlayerDesc" + "Z)V"
+        val writer = org.objectweb.asm.ClassWriter(reader, 0)
+        val visitor = object : org.objectweb.asm.ClassVisitor(org.objectweb.asm.Opcodes.ASM9, writer) {
+            override fun visitEnd() {
+                val mv = super.visitMethod(
+                    org.objectweb.asm.Opcodes.ACC_PUBLIC or
+                        org.objectweb.asm.Opcodes.ACC_SYNTHETIC or
+                        org.objectweb.asm.Opcodes.ACC_BRIDGE,
+                    "claim",
+                    voidDescriptor,
+                    null,
+                    null,
+                )
+                if (mv != null) {
+                    mv.visitCode()
+                    mv.visitVarInsn(org.objectweb.asm.Opcodes.ALOAD, 0)
+                    mv.visitVarInsn(org.objectweb.asm.Opcodes.ALOAD, 1)
+                    mv.visitVarInsn(org.objectweb.asm.Opcodes.ILOAD, 2)
+                    mv.visitMethodInsn(
+                        org.objectweb.asm.Opcodes.INVOKEVIRTUAL,
+                        internalName,
+                        "claim",
+                        boolDescriptor,
+                        false,
+                    )
+                    mv.visitInsn(org.objectweb.asm.Opcodes.POP)
+                    mv.visitInsn(org.objectweb.asm.Opcodes.RETURN)
+                    mv.visitMaxs(3, 3)
+                    mv.visitEnd()
+                }
+                super.visitEnd()
+            }
+        }
+        reader.accept(visitor, 0)
+        classFile.writeBytes(writer.toByteArray())
+    }
 }
 
 fun discoverStoneNodes(root: File): List<String> =
@@ -717,7 +744,7 @@ if (stoneNodes.contains(project.name)) {
         options.release.set(javaVersion)
         if (name == "compileJava" && (minecraftVersion == "1.21.1" || minecraftVersion == "26.1")) {
             doLast {
-                patchFtbControlRewardVoidClaimBridge(destinationDirectory.get().asFile)
+                FtbControlRewardVoidClaimBridgePatcher.patch(destinationDirectory.get().asFile)
             }
         }
     }
@@ -725,7 +752,7 @@ if (stoneNodes.contains(project.name)) {
         compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.fromTarget(javaVersion.toString()))
         if (name == "compileKotlin" && (minecraftVersion == "1.21.1" || minecraftVersion == "26.1")) {
             doLast {
-                patchFtbControlRewardVoidClaimBridge(destinationDirectory.get().asFile)
+                FtbControlRewardVoidClaimBridgePatcher.patch(destinationDirectory.get().asFile)
             }
         }
     }
@@ -761,7 +788,6 @@ if (stoneNodes.contains(project.name)) {
 
     val hasOfficialKubeJs = !(loaderName == "fabric" && (minecraftVersion == "1.21.1" || minecraftVersion.startsWith("26.1")))
     tasks.withType<ProcessResources>().configureEach {
-        notCompatibleWithConfigurationCache("StoneCraft processResources actions capture Project.")
         if (name == "processResources") {
             from(rootProject.layout.projectDirectory.file("LICENSE")) { into("META-INF/dlc-manager") }
             val updateDefinition = rootProject.layout.projectDirectory.file("src/main/resources/META-INF/dlc-manager/dlc-definition.json")
@@ -908,6 +934,35 @@ if (stoneNodes.contains(project.name)) {
         }
     }
 
+    afterEvaluate {
+        val modSettings = extensions.getByType<ModSettingsExtension>()
+        val keepFabricGametestEntrypoint = gradle.startParameter.taskNames.any { taskName ->
+            taskName.contains("gametest", ignoreCase = true) ||
+                taskName.contains("testActiveClient", ignoreCase = true) ||
+                taskName.contains("testActiveServer", ignoreCase = true)
+        }
+        val shouldCleanFabricGametest = loaderName == "fabric" &&
+            modSettings.gametestEntrypointCleanup &&
+            !keepFabricGametestEntrypoint
+        val resourcesMainDir = layout.buildDirectory.dir("resources/main").get().asFile
+
+        tasks.withType<ProcessResources>().configureEach {
+            val stonecraftProjectActions = actions.filter { wrapper ->
+                val unwrapped = runCatching {
+                    val field = wrapper.javaClass.getDeclaredField("action")
+                    field.isAccessible = true
+                    field.get(wrapper)
+                }.getOrNull() ?: wrapper
+                unwrapped.javaClass.name.startsWith("gg.meza.stonecraft.configurations.ProcessResourcesKt$") &&
+                    unwrapped.javaClass.declaredFields.any { Project::class.java.isAssignableFrom(it.type) }
+            }
+            if (stonecraftProjectActions.isNotEmpty()) {
+                actions.removeAll(stonecraftProjectActions)
+                doLast(StonecraftProcessResourcesCleanupAction(resourcesMainDir, shouldCleanFabricGametest))
+            }
+        }
+    }
+
     extensions.configure<LoomGradleExtensionAPI> {
         if (loaderName == "forge") {
             forge.mixinConfig("dlc_manager.mixins.json")
@@ -937,9 +992,17 @@ if (stoneNodes.contains(project.name)) {
     }
     configureLocalDevMods(loaderName, minecraftVersion)
 
-    fun addEmbedded(notation: String) {
-        dependencies.add("implementation", notation)
-        dependencies.add("include", notation)
+    val libs = (stonecutterBuild as org.gradle.api.plugins.ExtensionAware)
+        .extensions.getByType<org.gradle.accessors.dm.LibrariesForStonecutterLibs>()
+
+    fun addEmbedded(notation: Any) {
+        if (notation is Provider<*>) {
+            dependencies.addProvider("implementation", notation)
+            dependencies.addProvider("include", notation)
+        } else {
+            dependencies.add("implementation", notation)
+            dependencies.add("include", notation)
+        }
     }
 
     listOf("modImplementation", "modCompileOnly", "implementation", "compileOnly", "include", "forgeRuntimeLibrary", "testImplementation", "testRuntimeOnly").forEach { configurations.maybeCreate(it) }
@@ -958,169 +1021,46 @@ if (stoneNodes.contains(project.name)) {
         add(modDependencyConfiguration, apricityDependency)
 
         when (nodeName) {
-            "1.18.2-forge" -> {
-                add(kubeJsCompileOnlyConfiguration, "maven.modrinth:kubejs:1802.5.5-build.569+forge") {
-                    isTransitive = false
-                }
-                add(kubeJsCompileOnlyConfiguration, "maven.modrinth:rhino:1802.2.1-build.255+forge") {
-                    isTransitive = false
-                }
-            }
-            "1.19.2-forge" -> {
-                add(kubeJsCompileOnlyConfiguration, "dev.latvian.mods:kubejs-forge:1902.6.2-build.74") {
-                    isTransitive = false
-                }
-                add(kubeJsCompileOnlyConfiguration, "dev.latvian.mods:rhino-forge:1902.2.2-build.280") {
-                    isTransitive = false
-                }
-            }
-            "1.20.1-forge" -> {
-                add(kubeJsCompileOnlyConfiguration, "dev.latvian.mods:kubejs-forge:2001.6.5-build.26") {
-                    isTransitive = false
-                }
-                add(kubeJsCompileOnlyConfiguration, "dev.latvian.mods:rhino-forge:2001.2.2-build.17") {
-                    isTransitive = false
-                }
-            }
-            "1.20.1-fabric" -> {
-                add(kubeJsCompileOnlyConfiguration, "dev.latvian.mods:kubejs-fabric:2001.6.5-build.26") {
-                    isTransitive = false
-                }
-                add(kubeJsCompileOnlyConfiguration, "dev.latvian.mods:rhino-fabric:2001.2.2-build.17") {
-                    isTransitive = false
-                }
-            }
-            "1.21.1-neoforge" -> {
-                add(kubeJsCompileOnlyConfiguration, "dev.latvian.mods:kubejs-neoforge:2101.7.2-build.382") {
-                    isTransitive = false
-                }
-                add(kubeJsCompileOnlyConfiguration, "dev.latvian.mods:rhino:2101.2.7-build.81") {
-                    isTransitive = false
-                }
-            }
-            "26.1-neoforge" -> {
-                add(kubeJsCompileOnlyConfiguration, "dev.latvian.mods:kubejs-neoforge:26.1.2-8.0.8") {
-                    isTransitive = false
-                }
-                add(kubeJsCompileOnlyConfiguration, "dev.latvian.mods:rhino:2101.2.8-build.91") {
-                    isTransitive = false
-                }
+            "1.18.2-forge" -> listOf(libs.kubejs.modrinth, libs.rhino.modrinth)
+            "1.19.2-forge", "1.20.1-forge" -> listOf(libs.kubejs.forge, libs.rhino.forge)
+            "1.20.1-fabric" -> listOf(libs.kubejs.fabric, libs.rhino.fabric)
+            "1.21.1-neoforge", "26.1-neoforge" -> listOf(libs.kubejs.neoforge, libs.rhino.common)
+            else -> emptyList()
+        }.forEach { dependencyProvider ->
+            kubeJsCompileOnlyConfiguration(dependencyProvider) {
+                isTransitive = false
             }
         }
 
         val ftbQuestsCompileOnlyConfiguration = if (minecraftVersion == "26.1") "compileOnly" else "modCompileOnly"
-        when (nodeName) {
-            "1.18.2-forge" -> {
-                add(ftbQuestsCompileOnlyConfiguration, "dev.ftb.mods:ftb-quests-forge:1802.3.16-build.479") {
-                    isTransitive = false
+        val ftbDependencies = buildList {
+            when (loaderName) {
+                "forge" -> {
+                    add(libs.ftb.quests.forge)
+                    add(libs.ftb.library.forge)
+                    add(libs.ftb.teams.forge)
                 }
-                add(ftbQuestsCompileOnlyConfiguration, "dev.ftb.mods:ftb-library-forge:1802.3.12-build.726") {
-                    isTransitive = false
+                "fabric" -> {
+                    add(libs.ftb.quests.fabric)
+                    add(libs.ftb.library.fabric)
+                    add(libs.ftb.teams.fabric)
                 }
-                add(ftbQuestsCompileOnlyConfiguration, "dev.ftb.mods:ftb-teams-forge:1802.2.9-build.88") {
-                    isTransitive = false
-                }
-            }
-            "1.19.2-forge" -> {
-                add(ftbQuestsCompileOnlyConfiguration, "dev.ftb.mods:ftb-quests-forge:1902.5.10-build.497") {
-                    isTransitive = false
-                }
-                add(ftbQuestsCompileOnlyConfiguration, "dev.ftb.mods:ftb-library-forge:1902.4.2-build.701") {
-                    isTransitive = false
-                }
-                add(ftbQuestsCompileOnlyConfiguration, "dev.ftb.mods:ftb-teams-forge:1902.2.9-build.61") {
-                    isTransitive = false
+                "neoforge" -> {
+                    add(libs.ftb.quests.neoforge)
+                    add(libs.ftb.library.neoforge)
+                    add(libs.ftb.teams.neoforge)
                 }
             }
-            "1.20.1-forge" -> {
-                add(ftbQuestsCompileOnlyConfiguration, "dev.ftb.mods:ftb-quests-forge:2001.4.22") {
-                    isTransitive = false
-                }
-                add(ftbQuestsCompileOnlyConfiguration, "dev.ftb.mods:ftb-library-forge:2001.2.13") {
-                    isTransitive = false
-                }
-                add(ftbQuestsCompileOnlyConfiguration, "dev.ftb.mods:ftb-teams-forge:2001.3.0") {
-                    isTransitive = false
-                }
+            if (minecraftVersion == "26.1") {
+                add(libs.ftb.quests.common)
+                add(libs.ftb.library.common)
+                add(libs.ftb.teams.common)
+                add(libs.json5)
             }
-            "1.20.1-fabric" -> {
-                add(ftbQuestsCompileOnlyConfiguration, "dev.ftb.mods:ftb-quests-fabric:2001.4.22") {
-                    isTransitive = false
-                }
-                add(ftbQuestsCompileOnlyConfiguration, "dev.ftb.mods:ftb-library-fabric:2001.2.13") {
-                    isTransitive = false
-                }
-                add(ftbQuestsCompileOnlyConfiguration, "dev.ftb.mods:ftb-teams-fabric:2001.3.0") {
-                    isTransitive = false
-                }
-            }
-            "1.21.1-neoforge" -> {
-                add(ftbQuestsCompileOnlyConfiguration, "dev.ftb.mods:ftb-quests-neoforge:2101.1.41") {
-                    isTransitive = false
-                }
-                add(ftbQuestsCompileOnlyConfiguration, "dev.ftb.mods:ftb-library-neoforge:2101.1.41") {
-                    isTransitive = false
-                }
-                add(ftbQuestsCompileOnlyConfiguration, "dev.ftb.mods:ftb-teams-neoforge:2101.1.9") {
-                    isTransitive = false
-                }
-            }
-            "1.21.1-fabric" -> {
-                add(ftbQuestsCompileOnlyConfiguration, "dev.ftb.mods:ftb-quests-fabric:2101.1.41") {
-                    isTransitive = false
-                }
-                add(ftbQuestsCompileOnlyConfiguration, "dev.ftb.mods:ftb-library-fabric:2101.1.41") {
-                    isTransitive = false
-                }
-                add(ftbQuestsCompileOnlyConfiguration, "dev.ftb.mods:ftb-teams-fabric:2101.1.9") {
-                    isTransitive = false
-                }
-            }
-            "26.1-neoforge" -> {
-                add(ftbQuestsCompileOnlyConfiguration, "dev.ftb.mods:ftb-quests-neoforge:26.1.2.10") {
-                    isTransitive = false
-                }
-                add(ftbQuestsCompileOnlyConfiguration, "dev.ftb.mods:ftb-quests:26.1.2.10") {
-                    isTransitive = false
-                }
-                add(ftbQuestsCompileOnlyConfiguration, "dev.ftb.mods:ftb-library-neoforge:26.1.2.12") {
-                    isTransitive = false
-                }
-                add(ftbQuestsCompileOnlyConfiguration, "dev.ftb.mods:ftb-library:26.1.2.12") {
-                    isTransitive = false
-                }
-                add(ftbQuestsCompileOnlyConfiguration, "dev.ftb.mods:ftb-teams-neoforge:26.1.2.5") {
-                    isTransitive = false
-                }
-                add(ftbQuestsCompileOnlyConfiguration, "dev.ftb.mods:ftb-teams:26.1.2.5") {
-                    isTransitive = false
-                }
-                add(ftbQuestsCompileOnlyConfiguration, "de.marhali:json5-java:3.0.0") {
-                    isTransitive = false
-                }
-            }
-            "26.1-fabric" -> {
-                add(ftbQuestsCompileOnlyConfiguration, "dev.ftb.mods:ftb-quests-fabric:26.1.2.10") {
-                    isTransitive = false
-                }
-                add(ftbQuestsCompileOnlyConfiguration, "dev.ftb.mods:ftb-quests:26.1.2.10") {
-                    isTransitive = false
-                }
-                add(ftbQuestsCompileOnlyConfiguration, "dev.ftb.mods:ftb-library-fabric:26.1.2.12") {
-                    isTransitive = false
-                }
-                add(ftbQuestsCompileOnlyConfiguration, "dev.ftb.mods:ftb-library:26.1.2.12") {
-                    isTransitive = false
-                }
-                add(ftbQuestsCompileOnlyConfiguration, "dev.ftb.mods:ftb-teams-fabric:26.1.2.5") {
-                    isTransitive = false
-                }
-                add(ftbQuestsCompileOnlyConfiguration, "dev.ftb.mods:ftb-teams:26.1.2.5") {
-                    isTransitive = false
-                }
-                add(ftbQuestsCompileOnlyConfiguration, "de.marhali:json5-java:3.0.0") {
-                    isTransitive = false
-                }
+        }
+        ftbDependencies.forEach { dependencyProvider ->
+            ftbQuestsCompileOnlyConfiguration(dependencyProvider) {
+                isTransitive = false
             }
         }
 
@@ -1155,24 +1095,24 @@ if (stoneNodes.contains(project.name)) {
             }
         }
 
-        addEmbedded("com.cozooo:dclanguage:0.1.1")
+        addEmbedded(libs.dclanguage)
         addEmbedded("com.cozooo.dlc_manager:dlc_fileops_helper:${prop("file_ops_helper_version")}")
-        addEmbedded("org.commonmark:commonmark:0.21.0")
-        addEmbedded("org.commonmark:commonmark-ext-gfm-strikethrough:0.21.0")
+        addEmbedded(libs.commonmark)
+        addEmbedded(libs.commonmark.strikethrough)
 
         if (loaderName == "forge" || loaderName == "neoforge") {
-            add("forgeRuntimeLibrary", "com.cozooo:dclanguage:0.1.1")
+            "forgeRuntimeLibrary"(libs.dclanguage)
             add("forgeRuntimeLibrary", "com.cozooo.dlc_manager:dlc_fileops_helper:${prop("file_ops_helper_version")}")
-            add("forgeRuntimeLibrary", "org.commonmark:commonmark:0.21.0")
-            add("forgeRuntimeLibrary", "org.commonmark:commonmark-ext-gfm-strikethrough:0.21.0")
+            "forgeRuntimeLibrary"(libs.commonmark)
+            "forgeRuntimeLibrary"(libs.commonmark.strikethrough)
         }
 
         add("testImplementation", "org.junit.jupiter:junit-jupiter:${rootProject.prop("junit_jupiter_version")}")
         add("testRuntimeOnly", "org.junit.jupiter:junit-jupiter-engine:${rootProject.prop("junit_jupiter_version")}")
         add("testRuntimeOnly", "org.junit.platform:junit-platform-launcher")
         if (loaderName == "forge" && (minecraftVersion == "1.18.2" || minecraftVersion == "1.19.2")) {
-            addEmbedded("org.joml:joml:1.10.5")
-            add("forgeRuntimeLibrary", "org.joml:joml:1.10.5")
+            addEmbedded(libs.joml)
+            "forgeRuntimeLibrary"(libs.joml)
         }
     }
 
@@ -1280,24 +1220,31 @@ if (stoneNodes.contains(project.name)) {
         val serviceJar = rootProject.layout.projectDirectory.file(
             "$serviceBuild/services/$loaderName/DLC-Manager-bootstrap-$loaderName-$minecraftVersion-${rootProject.prop("mod_version")}.jar"
         )
+        val remappedArchive = remappedJar.flatMap { it.archiveFile }
+        val serviceJarFile = serviceJar.asFile
+        val distributionJarFile = distributionJar.asFile
+        val cleanupPrefix = "DLC-Manager-bootstrap-$loaderName-$minecraftVersion-"
         val packageDistribution = tasks.register<JavaExec>("packageDistribution") {
             group = "build"
             description = "Package the early service and main mod into one distributable JAR."
             dependsOn(remappedJar, gradle.includedBuild("dlcBootstrap").task(":${loaderName}BootstrapJar"))
-            inputs.files(serviceJar, remappedJar.flatMap { it.archiveFile })
-            outputs.file(distributionJar)
-            classpath = files(serviceJar)
+            inputs.files(serviceJarFile, remappedArchive)
+            outputs.file(distributionJarFile)
+            classpath = files(serviceJarFile)
             javaLauncher.set(javaToolchains.launcherFor { languageVersion.set(JavaLanguageVersion.of(17)) })
             mainClass.set("com.cozooo.dlc_bootstrap.launch.DlcDistributionAssembler")
             systemProperty("java.awt.headless", "true")
             systemProperty("apple.awt.UIElement", "true")
-            doFirst {
-                setArgs(listOf(serviceJar.asFile.absolutePath, remappedJar.get().archiveFile.get().asFile.absolutePath,
-                    distributionJar.asFile.absolutePath))
-            }
+            argumentProviders.add(CommandLineArgumentProvider {
+                listOf(
+                    serviceJarFile.absolutePath,
+                    remappedArchive.get().asFile.absolutePath,
+                    distributionJarFile.absolutePath,
+                )
+            })
             doLast {
-                distributionJar.asFile.parentFile.listFiles()?.filter {
-                    it.name.startsWith("DLC-Manager-bootstrap-$loaderName-$minecraftVersion-") && it.name.endsWith(".jar")
+                distributionJarFile.parentFile.listFiles()?.filter {
+                    it.name.startsWith(cleanupPrefix) && it.name.endsWith(".jar")
                 }?.forEach(File::delete)
             }
         }
@@ -1355,6 +1302,7 @@ if (stoneNodes.contains(project.name)) {
     tasks.register("validateModPublishInputs") {
         group = "verification"
         description = "Validate Modrinth and CurseForge publishing metadata for this node."
+        notCompatibleWithConfigurationCache("Validates ModPublishExtension configuration at execution time.")
         outputs.upToDateWhen { false }
         doLast {
             val publishExtension = project.extensions.getByType<ModPublishExtension>()

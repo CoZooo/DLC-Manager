@@ -1,0 +1,84 @@
+[versions]
+dclanguage = "0.1.1"
+commonmark = "0.21.0"
+joml = "1.10.5"
+json5 = "3.0.0"
+
+[overrides."1.18.2-forge"]
+kubejs = "1802.5.5-build.569+forge"
+rhino = "1802.2.1-build.255+forge"
+ftbQuests = "1802.3.16-build.479"
+ftbLibrary = "1802.3.12-build.726"
+ftbTeams = "1802.2.9-build.88"
+
+[overrides."1.19.2-forge"]
+kubejs = "1902.6.2-build.74"
+rhino = "1902.2.2-build.280"
+ftbQuests = "1902.5.10-build.497"
+ftbLibrary = "1902.4.2-build.701"
+ftbTeams = "1902.2.9-build.61"
+
+[overrides."1.20.1-forge"]
+kubejs = "2001.6.5-build.26"
+rhino = "2001.2.2-build.17"
+ftbQuests = "2001.4.22"
+ftbLibrary = "2001.2.13"
+ftbTeams = "2001.3.0"
+
+[overrides."1.20.1-fabric"]
+kubejs = "2001.6.5-build.26"
+rhino = "2001.2.2-build.17"
+ftbQuests = "2001.4.22"
+ftbLibrary = "2001.2.13"
+ftbTeams = "2001.3.0"
+
+[overrides."1.21.1-neoforge"]
+kubejs = "2101.7.2-build.382"
+rhino = "2101.2.7-build.81"
+ftbQuests = "2101.1.41"
+ftbLibrary = "2101.1.41"
+ftbTeams = "2101.1.9"
+
+[overrides."1.21.1-fabric"]
+ftbQuests = "2101.1.41"
+ftbLibrary = "2101.1.41"
+ftbTeams = "2101.1.9"
+
+[overrides."26.1-neoforge"]
+kubejs = "26.1.2-8.0.8"
+rhino = "2101.2.8-build.91"
+ftbQuests = "26.1.2.10"
+ftbLibrary = "26.1.2.12"
+ftbTeams = "26.1.2.5"
+
+[overrides."26.1-fabric"]
+ftbQuests = "26.1.2.10"
+ftbLibrary = "26.1.2.12"
+ftbTeams = "26.1.2.5"
+
+[libraries]
+dclanguage = { module = "com.cozooo:dclanguage", version.ref = "dclanguage" }
+commonmark = { module = "org.commonmark:commonmark", version.ref = "commonmark" }
+commonmark-strikethrough = { module = "org.commonmark:commonmark-ext-gfm-strikethrough", version.ref = "commonmark" }
+joml = { module = "org.joml:joml", version.ref = "joml" }
+json5 = { module = "de.marhali:json5-java", version.ref = "json5" }
+kubejs-modrinth = { module = "maven.modrinth:kubejs", version.ref = "kubejs" }
+rhino-modrinth = { module = "maven.modrinth:rhino", version.ref = "rhino" }
+kubejs-forge = { module = "dev.latvian.mods:kubejs-forge", version.ref = "kubejs" }
+kubejs-fabric = { module = "dev.latvian.mods:kubejs-fabric", version.ref = "kubejs" }
+kubejs-neoforge = { module = "dev.latvian.mods:kubejs-neoforge", version.ref = "kubejs" }
+rhino-forge = { module = "dev.latvian.mods:rhino-forge", version.ref = "rhino" }
+rhino-fabric = { module = "dev.latvian.mods:rhino-fabric", version.ref = "rhino" }
+rhino-common = { module = "dev.latvian.mods:rhino", version.ref = "rhino" }
+ftb-quests-forge = { module = "dev.ftb.mods:ftb-quests-forge", version.ref = "ftbQuests" }
+ftb-quests-fabric = { module = "dev.ftb.mods:ftb-quests-fabric", version.ref = "ftbQuests" }
+ftb-quests-neoforge = { module = "dev.ftb.mods:ftb-quests-neoforge", version.ref = "ftbQuests" }
+ftb-quests-common = { module = "dev.ftb.mods:ftb-quests", version.ref = "ftbQuests" }
+ftb-library-forge = { module = "dev.ftb.mods:ftb-library-forge", version.ref = "ftbLibrary" }
+ftb-library-fabric = { module = "dev.ftb.mods:ftb-library-fabric", version.ref = "ftbLibrary" }
+ftb-library-neoforge = { module = "dev.ftb.mods:ftb-library-neoforge", version.ref = "ftbLibrary" }
+ftb-library-common = { module = "dev.ftb.mods:ftb-library", version.ref = "ftbLibrary" }
+ftb-teams-forge = { module = "dev.ftb.mods:ftb-teams-forge", version.ref = "ftbTeams" }
+ftb-teams-fabric = { module = "dev.ftb.mods:ftb-teams-fabric", version.ref = "ftbTeams" }
+ftb-teams-neoforge = { module = "dev.ftb.mods:ftb-teams-neoforge", version.ref = "ftbTeams" }
+ftb-teams-common = { module = "dev.ftb.mods:ftb-teams", version.ref = "ftbTeams" }
