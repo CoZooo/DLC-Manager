@@ -15,34 +15,38 @@ import com.cozooo.dlc_manager.client.server.DlcServerRemoteStatus
 import com.cozooo.dlc_manager.client.server.DlcServerRequiredItem
 import com.cozooo.dlc_manager.client.server.DlcServerRequiredProgressItem
 import com.cozooo.dlc_manager.client.server.DlcServerRequiredStatus
+import com.cozooo.dclanguage.DcArray
+import com.cozooo.dclanguage.DcBoolean
+import com.cozooo.dclanguage.DcObject
+import com.cozooo.dclanguage.DcString
+import com.cozooo.dclanguage.DcValue
 import com.cozooo.dlc_manager.core.DlcDcConfigIO
 import com.cozooo.dlc_manager.core.DlcDcFormatUtil
 import com.cozooo.dlc_manager.core.DlcConfig
 import com.cozooo.dlc_manager.core.DlcType
+import com.cozooo.dlc_manager.core.ensureParentDirectories
+import com.cozooo.dlc_manager.core.listDirectoryEntriesOrEmpty
 import com.cozooo.dlc_manager.platform.DlcPlatformServices
-import com.google.gson.Gson
-import com.google.gson.GsonBuilder
-import com.google.gson.JsonArray
-import com.google.gson.JsonElement
-import com.google.gson.JsonObject
-import com.google.gson.JsonPrimitive
-import com.google.gson.JsonSyntaxException
-import com.google.gson.stream.JsonReader
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption
-import java.util.ArrayDeque
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
+import kotlin.io.path.createDirectories
+import kotlin.io.path.deleteIfExists
+import kotlin.io.path.exists
+import kotlin.io.path.fileSize
+import kotlin.io.path.isRegularFile
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 
 object DlcServerDownloadService {
-    private val PRETTY_GSON: Gson = GsonBuilder().setPrettyPrinting().create()
-
     class DownloadResult {
         @JvmField var success: Boolean = false
         @JvmField var downloadedCount: Int = 0
@@ -58,12 +62,9 @@ object DlcServerDownloadService {
     }
 
     private val REMOTE_LOCK = Any()
-    private var remoteSession: RemoteDownloadSession? = null
+    private val activeRemote = MutableStateFlow<RemoteDownloadSession?>(null)
     private val REQUIRED_LOCK = Any()
-    private var requiredSession: RequiredDownloadSession? = null
-
-    @Volatile
-    private var requiredCancelRequested = false
+    private val activeRequired = MutableStateFlow<RequiredDownloadSession?>(null)
 
     private fun consoleInfo(message: String?) {
         println(message)
@@ -73,361 +74,222 @@ object DlcServerDownloadService {
         println(message)
     }
 
-    private class RemoteItemState(
-        val entry: DlcRemoteEntry?,
-        val key: String,
-        val name: String,
-    ) {
-        val downloaded = AtomicLong(0L)
-        @Volatile var totalBytes: Long = -1L
-        @Volatile var done: Boolean = false
-        @Volatile var success: Boolean = false
-        @Volatile var error: String? = null
+    private val downloads = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private sealed interface Phase {
+        object Running : Phase
+        object Canceling : Phase
+        data class Finished(val canceled: Boolean) : Phase
     }
 
-    private class RequiredItemState(
-        val entry: DlcRequiredEntry?,
-        val id: String,
-        val name: String,
-    ) {
-        val downloaded = AtomicLong(0L)
-        @Volatile var totalBytes: Long = -1L
-        @Volatile var done: Boolean = false
-        @Volatile var success: Boolean = false
-        @Volatile var error: String? = null
-        @Volatile var lastLogAt: Long = 0L
-        @Volatile var lastLogPercent: Int = -1
+    private class Item<T>(val entry: T) {
+        var downloaded = 0L
+        var total = -1L
+        var result: Result<Unit>? = null
     }
 
-    private class RemoteDownloadSession(private val items: List<RemoteItemState>) {
-        val running = AtomicBoolean(false)
-        private val finished = AtomicBoolean(false)
-        private val success = AtomicBoolean(true)
-        private val completed = AtomicInteger(0)
-        private val totalBytes = AtomicLong(0L)
-        private val downloadedBytes = AtomicLong(0L)
-        private val itemByKey: MutableMap<String, RemoteItemState> = ConcurrentHashMap()
-        val cancelRequested = AtomicBoolean(false)
-        @Volatile private var statusKey: String? = null
-        @Volatile private var error: String? = null
+    private abstract class DownloadSession<T>(entries: List<T>) {
+        protected val items = entries.map(::Item)
+        private val phase = MutableStateFlow<Phase>(Phase.Running)
+        protected val canceled get() = when (val state = phase.value) {
+            Phase.Running -> false
+            Phase.Canceling -> true
+            is Phase.Finished -> state.canceled
+        }
+        val running get() = phase.value !is Phase.Finished
+        protected var error: String? = null
+            private set
+        private var next = 0
 
-        init {
-            for (item in items) {
-                itemByKey[item.key] = item
+        fun start() {
+            val limit = minOf(DlcConfig.getMaxConcurrentDownloads(), items.size)
+            downloads.launch {
+                try {
+                    coroutineScope { repeat(limit) { launch { work() } } }
+                } finally {
+                    synchronized(this@DownloadSession) { phase.value = Phase.Finished(canceled) }
+                }
             }
         }
 
-        fun start(dlcRoot: Path?) {
-            if (!running.compareAndSet(false, true)) {
-                return
-            }
-            cancelRequested.set(false)
-            val maxConcurrent = maxOf(1, DlcConfig.getMaxConcurrentDownloads())
-            val executor = Executors.newFixedThreadPool(maxConcurrent)
-            for (item in items) {
-                executor.submit {
-                    if (!running.get() || cancelRequested.get()) return@submit
-                    downloadOne(dlcRoot, item)
+        private fun work() {
+            while (true) {
+                val item = synchronized(this) {
+                    if (canceled) null else items.getOrNull(next++)
+                } ?: return
+                val result = try {
+                    download(item)
+                    Result.success(Unit)
+                } catch (ex: Exception) {
+                    Result.failure(failure(item.entry, ex))
                 }
+                synchronized(this) {
+                    item.result = result
+                    result.exceptionOrNull()?.let { error = if (canceled) "canceled" else it.message }
+                }
+                onDone(item.entry, result)
             }
-            executor.shutdown()
-            Thread({
-                while (!executor.isTerminated) {
-                    try {
-                        Thread.sleep(100L)
-                    } catch (_: InterruptedException) {
-                        break
+        }
+
+        fun requestCancel(): Boolean = synchronized(this) {
+            if (!running) return false
+            phase.value = Phase.Canceling
+            error = "canceled"
+            true
+        }
+
+        suspend fun awaitFinished() {
+            phase.first { it is Phase.Finished }
+        }
+
+        protected abstract fun download(item: Item<T>)
+        protected open fun failure(entry: T, error: Exception): Exception = error
+        protected open fun onDone(entry: T, result: Result<Unit>) {}
+
+        protected fun progress(item: Item<T>, current: Long, total: Long) = synchronized(this) {
+            item.downloaded = current
+            if (total > 0) item.total = total
+        }
+
+        protected val successful get() = !canceled && items.all { it.result?.isSuccess ?: running }
+    }
+
+    private class RemoteDownloadSession(entries: List<DlcRemoteEntry>) : DownloadSession<DlcRemoteEntry>(entries) {
+        private var statusKey: String? = null
+
+        override fun download(item: Item<DlcRemoteEntry>) {
+            val listener = object : ProgressListener {
+                override fun onProgress(downloadedBytes: Long, totalBytes: Long) {
+                    synchronized(this@RemoteDownloadSession) {
+                        statusKey = null
+                        progress(item, downloadedBytes, totalBytes)
                     }
                 }
-                running.set(false)
-                finished.set(true)
-            }, "dlc-server-remote-finish").start()
-        }
 
-        private fun downloadOne(dlcRoot: Path?, item: RemoteItemState?) {
-            if (item?.entry == null) {
-                markDone(item, false, "invalid entry")
-                return
-            }
-            try {
-                if (cancelRequested.get()) {
-                    markDone(item, false, "canceled")
-                    success.set(false)
-                    error = "canceled"
-                    return
-                }
-                val fileName = downloadRemoteEntryWithProgress(item.entry, item, object : ProgressListener {
-                    override fun onProgress(downloadedBytes: Long, totalBytes: Long) {
-                        this@RemoteDownloadSession.statusKey = null
-                        updateProgress(item, downloadedBytes, totalBytes)
-                    }
-
-                    override fun onStatusKey(statusKey: String) {
-                        this@RemoteDownloadSession.statusKey = statusKey
-                    }
-                }, cancelRequested::get)
-                if (fileName != null) {
-                    updateRemoteFileNameKey(item.entry, fileName)
-                }
-                markDone(item, true, null)
-            } catch (ex: DlcDownloadService.DownloadCanceledException) {
-                markDone(item, false, "canceled")
-                success.set(false)
-                error = "canceled"
-            } catch (ex: Exception) {
-                markDone(item, false, ex.message)
-                success.set(false)
-                error = ex.message
-            }
-        }
-
-        private fun updateProgress(item: RemoteItemState?, current: Long, total: Long) {
-            if (item == null) return
-            val prev = item.downloaded.getAndSet(current)
-            val delta = current - prev
-            if (delta != 0L) {
-                downloadedBytes.addAndGet(delta)
-            }
-            if (total > 0 && item.totalBytes != total) {
-                val oldTotal = item.totalBytes
-                item.totalBytes = total
-                if (oldTotal > 0) {
-                    totalBytes.addAndGet(total - oldTotal)
-                } else {
-                    totalBytes.addAndGet(total)
+                override fun onStatusKey(statusKey: String) {
+                    synchronized(this@RemoteDownloadSession) { this@RemoteDownloadSession.statusKey = statusKey }
                 }
             }
-        }
-
-        private fun markDone(item: RemoteItemState?, ok: Boolean, err: String?) {
-            if (item == null) return
-            item.done = true
-            item.success = ok
-            item.error = err
-            completed.incrementAndGet()
+            val fileName = downloadRemoteEntry(item.entry, listener) { canceled }
+            if (fileName != null) updateRemoteFileNameKey(item.entry, fileName)
         }
 
         fun toStatus(lang: String?): DlcServerRemoteStatus {
-            val status = DlcServerRemoteStatus()
-            status.running = running.get()
-            status.finished = finished.get()
-            status.success = success.get()
-            status.totalCount = items.size
-            status.completedCount = completed.get()
-            status.totalBytes = totalBytes.get()
-            status.downloadedBytes = downloadedBytes.get()
-            status.statusKey = statusKey
-            status.error = error
-            for (item in items) {
-                val view = toRemoteItem(item.entry, lang)
-                view.totalBytes = item.totalBytes
-                view.downloadedBytes = item.downloaded.get()
-                view.done = item.done
-                view.success = item.success
-                view.error = item.error
-                status.items.add(view)
+            val baseViews = items.map { toRemoteItem(it.entry, lang) }
+            return synchronized(this) {
+                var completed = 0
+                var totalBytes = 0L
+                var downloadedBytes = 0L
+                items.forEachIndexed { index, item ->
+                    val view = baseViews[index]
+                    view.totalBytes = item.total
+                    view.downloadedBytes = item.downloaded
+                    view.done = item.result != null
+                    view.success = item.result?.isSuccess == true
+                    view.error = item.result?.exceptionOrNull()?.message
+                    if (view.done) completed++
+                    totalBytes += item.total.coerceAtLeast(0L)
+                    downloadedBytes += item.downloaded
+                }
+                DlcServerRemoteStatus(
+                    running = running,
+                    finished = !running,
+                    success = successful,
+                    totalCount = items.size,
+                    completedCount = completed,
+                    totalBytes = totalBytes,
+                    downloadedBytes = downloadedBytes,
+                    statusKey = statusKey,
+                    items = baseViews,
+                    error = error,
+                )
             }
-            return status
-        }
-
-        fun requestCancel() {
-            cancelRequested.set(true)
-            success.set(false)
-            error = "canceled"
         }
     }
 
-    private class RequiredDownloadSession(private val items: List<RequiredItemState>) {
-        val running = AtomicBoolean(false)
-        private val finished = AtomicBoolean(false)
-        private val success = AtomicBoolean(true)
-        private val completed = AtomicInteger(0)
-        private val totalBytes = AtomicLong(0L)
-        private val downloadedBytes = AtomicLong(0L)
-        private val itemById: MutableMap<String, RequiredItemState> = ConcurrentHashMap()
-        val cancelRequested = AtomicBoolean(false)
-        @Volatile private var error: String? = null
-
-        init {
-            for (item in items) {
-                itemById[item.id] = item
-            }
-        }
-
-        fun start(dlcRoot: Path?) {
-            if (!running.compareAndSet(false, true)) {
-                return
-            }
-            cancelRequested.set(false)
-            val maxConcurrent = maxOf(1, DlcConfig.getMaxConcurrentDownloads())
-            val executor = Executors.newFixedThreadPool(maxConcurrent)
-            for (item in items) {
-                executor.submit {
-                    if (!running.get() || cancelRequested.get()) return@submit
-                    downloadOne(dlcRoot, item)
-                }
-            }
-            executor.shutdown()
-            Thread({
-                while (!executor.isTerminated) {
-                    try {
-                        Thread.sleep(100L)
-                    } catch (_: InterruptedException) {
-                        break
-                    }
-                }
-                running.set(false)
-                finished.set(true)
-            }, "dlc-server-required-finish").start()
-        }
-
-        private fun downloadOne(dlcRoot: Path?, item: RequiredItemState?) {
-            if (item?.entry == null) {
-                markDone(item, false, "invalid entry")
-                return
-            }
-            try {
-                consoleInfo("[dlc-manager] server required download start: ${item.name} (${safeId(item.entry)})")
-                if (cancelRequested.get()) {
-                    markDone(item, false, "canceled")
-                    success.set(false)
-                    error = "canceled"
-                    return
-                }
-                val existingName = resolveExistingFileName(item.entry)
-                if (!existingName.isNullOrBlank() && !isTempFileName(existingName)) {
-                    item.entry.setResolvedFileName(existingName)
-                    run {
-                        DlcRequiredService.installOne(item.entry)
-                        if (entryNeedsApply(item.entry)) {
-                            val err = "apply_failed:${safeId(item.entry)}"
-                            markDone(item, false, err)
-                            success.set(false)
-                            error = err
-                            consoleWarn("[dlc-manager] server required apply failed: ${safeId(item.entry)}")
-                            return
-                        }
-                    }
-                    updateProgress(item, 1L, 1L)
-                    markDone(item, true, null)
-                    return
-                }
-                val fileName = downloadRequiredEntryWithProgress(item.entry) { downloaded, total ->
-                    updateProgress(item, downloaded, total)
-                }
-                if (!fileName.isNullOrBlank()) {
-                    item.entry.setResolvedFileName(fileName)
-                    updateRequiredFileNameKey(item.entry, fileName)
-                } else {
-                    val err = "download_failed:${safeId(item.entry)}"
-                    markDone(item, false, err)
-                    success.set(false)
-                    error = err
-                    consoleWarn("[dlc-manager] server required download failed: ${safeId(item.entry)}")
-                    return
-                }
-                run {
-                    DlcRequiredService.installOne(item.entry)
-                    if (entryNeedsApply(item.entry)) {
-                        val err = "apply_failed:${safeId(item.entry)}"
-                        markDone(item, false, err)
-                        success.set(false)
-                        error = err
-                        consoleWarn("[dlc-manager] server required apply failed: ${safeId(item.entry)}")
-                        return
-                    }
-                }
-                markDone(item, true, null)
-            } catch (_: DownloadCanceledException) {
-                markDone(item, false, "canceled")
-                success.set(false)
-                error = "canceled"
-            } catch (ex: Exception) {
-                val err = if (ex.message.isNullOrBlank()) "error:${safeId(item.entry)}" else ex.message!!
-                markDone(item, false, err)
-                success.set(false)
-                error = err
-                consoleWarn("[dlc-manager] server required download failed: ${safeId(item.entry)} ${ex.message}")
-            }
-        }
-
-        private fun updateProgress(item: RequiredItemState?, current: Long, total: Long) {
-            if (item == null) return
-            val prev = item.downloaded.getAndSet(current)
-            val delta = current - prev
-            if (delta != 0L) {
-                downloadedBytes.addAndGet(delta)
-            }
-            if (total > 0 && item.totalBytes != total) {
-                val oldTotal = item.totalBytes
-                item.totalBytes = total
-                if (oldTotal > 0) {
-                    totalBytes.addAndGet(total - oldTotal)
-                } else {
-                    totalBytes.addAndGet(total)
-                }
-            }
-            if (total > 0) {
-                val percent = minOf(100L, current * 100L / maxOf(1L, total)).toInt()
-                val now = System.currentTimeMillis()
-                if (percent >= 0 && (percent - item.lastLogPercent >= 10 || now - item.lastLogAt >= 5000)) {
-                    item.lastLogAt = now
-                    item.lastLogPercent = percent
-                    var fileName = item.entry?.getResolvedFileName()
-                    if (fileName.isNullOrBlank()) {
-                        fileName = item.entry?.getRequiredFileName()
-                    }
-                    if (fileName.isNullOrBlank()) {
-                        fileName = safeId(item.entry)
-                    }
-                    consoleInfo("[dlc-manager] server required downloading: ${item.name} ($fileName) $percent%")
-                }
-            }
-        }
-
-        private fun markDone(item: RequiredItemState?, ok: Boolean, err: String?) {
-            if (item == null) return
-            item.done = true
-            item.success = ok
-            item.error = err
-            completed.incrementAndGet()
-            if (ok) {
-                consoleInfo("[dlc-manager] server required download done: ${item.name} (${safeId(item.entry)})")
-            } else if (!err.isNullOrBlank()) {
-                consoleWarn("[dlc-manager] server required download failed: ${item.name} (${safeId(item.entry)}) $err")
+    private class RequiredDownloadSession(entries: List<DlcRequiredEntry>) : DownloadSession<DlcRequiredEntry>(entries) {
+        override fun download(item: Item<DlcRequiredEntry>) {
+            val entry = item.entry
+            val id = safeId(entry)
+            val name = resolveRequiredDisplayName(entry)
+            consoleInfo("[dlc-manager] server required download start: $name ($id)")
+            val existing = resolveExistingFileName(entry)?.takeUnless { it.isBlank() || isTempFileName(it) }
+            if (existing != null) {
+                entry.resolvedFileName = existing
             } else {
-                consoleWarn("[dlc-manager] server required download failed: ${item.name} (${safeId(item.entry)})")
+                val log = RequiredProgressLog(entry, name, id)
+                val fileName = DlcRequiredService.downloadOne(entry, { current, total ->
+                    progress(item, current, total)
+                    log.update(current, total)
+                }, { canceled })
+                if (fileName.isBlank()) throw IOException("download_failed:$id")
+                entry.resolvedFileName = fileName
+                updateRequiredFileNameKey(entry, fileName)
             }
+            DlcRequiredService.installOne(entry)
+            if (entryNeedsApply(entry)) throw IOException("apply_failed:$id")
+            if (existing != null) progress(item, 1L, 1L)
         }
 
-        fun toStatus(lang: String?): DlcServerRequiredStatus {
-            val status = DlcServerRequiredStatus()
-            status.running = running.get()
-            status.finished = finished.get()
-            status.success = success.get()
-            status.totalCount = items.size
-            status.completedCount = completed.get()
-            status.totalBytes = totalBytes.get()
-            status.downloadedBytes = downloadedBytes.get()
-            status.error = error
-            for (item in items) {
-                val view = DlcServerRequiredProgressItem()
-                view.id = item.id
-                view.name = resolveRequiredDisplayName(item.entry)
-                view.totalBytes = item.totalBytes
-                view.downloadedBytes = item.downloaded.get()
-                view.done = item.done
-                view.success = item.success
-                view.error = item.error
-                status.items.add(view)
-            }
-            return status
+        override fun failure(entry: DlcRequiredEntry, error: Exception): Exception =
+            if (error.message.isNullOrBlank()) IOException("error:${safeId(entry)}", error) else error
+
+        override fun onDone(entry: DlcRequiredEntry, result: Result<Unit>) {
+            val label = "${resolveRequiredDisplayName(entry)} (${safeId(entry)})"
+            result.fold(
+                { consoleInfo("[dlc-manager] server required download done: $label") },
+                { consoleWarn("[dlc-manager] server required download failed: $label ${it.message.orEmpty()}") },
+            )
         }
 
-        fun requestCancel() {
-            cancelRequested.set(true)
-            success.set(false)
-            error = "canceled"
+        fun toStatus(): DlcServerRequiredStatus = synchronized(this) {
+            var completed = 0
+            var totalBytes = 0L
+            var downloadedBytes = 0L
+            val progressItems = items.map { item ->
+                val done = item.result != null
+                if (done) completed++
+                totalBytes += item.total.coerceAtLeast(0L)
+                downloadedBytes += item.downloaded
+                DlcServerRequiredProgressItem(
+                    id = safeId(item.entry),
+                    name = resolveRequiredDisplayName(item.entry),
+                    totalBytes = item.total,
+                    downloadedBytes = item.downloaded,
+                    done = done,
+                    success = item.result?.isSuccess == true,
+                    error = item.result?.exceptionOrNull()?.message,
+                )
+            }
+            DlcServerRequiredStatus(
+                running = running,
+                finished = !running,
+                success = successful,
+                totalCount = items.size,
+                completedCount = completed,
+                totalBytes = totalBytes,
+                downloadedBytes = downloadedBytes,
+                items = progressItems,
+                error = error,
+            )
+        }
+    }
+
+    private class RequiredProgressLog(val entry: DlcRequiredEntry, val name: String, val id: String) {
+        private var lastPercent = -1
+        private var lastLogAt = 0L
+
+        @Synchronized
+        fun update(current: Long, total: Long) {
+            if (total <= 0) return
+            val percent = minOf(100L, current * 100L / total).toInt()
+            val now = System.currentTimeMillis()
+            if (percent < 0 || percent - lastPercent < 10 && now - lastLogAt < 5000) return
+            lastLogAt = now
+            lastPercent = percent
+            val label = entry.resolvedFileName?.takeIf { it.isNotBlank() }
+                ?: entry.requiredFileName?.takeIf { it.isNotBlank() } ?: id
+            consoleInfo("[dlc-manager] server required downloading: $name ($label) $percent%")
         }
     }
 
@@ -453,9 +315,9 @@ object DlcServerDownloadService {
             return list
         }
         for (entry in DlcRemoteLoader.load(dlcRoot)) {
-            if (entry.isHidden() && entry.getType() != DlcType.DLC_PACK) continue
+            if (entry.isHidden && entry.type != DlcType.DLC_PACK) continue
             val item = toRemoteItem(entry, lang)
-            val missing = isRemoteMissing(entry, false)
+            val missing = isRemoteMissing(entry)
             item.done = !missing
             item.success = !missing
             list.add(item)
@@ -473,26 +335,23 @@ object DlcServerDownloadService {
         reconcileRequiredEntries(dlcRoot, entries)
         for (entry in entries) {
             val fileName = resolveExistingFileName(entry)
-            entry.setResolvedFileName(fileName)
+            entry.resolvedFileName = fileName
             val hasFile = fileName != null &&
-                entry.resolveRequiredPath(fileName) != null &&
-                Files.exists(entry.resolveRequiredPath(fileName)) &&
+                entry.resolveRequiredPath(fileName)?.exists() == true &&
                 !isTempFileName(fileName)
             val needsApply = entryNeedsApply(entry)
-            val item = DlcServerRequiredItem()
-            item.id = safeId(entry)
-            item.identifier = entry.getIdentifier()
-            item.name = resolveRequiredDisplayName(entry)
-            for (dep in entry.getDependencies()) {
-                val identifier = dep.getIdentifier()
-                if (!identifier.isNullOrBlank()) {
-                    item.dependencies.add(identifier)
-                }
-            }
-            item.hasFile = hasFile
-            item.needsApply = needsApply
-            item.applied = hasFile && !needsApply
-            item.fileName = fileName
+            val item = DlcServerRequiredItem(
+                id = safeId(entry),
+                identifier = entry.getIdentifier(),
+                name = resolveRequiredDisplayName(entry),
+                dependencies = entry.getDependencies().mapNotNull { dep ->
+                    dep.getIdentifier()?.takeIf { it.isNotBlank() }
+                },
+                hasFile = hasFile,
+                needsApply = needsApply,
+                applied = hasFile && !needsApply,
+                fileName = fileName,
+            )
             items.add(item)
         }
         return items
@@ -505,22 +364,16 @@ object DlcServerDownloadService {
     fun startRemoteDownload(dlcRoot: Path?, keys: List<String>?, lang: String?): DlcServerRemoteStatus {
         synchronized(REMOTE_LOCK) {
             if (com.cozooo.dlc_manager.sync.DlcSyncEndpoint.busy(DlcConfig.getDlcRoot().resolve("tmp/sync"))) {
-                return DlcServerRemoteStatus().also { it.finished = true; it.error = "DLC synchronization is in progress" }
+                return DlcServerRemoteStatus(finished = true, error = "DLC synchronization is in progress")
             }
-            val current = remoteSession
-            if (current != null && current.running.get()) {
+            val current = activeRemote.value
+            if (current != null && current.running) {
                 return current.toStatus(lang)
             }
             val missing = if (!keys.isNullOrEmpty()) collectMissingRemoteByKeys(dlcRoot, keys) else collectMissingRemote(dlcRoot)
-            val items = ArrayList<RemoteItemState>()
-            for (entry in missing) {
-                val key = selectionKey(entry)
-                val name = resolveDisplayName(entry, lang)
-                items.add(RemoteItemState(entry, key, name))
-            }
-            val session = RemoteDownloadSession(items)
-            remoteSession = session
-            session.start(dlcRoot)
+            val session = RemoteDownloadSession(missing)
+            activeRemote.value = session
+            session.start()
             return session.toStatus(lang)
         }
     }
@@ -530,12 +383,11 @@ object DlcServerDownloadService {
         if (dlcRoot == null || keys.isNullOrEmpty()) {
             return missing
         }
-        val entries = DlcRemoteLoader.load(dlcRoot)
+        val selected = keys.toHashSet()
         val seen = HashSet<String>()
-        for (entry in entries) {
-            val key = selectionKey(entry)
-            if (keys.contains(key)) {
-                addMissingRemote(entry, missing, seen, false)
+        for (entry in DlcRemoteLoader.load(dlcRoot)) {
+            if (selectionKey(entry) in selected) {
+                addMissingRemote(entry, missing, seen)
             }
         }
         return missing
@@ -548,40 +400,27 @@ object DlcServerDownloadService {
     fun startRequiredDownload(dlcRoot: Path?, ids: List<String>?, lang: String?): DlcServerRequiredStatus {
         synchronized(REQUIRED_LOCK) {
             if (com.cozooo.dlc_manager.sync.DlcSyncEndpoint.busy(DlcConfig.getDlcRoot().resolve("tmp/sync"))) {
-                return DlcServerRequiredStatus().also { it.finished = true; it.error = "DLC synchronization is in progress" }
+                return DlcServerRequiredStatus(finished = true, error = "DLC synchronization is in progress")
             }
-            val current = requiredSession
-            if (current != null && current.running.get()) {
-                return current.toStatus(lang)
+            val current = activeRequired.value
+            if (current != null && current.running) {
+                return current.toStatus()
             }
-            requiredCancelRequested = false
             val entries = loadAllRequiredEntries(dlcRoot)
             reconcileRequiredEntries(dlcRoot, entries)
             val index = buildRequiredIndex(entries)
             val targets = if (!ids.isNullOrEmpty()) collectRequiredDependencies(ids, index) else entries
-            val items = ArrayList<RequiredItemState>()
-            for (entry in targets) {
-                val id = safeId(entry)
-                val name = resolveRequiredDisplayName(entry)
-                items.add(RequiredItemState(entry, id, name))
-            }
-            val session = RequiredDownloadSession(items)
-            requiredSession = session
-            session.start(dlcRoot)
-            return session.toStatus(lang)
+            val session = RequiredDownloadSession(targets)
+            activeRequired.value = session
+            session.start()
+            return session.toStatus()
         }
     }
 
     @JvmStatic
     fun cancelRequiredDownload(): Boolean {
         synchronized(REQUIRED_LOCK) {
-            val session = requiredSession
-            if (session == null || !session.running.get()) {
-                return false
-            }
-            requiredCancelRequested = true
-            session.requestCancel()
-            return true
+            return activeRequired.value?.requestCancel() == true
         }
     }
 
@@ -591,17 +430,11 @@ object DlcServerDownloadService {
     @JvmStatic
     fun getRequiredDownloadStatus(lang: String?): DlcServerRequiredStatus {
         synchronized(REQUIRED_LOCK) {
-            val session = requiredSession
-            if (session == null) {
-                return DlcServerRequiredStatus().apply {
-                    running = false
-                    finished = true
-                    success = true
-                    totalCount = 0
-                    completedCount = 0
-                }
-            }
-            return session.toStatus(lang)
+            return activeRequired.value?.toStatus() ?: DlcServerRequiredStatus(
+                running = false,
+                finished = true,
+                success = true,
+            )
         }
     }
 
@@ -611,30 +444,36 @@ object DlcServerDownloadService {
     @JvmStatic
     fun getRemoteDownloadStatus(lang: String?): DlcServerRemoteStatus {
         synchronized(REMOTE_LOCK) {
-            val session = remoteSession
-            if (session == null) {
-                return DlcServerRemoteStatus().apply {
-                    running = false
-                    finished = true
-                    success = true
-                    totalCount = 0
-                    completedCount = 0
-                }
-            }
-            return session.toStatus(lang)
+            return activeRemote.value?.toStatus(lang) ?: DlcServerRemoteStatus(
+                running = false,
+                finished = true,
+                success = true,
+            )
         }
     }
 
     @JvmStatic
     fun cancelRemoteDownload(): Boolean {
         synchronized(REMOTE_LOCK) {
-            val session = remoteSession
-            if (session == null || !session.running.get()) {
-                return false
-            }
-            session.requestCancel()
-            return true
+            return activeRemote.value?.requestCancel() == true
         }
+    }
+
+    internal fun awaitAllStopped(timeoutMillis: Long, canceled: () -> Boolean): Boolean = runBlocking {
+        val deadline = System.currentTimeMillis() + timeoutMillis
+        var timedOutOrCanceled = false
+        while (true) {
+            val running = activeRemote.value?.takeIf { it.running }
+                ?: activeRequired.value?.takeIf { it.running }
+                ?: break
+            if (canceled() || System.currentTimeMillis() >= deadline) {
+                timedOutOrCanceled = true
+                break
+            }
+            val remaining = (deadline - System.currentTimeMillis()).coerceIn(1L, 50L)
+            withTimeoutOrNull(remaining) { running.awaitFinished() }
+        }
+        !timedOutOrCanceled
     }
 
     @JvmStatic
@@ -646,63 +485,62 @@ object DlcServerDownloadService {
         val entries = DlcRemoteLoader.load(dlcRoot)
         val seen = HashSet<String>()
         for (entry in entries) {
-            addMissingRemote(entry, missing, seen, false)
+            addMissingRemote(entry, missing, seen)
         }
         return missing
     }
 
-    private fun addMissingRemote(entry: DlcRemoteEntry?, missing: MutableList<DlcRemoteEntry>, seen: MutableSet<String>, forceInclude: Boolean) {
+    private fun addMissingRemote(entry: DlcRemoteEntry?, missing: MutableList<DlcRemoteEntry>, seen: MutableSet<String>) {
         if (entry == null) return
         val key = selectionKey(entry)
         if (!seen.add(key)) return
-        if (isRemoteMissing(entry, forceInclude)) {
+        if (isRemoteMissing(entry)) {
             missing.add(entry)
         }
         val deps = entry.getRemoteDependencies()
         if (deps.isNotEmpty()) {
             for (dep in deps) {
-                addMissingRemote(dep, missing, seen, true)
+                addMissingRemote(dep, missing, seen)
             }
         }
     }
 
-    private fun isRemoteMissing(entry: DlcRemoteEntry?, forceInclude: Boolean): Boolean {
-        if (entry == null) return false
-        val target = entry.getTargetPath()
-        return target == null || !Files.exists(target)
+    private fun isRemoteMissing(entry: DlcRemoteEntry?): Boolean {
+        val target = entry?.getTargetPath() ?: return false
+        return !target.exists()
     }
 
     private fun selectionKey(entry: DlcRemoteEntry?): String {
         if (entry == null) return "unknown"
-        var key = entry.getDlcIdentifier()
+        var key = entry.dlcIdentifier
         if (key.isNullOrBlank()) {
-            val configPath = entry.getConfigPath()
+            val configPath = entry.configPath
             if (configPath?.fileName != null) {
                 key = configPath.fileName.toString()
             }
         }
         if (key.isNullOrBlank()) {
-            key = entry.getFileNameHint()
+            key = entry.fileNameHint
         }
         return if (key.isNullOrBlank()) "unknown" else key
     }
 
     private fun resolveRemoteType(entry: DlcRemoteEntry?): String {
-        val type = entry?.getType() ?: return ""
+        val type = entry?.type ?: return ""
         return type.name
     }
 
     private fun resolveRemoteFolder(entry: DlcRemoteEntry?): String {
         if (entry == null) return "__root__"
         return try {
-            val config = entry.getConfigPath()
-            val remoteRoot = entry.getDlcRoot()?.resolve("remote")
+            val config = entry.configPath
+            val remoteRoot = entry.dlcRoot?.resolve("remote")
             var relative: String? = null
             if (config != null && remoteRoot != null && config.startsWith(remoteRoot)) {
                 relative = remoteRoot.relativize(config).toString().replace('\\', '/')
             }
             if (relative == null) {
-                val baseDir = entry.getBaseDir()
+                val baseDir = entry.baseDir
                 if (baseDir != null && remoteRoot != null && baseDir.startsWith(remoteRoot)) {
                     relative = remoteRoot.relativize(baseDir).toString().replace('\\', '/')
                     return if (relative.isBlank()) "__root__" else relative
@@ -724,7 +562,7 @@ object DlcServerDownloadService {
         item.name = resolveDisplayName(entry, lang)
         item.type = resolveRemoteType(entry)
         item.folder = resolveRemoteFolder(entry)
-        item.hidden = entry?.isHidden() == true
+        item.hidden = entry?.isHidden == true
         item.displayNames = resolveDisplayNames(entry, item.name)
         item.tips = resolveTips(entry)
         return item
@@ -769,10 +607,9 @@ object DlcServerDownloadService {
         val entries = loadAllRequiredEntries(dlcRoot)
         for (entry in entries) {
             val fileName = resolveExistingFileName(entry)
-            entry.setResolvedFileName(fileName)
+            entry.resolvedFileName = fileName
             val hasFile = fileName != null &&
-                entry.resolveRequiredPath(fileName) != null &&
-                Files.exists(entry.resolveRequiredPath(fileName)) &&
+                entry.resolveRequiredPath(fileName)?.exists() == true &&
                 !isTempFileName(fileName)
             if (!hasFile || entryNeedsApply(entry)) {
                 missing.add(entry)
@@ -823,7 +660,7 @@ object DlcServerDownloadService {
             return result
         }
         try {
-            Files.createDirectories(dlcRoot)
+            dlcRoot.createDirectories()
         } catch (_: IOException) {
         }
         val entries = loadAllRequiredEntries(dlcRoot)
@@ -838,24 +675,10 @@ object DlcServerDownloadService {
                     val id = safeId(entry)
                     val name = entry.resolveDisplayName()
                     consoleInfo("[dlc-manager] server required download start: $name ($id)")
-                    val lastLogAt = longArrayOf(0L)
-                    val lastPercent = intArrayOf(-1)
-                    fileName = downloadRequiredEntryWithProgress(entry) { downloaded, total ->
-                        if (total <= 0) return@downloadRequiredEntryWithProgress
-                        val percent = minOf(100L, downloaded * 100L / maxOf(1L, total)).toInt()
-                        val now = System.currentTimeMillis()
-                        if (percent >= 0 && (percent - lastPercent[0] >= 10 || now - lastLogAt[0] >= 5000)) {
-                            lastPercent[0] = percent
-                            lastLogAt[0] = now
-                            var label = entry.getRequiredFileName()
-                            if (label.isNullOrBlank()) {
-                                label = id
-                            }
-                            consoleInfo("[dlc-manager] server required downloading: $name ($label) $percent%")
-                        }
-                    }
+                    val log = RequiredProgressLog(entry, name, id)
+                    fileName = DlcRequiredService.downloadOne(entry, log::update, null)
                     if (!fileName.isNullOrBlank()) {
-                        entry.setResolvedFileName(fileName)
+                        entry.resolvedFileName = fileName
                         result.downloadedCount++
                         updateRequiredFileNameKey(entry, fileName)
                         consoleInfo("[dlc-manager] server required download done: $name ($id)")
@@ -867,7 +690,7 @@ object DlcServerDownloadService {
                     return result
                 }
             } else {
-                entry.setResolvedFileName(fileName)
+                entry.resolvedFileName = fileName
             }
         }
         result.appliedCount = applyRequired(entries)
@@ -910,7 +733,7 @@ object DlcServerDownloadService {
             val entry = index[id] ?: continue
             val fileName = resolveExistingFileName(entry)
             if (fileName != null) {
-                entry.setResolvedFileName(fileName)
+                entry.resolvedFileName = fileName
             }
             if (applyRequiredEntry(entry)) {
                 applied++
@@ -946,7 +769,7 @@ object DlcServerDownloadService {
 
     private fun reconcileRequiredEntries(root: Path?, entries: List<DlcRequiredEntry>) {
         synchronized(REQUIRED_LOCK) {
-            if (root == null || requiredSession?.running?.get() == true) return
+            if (root == null || activeRequired.value?.running == true) return
             try {
                 if (root.toAbsolutePath().normalize() == DlcConfig.getDlcRoot().toAbsolutePath().normalize()) DlcRequiredService.reconcileEntries(entries)
                 else DlcRequiredService.reconcileRoot(root, entries)
@@ -959,8 +782,8 @@ object DlcServerDownloadService {
         val entries = ArrayList(loadRequiredEntries(dlcRoot))
         val index = buildRequiredIndex(entries)
         val queue = ArrayDeque(entries)
-        while (!queue.isEmpty()) {
-            val entry = queue.poll() ?: continue
+        while (queue.isNotEmpty()) {
+            val entry = queue.removeFirst()
             for (dep in entry.getDependencies()) {
                 val id = dep.getIdentifier()
                 if (id.isNullOrBlank()) continue
@@ -1005,8 +828,8 @@ object DlcServerDownloadService {
         }
         val queue = ArrayDeque(ids)
         val seen = HashSet<String>()
-        while (!queue.isEmpty()) {
-            val id = queue.poll()
+        while (queue.isNotEmpty()) {
+            val id = queue.removeFirst()
             if (id.isNullOrBlank()) continue
             if (!seen.add(id)) continue
             val entry = index[id] ?: continue
@@ -1023,39 +846,25 @@ object DlcServerDownloadService {
     private fun removeEntryFiles(entry: DlcRequiredEntry?) {
         if (entry == null) return
         try {
-            if (com.cozooo.dlc_manager.core.DlcResourceHistory.restore(entry.getDlcRoot()!!, "required", entry.getHistoryKey(), true)) return
-            for (target in com.cozooo.dlc_manager.client.required.DlcRequiredInstaller.paths(entry)) if (Files.isRegularFile(target)) Files.delete(target)
+            if (com.cozooo.dlc_manager.core.DlcResourceHistory.restore(entry.dlcRoot!!, "required", entry.historyKey, true)) return
+            for (target in com.cozooo.dlc_manager.client.required.DlcRequiredInstaller.paths(entry)) if (target.isRegularFile()) target.deleteIfExists()
         } catch (exception: IOException) { throw java.io.UncheckedIOException("Required resource recovery failed", exception) }
     }
 
     private fun loadRequiredEntries(dlcRoot: Path?): List<DlcRequiredEntry> {
         val entries = DlcRequiredLoader.load(dlcRoot)
-        if (entries.isNotEmpty()) {
-            return entries
-        }
-        val fallback = ArrayList<DlcRequiredEntry>()
-        if (dlcRoot == null) {
-            return fallback
-        }
+        if (entries.isNotEmpty()) return entries
+        if (dlcRoot == null) return emptyList()
         val requiredDir = dlcRoot.resolve("required")
-        if (!Files.isDirectory(requiredDir)) {
-            return fallback
-        }
-        try {
-            Files.newDirectoryStream(requiredDir).use { stream ->
-                for (path in stream) {
-                    val fileName = path.fileName?.toString() ?: continue
-                    if (!DlcDcFormatUtil.isDcName(fileName)) continue
-                    if (isNoticeConfig(fileName)) continue
-                    val entry = DlcRequiredLoader.loadSingle(path, dlcRoot)
-                    if (entry != null) {
-                        fallback.add(entry)
-                    }
-                }
+        return try {
+            requiredDir.listDirectoryEntriesOrEmpty().mapNotNull { path ->
+                val fileName = path.fileName?.toString() ?: return@mapNotNull null
+                if (!DlcDcFormatUtil.isDcName(fileName) || isNoticeConfig(fileName)) return@mapNotNull null
+                DlcRequiredLoader.loadSingle(path, dlcRoot)
             }
         } catch (_: IOException) {
+            emptyList()
         }
-        return fallback
     }
 
     private fun normalizeFileName(name: String?): String? {
@@ -1065,7 +874,7 @@ object DlcServerDownloadService {
 
     private fun guessFileName(entry: DlcRequiredEntry?): String? {
         if (entry == null) return null
-        val directUrl = entry.getDirectUrl()
+        val directUrl = entry.directUrl
         if (!directUrl.isNullOrBlank()) {
             val name = DlcDownloadUtil.extractFileNameFromUrl(directUrl)
             if (DlcDownloadUtil.isLikelyFileName(name)) {
@@ -1085,7 +894,7 @@ object DlcServerDownloadService {
 
     private fun isConfigFile(entry: DlcRequiredEntry?, file: Path?): Boolean {
         if (entry == null || file == null) return false
-        val config = entry.getConfigPath() ?: return false
+        val config = entry.configPath ?: return false
         return try {
             Files.isSameFile(config, file)
         } catch (_: IOException) {
@@ -1094,34 +903,14 @@ object DlcServerDownloadService {
     }
 
     @Throws(IOException::class, InterruptedException::class)
-    private fun downloadRequiredEntry(entry: DlcRequiredEntry?): String? = downloadRequiredEntryWithProgress(entry, null)
-
-    @Throws(IOException::class, InterruptedException::class)
-    private fun downloadRequiredEntryWithProgress(entry: DlcRequiredEntry?, listener: ProgressListener?): String? {
-        return DlcRequiredService.downloadOne(entry, if (listener == null) null else DlcRequiredService.ProgressListener { done, total -> listener.onProgress(done, total) }, { isRequiredCanceled() })
-    }
-
-    @Throws(IOException::class, InterruptedException::class)
-    private fun downloadRemoteEntry(entry: DlcRemoteEntry?): String? = downloadRemoteEntryWithProgress(entry, null, null, null)
-
-    @Throws(IOException::class, InterruptedException::class)
-    private fun downloadRemoteEntryWithProgress(
+    private fun downloadRemoteEntry(
         entry: DlcRemoteEntry?,
-        state: RemoteItemState?,
-        listener: ProgressListener?,
-    ): String? = downloadRemoteEntryWithProgress(entry, state, listener, null)
-
-    @Throws(IOException::class, InterruptedException::class)
-    private fun downloadRemoteEntryWithProgress(
-        entry: DlcRemoteEntry?,
-        state: RemoteItemState?,
-        listener: ProgressListener?,
-        cancelChecker: DlcDownloadService.CancelChecker?,
+        listener: ProgressListener? = null,
+        cancelChecker: DlcDownloadService.CancelChecker? = null,
     ): String? {
         if (entry == null) return null
         val resolver = DlcDownloadCandidate.resolver(entry)
         DlcDownloadService.checkCanceled(cancelChecker)
-        precheckDownloadSources(entry, listener)
         var lastError: IOException? = null
         while (true) {
             val candidates = resolver.next()
@@ -1131,9 +920,9 @@ object DlcServerDownloadService {
                     try {
                         DlcDownloadService.checkCanceled(cancelChecker)
                         var fileName = candidate.fileNameOverride
-                        val fileNameExplicit = entry.isFileNameExplicit() && !fileName.isNullOrBlank()
+                        val fileNameExplicit = entry.isFileNameExplicit && !fileName.isNullOrBlank()
                         if (fileName.isNullOrBlank()) {
-                            fileName = entry.getFileNameHint()
+                            fileName = entry.fileNameHint
                         }
                         var suggestedName: String? = null
                         if (candidate.direct || !DlcDownloadUtil.isLikelyFileName(fileName)) {
@@ -1152,8 +941,8 @@ object DlcServerDownloadService {
                         }
                         fileName = finalizeFileName(fileName, entry, candidate.url)
                         val target = entry.resolveTargetPath(fileName) ?: throw IOException("invalid target path")
-                        target.parent?.let { Files.createDirectories(it) }
-                        if (Files.exists(target)) {
+                        target.ensureParentDirectories()
+                        if (target.exists()) {
                             return fileName
                         }
                         val downloadListener = progressListener(listener)
@@ -1164,7 +953,7 @@ object DlcServerDownloadService {
                         }
                         verifyDownloadedFile(downloaded, candidate)
                         val actualName = downloaded.fileName?.toString() ?: fileName
-                        entry.setFileNameHint(actualName)
+                        entry.fileNameHint = actualName
                         return actualName
                     } catch (ex: IOException) {
                         lastError = ex
@@ -1184,44 +973,6 @@ object DlcServerDownloadService {
         throw IOException("missing download url")
     }
 
-    private fun precheckDownloadSources(entry: DlcRemoteEntry, listener: ProgressListener?) {
-        try {
-            val candidates = DlcDownloadCandidate.resolve(entry)
-            if (!hasMissingHostedDownloadCandidate(entry, candidates)) return
-            DlcDownloadService.precheckDownloadSources(candidates, progressListener(listener))
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun precheckDownloadSources(entry: DlcRequiredEntry, listener: ProgressListener?) {
-        try {
-            val candidates = DlcDownloadCandidate.resolve(entry)
-            if (!hasMissingHostedDownloadCandidate(entry, candidates)) return
-            DlcDownloadService.precheckDownloadSources(candidates, progressListener(listener))
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun hasMissingHostedDownloadCandidate(entry: DlcRemoteEntry, candidates: List<DlcDownloadCandidate>): Boolean {
-        for (candidate in candidates) {
-            if (candidate.direct) continue
-            val fileName = finalizeFileName(candidate.fileNameOverride, entry, candidate.url)
-            val target = entry.resolveExistingTargetPath(fileName) ?: continue
-            if (!Files.exists(target)) return true
-        }
-        return false
-    }
-
-    private fun hasMissingHostedDownloadCandidate(entry: DlcRequiredEntry, candidates: List<DlcDownloadCandidate>): Boolean {
-        for (candidate in candidates) {
-            if (candidate.direct) continue
-            val fileName = finalizeFileName(candidate.fileNameOverride, entry, candidate.url)
-            val target = entry.resolveRequiredPath(fileName) ?: continue
-            if (!Files.exists(target)) return true
-        }
-        return false
-    }
-
     private fun progressListener(listener: ProgressListener?): DlcDownloadService.ProgressListener? {
         if (listener == null) return null
         return object : DlcDownloadService.StatusProgressListener {
@@ -1235,15 +986,6 @@ object DlcServerDownloadService {
         }
     }
 
-    @Throws(DownloadCanceledException::class)
-    private fun checkRequiredCanceled() {
-        if (requiredCancelRequested || isRequiredCanceled()) {
-            throw DownloadCanceledException("canceled")
-        }
-    }
-
-    private fun isRequiredCanceled(): Boolean = requiredSession?.cancelRequested?.get() == true
-
     @Throws(IOException::class)
     private fun verifyDownloadedFile(tempFile: Path?, candidate: DlcDownloadCandidate?) {
         val hashType = candidate?.hashType
@@ -1252,20 +994,16 @@ object DlcServerDownloadService {
             val algorithm = mapHashAlgorithm(hashType)
             val actual = DlcDownloadUtil.computeHashHex(tempFile, algorithm)
             if (actual == null || !actual.equals(DlcDownloadUtil.normalizeHash(hashValue), ignoreCase = true)) {
-                if (tempFile != null) {
-                    Files.deleteIfExists(tempFile)
-                }
+                tempFile?.deleteIfExists()
                 throw IOException("hash mismatch")
             }
             return
         }
         val expectedSize = candidate?.expectedSize ?: -1L
         if (expectedSize > 0) {
-            val size = if (tempFile == null) -1L else Files.size(tempFile)
+            val size = tempFile?.fileSize() ?: -1L
             if (size != expectedSize) {
-                if (tempFile != null) {
-                    Files.deleteIfExists(tempFile)
-                }
+                tempFile?.deleteIfExists()
                 throw IOException("size mismatch")
             }
         }
@@ -1282,19 +1020,17 @@ object DlcServerDownloadService {
         }
     }
 
-    private class DownloadCanceledException(message: String?) : IOException(message)
-
     private fun finalizeFileName(fileName: String?, entry: DlcRemoteEntry?, url: String?): String {
         var cleaned = DlcDownloadUtil.sanitizeFileName(fileName)
         if (!cleaned.isNullOrBlank()) return cleaned
         val urlName = DlcDownloadUtil.extractFileNameFromUrl(url)
         cleaned = DlcDownloadUtil.sanitizeFileName(urlName)
         if (!cleaned.isNullOrBlank()) return cleaned
-        val fallback = entry?.getFileNameHint()
+        val fallback = entry?.fileNameHint
         cleaned = DlcDownloadUtil.sanitizeFileName(fallback)
         if (!cleaned.isNullOrBlank()) return cleaned
         return if (entry != null) {
-            when (entry.getType()) {
+            when (entry.type) {
                 DlcType.MOD -> "download.jar"
                 DlcType.RESOURCE_PACK, DlcType.DATA_PACK, DlcType.TACZ_PACK, DlcType.DLC_PACK, DlcType.COLLECTION, DlcType.UNKNOWN, null -> "download.zip"
             }
@@ -1303,200 +1039,173 @@ object DlcServerDownloadService {
         }
     }
 
-    private fun finalizeFileName(fileName: String?, entry: DlcRequiredEntry?, url: String?): String {
-        var cleaned = DlcDownloadUtil.sanitizeFileName(fileName)
-        if (!cleaned.isNullOrBlank()) return cleaned
-        val urlName = DlcDownloadUtil.extractFileNameFromUrl(url)
-        cleaned = DlcDownloadUtil.sanitizeFileName(urlName)
-        if (!cleaned.isNullOrBlank()) return cleaned
-        if (entry != null) {
-            val fallback = entry.getBaseName()
-            if (fallback.isNotBlank()) {
-                return "$fallback.jar"
-            }
-        }
-        return "download.jar"
-    }
-
     private fun updateRemoteFileNameKey(entry: DlcRemoteEntry?, fileName: String?) {
         if (entry == null) return
         val normalized = DlcDownloadUtil.sanitizeFileName(fileName) ?: return
-        val config = entry.getConfigPath()
-        if (config == null || !Files.exists(config)) return
+        val config = entry.configPath
+        if (config == null || !config.exists()) return
         val obj = DlcDcConfigIO.read(config, DlcDcConfigIO.Layout.DLC_STRUCTURED) ?: return
-        val reordered = reorderRemoteJson(obj, normalized)
+        val reordered = reorderRemoteObject(obj, normalized)
         DlcDcConfigIO.write(config, reordered, DlcDcConfigIO.Layout.DLC_STRUCTURED)
-        entry.setFileNameHint(normalized)
+        entry.fileNameHint = normalized
     }
 
-    private fun reorderRemoteJson(obj: JsonObject, fileNameOverride: String?): JsonObject {
-        val ordered = JsonObject()
-        ordered.addProperty("curseforge_projectid", getString(obj, "curseforge_projectid"))
-        ordered.addProperty("curseforge_fileid", getString(obj, "curseforge_fileid"))
-        ordered.addProperty("modrinth_projectid", getString(obj, "modrinth_projectid"))
-        ordered.addProperty("modrinth_versionid", getString(obj, "modrinth_versionid"))
+    private fun reorderRemoteObject(obj: DcObject, fileNameOverride: String?): DcObject {
+        val ordered = DcObject()
+        ordered.put("curseforge_projectid", getString(obj, "curseforge_projectid"))
+        ordered.put("curseforge_fileid", getString(obj, "curseforge_fileid"))
+        ordered.put("modrinth_projectid", getString(obj, "modrinth_projectid"))
+        ordered.put("modrinth_versionid", getString(obj, "modrinth_versionid"))
         val directUrl = obj.get("directUrl")
-        if (directUrl == null || directUrl.isJsonNull) {
-            ordered.addProperty("directUrl", "")
+        if (directUrl == null || directUrl.isNull) {
+            ordered.put("directUrl", "")
         } else {
-            ordered.add("directUrl", directUrl)
+            ordered.put("directUrl", directUrl.deepCopy())
         }
-        ordered.addProperty("priority", DlcDownloadCandidate.readPriority(obj))
-        ordered.addProperty("identifier", getIdentifier(obj))
-        ordered.addProperty("type", getString(obj, "type"))
+        ordered.put("priority", DlcDownloadCandidate.readPriority(obj))
+        ordered.put("identifier", getIdentifier(obj))
+        ordered.put("type", getString(obj, "type"))
         val fileName = if (fileNameOverride.isNullOrBlank()) getString(obj, "source") else fileNameOverride
-        ordered.addProperty("source", fileName)
-        ordered.addProperty("hidden", getBoolean(obj, "hidden", false))
-        ordered.addProperty("AllowEnableByAll", getBoolean(obj, "AllowEnableByAll", true))
+        ordered.put("source", fileName)
+        ordered.put("hidden", getBoolean(obj, "hidden", false))
+        ordered.put("AllowEnableByAll", getBoolean(obj, "AllowEnableByAll", true))
         val deps = DlcDcConfigIO.getIgnoreCase(obj, "dependencies")
-        if (deps == null || deps.isJsonNull) {
-            ordered.addProperty("dependencies", "")
+        if (deps == null || deps.isNull) {
+            ordered.put("dependencies", "")
         } else {
-            ordered.add("dependencies", normalizeRelationElement(deps))
+            ordered.put("dependencies", normalizeRelationElement(deps))
         }
         val conflicts = DlcDcConfigIO.getIgnoreCase(obj, "conflicts")
-        if (conflicts == null || conflicts.isJsonNull) {
-            ordered.addProperty("conflicts", "")
+        if (conflicts == null || conflicts.isNull) {
+            ordered.put("conflicts", "")
         } else {
-            ordered.add("conflicts", normalizeRelationElement(conflicts))
+            ordered.put("conflicts", normalizeRelationElement(conflicts))
         }
-        val display = JsonObject()
+        val display = DcObject()
         val displayObj = DlcDcConfigIO.getIgnoreCase(obj, "DisplayName")
-        if (displayObj != null) {
-            if (displayObj.isJsonObject) {
-                for ((key, value) in displayObj.asJsonObject.entrySet()) {
-                    if (value.isJsonPrimitive) {
-                        display.addProperty(key, value.asString)
-                    }
+        if (displayObj is DcObject) {
+            for ((key, value) in displayObj.entrySet()) {
+                if (value != null && value.isScalar) {
+                    display.put(key, value.asString())
                 }
-            } else if (displayObj.isJsonPrimitive) {
-                display.addProperty("en_us", displayObj.asString)
             }
+        } else if (displayObj != null && displayObj.isScalar) {
+            display.put("en_us", displayObj.asString())
         }
-        ordered.add("DisplayName", display)
-        ordered.addProperty("alarm", getBoolean(obj, "alarm", false))
-        val tipObj = JsonObject()
+        ordered.put("DisplayName", display)
+        ordered.put("alarm", getBoolean(obj, "alarm", false))
+        val tipObj = DcObject()
         val tip = DlcDcConfigIO.getIgnoreCase(obj, "tip")
-        if (tip != null) {
-            if (tip.isJsonObject) {
-                for ((key, value) in tip.asJsonObject.entrySet()) {
-                    if (value.isJsonPrimitive) {
-                        tipObj.addProperty(key, value.asString)
-                    }
+        if (tip is DcObject) {
+            for ((key, value) in tip.entrySet()) {
+                if (value != null && value.isScalar) {
+                    tipObj.put(key, value.asString())
                 }
-            } else if (tip.isJsonPrimitive) {
-                tipObj.addProperty("en_us", tip.asString)
             }
+        } else if (tip != null && tip.isScalar) {
+            tipObj.put("en_us", tip.asString())
         }
-        ordered.add("tip", tipObj)
+        ordered.put("tip", tipObj)
         return ordered
     }
 
     private fun updateRequiredFileNameKey(entry: DlcRequiredEntry?, fileName: String?) {
         if (entry == null) return
         val normalized = DlcDownloadUtil.sanitizeFileName(fileName) ?: return
-        val config = entry.getConfigPath()
-        if (config == null || !Files.exists(config)) return
+        val config = entry.configPath
+        if (config == null || !config.exists()) return
         val obj = DlcDcConfigIO.read(config, DlcDcConfigIO.Layout.DLC_STRUCTURED) ?: return
-        val ordered = reorderRequiredJson(obj, normalized)
+        val ordered = reorderRequiredObject(obj, normalized)
         DlcDcConfigIO.write(config, ordered, DlcDcConfigIO.Layout.DLC_STRUCTURED)
     }
 
-    private fun reorderRequiredJson(obj: JsonObject, fileNameOverride: String?): JsonObject {
-        val ordered = JsonObject()
-        ordered.addProperty("curseforge_projectid", getString(obj, "curseforge_projectid"))
-        ordered.addProperty("curseforge_fileid", getString(obj, "curseforge_fileid"))
-        ordered.addProperty("modrinth_projectid", getString(obj, "modrinth_projectid"))
-        ordered.addProperty("modrinth_versionid", getString(obj, "modrinth_versionid"))
+    private fun reorderRequiredObject(obj: DcObject, fileNameOverride: String?): DcObject {
+        val ordered = DcObject()
+        ordered.put("curseforge_projectid", getString(obj, "curseforge_projectid"))
+        ordered.put("curseforge_fileid", getString(obj, "curseforge_fileid"))
+        ordered.put("modrinth_projectid", getString(obj, "modrinth_projectid"))
+        ordered.put("modrinth_versionid", getString(obj, "modrinth_versionid"))
         val directUrl = obj.get("directUrl")
-        if (directUrl == null || directUrl.isJsonNull) {
-            ordered.addProperty("directUrl", "")
+        if (directUrl == null || directUrl.isNull) {
+            ordered.put("directUrl", "")
         } else {
-            ordered.add("directUrl", directUrl)
+            ordered.put("directUrl", directUrl.deepCopy())
         }
-        ordered.addProperty("priority", DlcDownloadCandidate.readPriority(obj))
-        ordered.addProperty("identifier", getString(obj, "identifier"))
+        ordered.put("priority", DlcDownloadCandidate.readPriority(obj))
+        ordered.put("identifier", getString(obj, "identifier"))
         val fileName = if (fileNameOverride.isNullOrBlank()) getString(obj, "source") else fileNameOverride
-        ordered.addProperty("source", fileName)
-        ordered.addProperty("target", getString(obj, "target"))
+        ordered.put("source", fileName)
+        ordered.put("target", getString(obj, "target"))
         val dependencies = DlcDcConfigIO.getIgnoreCase(obj, "dependencies")
-        ordered.add("dependencies", dependencies ?: JsonPrimitive(""))
+        ordered.put("dependencies", if (dependencies == null || dependencies.isNull) DcString.of("") else dependencies.deepCopy())
         for ((key, value) in obj.entrySet()) {
-            if (!ordered.has(key)) ordered.add(key, value)
+            if (key != null && !ordered.has(key)) {
+                ordered.put(key, value?.deepCopy() ?: DcValue.nullValue())
+            }
         }
         return ordered
     }
 
-    private fun getString(obj: JsonObject?, key: String?): String {
+    private fun getString(obj: DcObject?, key: String?): String {
         if (obj == null || key == null) return ""
         val element = obj.get(key)
-        if (element == null || element.isJsonNull) return ""
-        return element.asString
+        if (element == null || element.isNull || !element.isScalar) return ""
+        return element.asString() ?: ""
     }
 
-    private fun getIdentifier(obj: JsonObject): String {
+    private fun getIdentifier(obj: DcObject): String {
         return getString(obj, "identifier")
     }
 
-    private fun normalizeRelationElement(element: JsonElement?): JsonElement {
-        if (element == null || element.isJsonNull) {
-            return JsonPrimitive("")
+    private fun normalizeRelationElement(element: DcValue?): DcValue {
+        if (element == null || element.isNull) {
+            return DcString.of("")
         }
-        if (element.isJsonPrimitive) {
+        if (element.isScalar) {
             return element.deepCopy()
         }
-        if (element.isJsonArray) {
-            val array = JsonArray()
-            for (child in element.asJsonArray) {
+        if (element is DcArray) {
+            val array = DcArray()
+            for (child in element) {
                 array.add(normalizeRelationElement(child))
             }
             return array
         }
-        val obj = element.asJsonObject
-        val normalized = JsonObject()
-        for ((key, value) in obj.entrySet()) {
-            var targetKey = key ?: continue
-            if (normalized.has(targetKey)) {
-                continue
+        if (element is DcObject) {
+            val normalized = DcObject()
+            for ((key, value) in element.entrySet()) {
+                val targetKey = key ?: continue
+                if (normalized.has(targetKey)) {
+                    continue
+                }
+                normalized.put(targetKey, normalizeRelationElement(value))
             }
-            normalized.add(targetKey, normalizeRelationElement(value))
+            return normalized
         }
-        return normalized
+        return DcString.of("")
     }
 
-    private fun getBoolean(obj: JsonObject?, key: String?, fallback: Boolean): Boolean {
+    private fun getBoolean(obj: DcObject?, key: String?, fallback: Boolean): Boolean {
         if (obj == null || key == null) return fallback
-        val element = obj.get(key)
-        if (element == null || element.isJsonNull) return fallback
-        return element.asBoolean
-    }
-
-    @Suppress("DEPRECATION")
-    private fun readConfigObject(path: Path?): JsonObject? {
-        if (path == null || !Files.exists(path)) {
-            return null
-        }
-        return try {
-            Files.newBufferedReader(path).use { reader ->
-                val jsonReader = JsonReader(reader)
-                jsonReader.isLenient = true
-                PRETTY_GSON.fromJson(jsonReader, JsonObject::class.java)
-            }
-        } catch (_: IOException) {
-            null
-        } catch (_: JsonSyntaxException) {
-            null
+        return when (val element = obj.get(key)) {
+            is DcBoolean -> element.value()
+            is DcString -> element.value().toBoolean()
+            else -> fallback
         }
     }
 
-    private fun readLocalizedMap(obj: JsonObject?): MutableMap<String, String> {
+    private fun readConfigObject(path: Path?): DcObject? =
+        DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.DLC_STRUCTURED)
+
+    private fun readLocalizedMap(obj: DcObject?): MutableMap<String, String> {
         val values = HashMap<String, String>()
         if (obj == null) return values
         for ((key, value) in obj.entrySet()) {
-            if (value.isJsonPrimitive) {
+            if (value != null && value.isScalar) {
                 val normalizedKey = DlcDcConfigIO.normalizeLangKey(key)
-                if (normalizedKey != null) {
-                    values[normalizedKey] = value.asString
+                val text = value.asString()
+                if (normalizedKey != null && text != null) {
+                    values[normalizedKey] = text
                 }
             }
         }
@@ -1511,7 +1220,7 @@ object DlcServerDownloadService {
         if (values.isNotEmpty()) {
             return values
         }
-        val obj = readConfigObject(entry?.getConfigPath())
+        val obj = readConfigObject(entry?.configPath)
         if (obj != null) {
             val displayObj = DlcDcConfigIO.getObjectIgnoreCase(obj, "DisplayName")
             values.putAll(readLocalizedMap(displayObj))
@@ -1536,7 +1245,7 @@ object DlcServerDownloadService {
         if (values.isNotEmpty()) {
             return values
         }
-        val obj = readConfigObject(entry?.getConfigPath())
+        val obj = readConfigObject(entry?.configPath)
         if (obj != null) {
             val tipObj = DlcDcConfigIO.getObjectIgnoreCase(obj, "tip")
             values.putAll(readLocalizedMap(tipObj))

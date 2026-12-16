@@ -1,6 +1,7 @@
 package com.cozooo.dlc_manager.client.pack;
 
 import com.cozooo.dlc_manager.client.download.DlcDownloadService;
+import com.cozooo.dlc_manager.core.DlcConfig;
 import com.cozooo.dlc_manager.platform.PlatformServices;
 import com.cozooo.dlc_manager.platform.DlcPlatformServices;
 import com.cozooo.dlc_manager.test.TestPlatformProvider;
@@ -8,6 +9,10 @@ import com.google.gson.*;
 import java.nio.file.*;
 import java.security.MessageDigest;
 import java.util.*;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.*;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.io.TempDir;
@@ -153,6 +158,77 @@ class DlcPackModrinthTest {
         Files.writeString(files.get(0).source, "wrong");
         assertThrows(java.io.IOException.class, () -> DlcPackModrinthManifest.downloadManifestFiles(pack, temp.resolve("failed-stage"), cache, () -> false, null,
             (url, directory, name, size, progress, cancel) -> { throw new java.io.IOException("Network unavailable"); }));
+    }
+
+    @Test void limitsParallelDownloadsButReturnsManifestOrder() throws Exception {
+        Path root = pack("parallel");
+        Files.writeString(root.resolve("modrinth.index.json"), index(List.of(
+            entry("mods/a.jar", "a.jar", "required", "required"),
+            entry("mods/b.jar", "b.jar", "required", "required"),
+            entry("mods/c.jar", "c.jar", "required", "required"))).toString());
+        var pack = DlcPackPackage.inspect(root).pack;
+        var active = new AtomicInteger();
+        var peak = new AtomicInteger();
+        var started = new CountDownLatch(2);
+        var third = new CountDownLatch(1);
+        int original = DlcConfig.getMaxConcurrentDownloads();
+        try {
+            DlcConfig.setMaxConcurrentDownloads(2);
+            var files = DlcPackModrinthManifest.downloadManifestFiles(pack, temp.resolve("stage"), temp.resolve("cache"),
+                null, null, (url, directory, name, size, progress, cancel) -> {
+                    peak.accumulateAndGet(active.incrementAndGet(), Math::max);
+                    started.countDown();
+                    try {
+                        assertTrue(started.await(10, TimeUnit.SECONDS));
+                        if ("a.jar".equals(name)) assertTrue(third.await(10, TimeUnit.SECONDS));
+                        if ("c.jar".equals(name)) third.countDown();
+                        return Files.writeString(Files.createDirectories(directory).resolve(name), name);
+                    } catch (InterruptedException error) {
+                        throw new java.io.IOException(error);
+                    } finally {
+                        active.decrementAndGet();
+                    }
+                });
+            assertEquals(2, peak.get());
+            assertEquals(List.of("mods/a.jar", "mods/b.jar", "mods/c.jar"),
+                files.stream().map(file -> file.relativePath).toList());
+        } finally {
+            DlcConfig.setMaxConcurrentDownloads(original);
+        }
+    }
+
+    @Test void interruptedCallerWaitsForStagingWriterToExit() throws Exception {
+        Path root = pack("interrupt");
+        Files.writeString(root.resolve("modrinth.index.json"),
+            index(List.of(entry("mods/a.jar", "data", "required", "required"))).toString());
+        var pack = DlcPackPackage.inspect(root).pack;
+        var started = new CountDownLatch(1);
+        var finished = new CountDownLatch(1);
+        var failure = new AtomicReference<Throwable>();
+        var caller = new Thread(() -> {
+            try {
+                DlcPackModrinthManifest.downloadManifestFiles(pack, temp.resolve("stage"), temp.resolve("cache"),
+                    null, null, (url, directory, name, size, progress, cancel) -> {
+                        started.countDown();
+                        try {
+                            new CountDownLatch(1).await(10, TimeUnit.SECONDS);
+                            throw new AssertionError("Writer did not receive an interrupt");
+                        } catch (InterruptedException error) {
+                            throw new java.io.IOException(error);
+                        } finally {
+                            finished.countDown();
+                        }
+                    });
+            } catch (Throwable error) {
+                failure.set(finished.getCount() == 0 ? error : new AssertionError("Writer still running", error));
+            }
+        });
+        caller.start();
+        assertTrue(started.await(10, TimeUnit.SECONDS));
+        caller.interrupt();
+        caller.join(10000);
+        assertFalse(caller.isAlive());
+        assertInstanceOf(InterruptedException.class, failure.get());
     }
 
     private Path pack(String folder) throws Exception {

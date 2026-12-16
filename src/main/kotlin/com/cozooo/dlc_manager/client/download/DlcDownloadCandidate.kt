@@ -1,12 +1,12 @@
 package com.cozooo.dlc_manager.client.download
 
+import com.cozooo.dclanguage.DcArray
+import com.cozooo.dclanguage.DcObject
+import com.cozooo.dclanguage.DcValue
 import com.cozooo.dlc_manager.client.remote.DlcRemoteEntry
 import com.cozooo.dlc_manager.client.required.DlcRequiredEntry
 import com.cozooo.dlc_manager.core.DlcDcConfigIO
 import com.cozooo.dlc_manager.platform.DlcPlatformServices
-import com.google.gson.JsonArray
-import com.google.gson.JsonElement
-import com.google.gson.JsonObject
 import java.io.IOException
 
 class DlcDownloadCandidate private constructor(
@@ -60,6 +60,9 @@ class DlcDownloadCandidate private constructor(
             }
             return ArrayList()
         }
+
+        internal fun candidates(): Sequence<DlcDownloadCandidate> =
+            generateSequence { next().takeIf { it.isNotEmpty() } }.flatten()
 
         fun lastError(): IOException? = lastError
 
@@ -145,38 +148,14 @@ class DlcDownloadCandidate private constructor(
         fun resolve(entry: DlcRemoteEntry?): List<DlcDownloadCandidate> = collect(resolver(entry))
 
         @JvmStatic
-        fun resolver(entry: DlcRemoteEntry?): Resolver {
-            if (entry == null) {
-                return Resolver.empty()
-            }
-            return Resolver.create(
-                entry.getDownloadPriorityList(),
-                entry.getCurseforgeProjectId(),
-                entry.getCurseforgeFileId(),
-                entry.getModrinthProjectId(),
-                entry.getModrinthVersionId(),
-                entry.getDirectUrls(),
-            )
-        }
+        fun resolver(entry: DlcRemoteEntry?): Resolver = entry?.resolver() ?: Resolver.empty()
 
         @JvmStatic
         @Throws(IOException::class, InterruptedException::class)
         fun resolve(entry: DlcRequiredEntry?): List<DlcDownloadCandidate> = collect(resolver(entry))
 
         @JvmStatic
-        fun resolver(entry: DlcRequiredEntry?): Resolver {
-            if (entry == null) {
-                return Resolver.empty()
-            }
-            return Resolver.create(
-                entry.getDownloadPriorityList(),
-                entry.getCurseforgeProjectId(),
-                entry.getCurseforgeFileId(),
-                entry.getModrinthProjectId(),
-                entry.getModrinthVersionId(),
-                entry.getDirectUrls(),
-            )
-        }
+        fun resolver(entry: DlcRequiredEntry?): Resolver = entry?.resolver() ?: Resolver.empty()
 
         @JvmStatic
         @Throws(IOException::class, InterruptedException::class)
@@ -192,54 +171,44 @@ class DlcDownloadCandidate private constructor(
         }
 
         @Throws(IOException::class, InterruptedException::class)
-        private fun collect(resolver: Resolver): List<DlcDownloadCandidate> {
-            val candidates = ArrayList<DlcDownloadCandidate>()
-            while (true) {
-                val batch = resolver.next()
-                if (batch.isEmpty()) {
-                    break
-                }
-                candidates.addAll(batch)
-            }
-            return candidates
-        }
+        private fun collect(resolver: Resolver): List<DlcDownloadCandidate> = resolver.candidates().toList()
 
         @JvmStatic
-        fun readPriority(obj: JsonObject?): String {
+        fun readPriority(obj: DcObject?): String {
             val element = DlcDcConfigIO.getIgnoreCase(obj, "priority")
             return parsePriority(element)
         }
 
         @JvmStatic
-        fun parsePriority(element: JsonElement?): String {
-            if (element == null || element.isJsonNull) {
+        fun parsePriority(element: DcValue?): String {
+            if (element == null || element.isNull) {
                 return ""
             }
-            if (element.isJsonPrimitive) {
+            if (element.isScalar) {
                 return try {
-                    element.asString
+                    element.asString()
                 } catch (_: Exception) {
                     ""
                 }
             }
-            if (!element.isJsonArray) {
+            if (element !is DcArray) {
                 return ""
             }
-            return parsePriorityArray(element.asJsonArray)
+            return parsePriorityArray(element)
         }
 
-        private fun parsePriorityArray(array: JsonArray): String {
+        private fun parsePriorityArray(array: DcArray): String {
             val values = ArrayList<String>()
             for (item in array) {
-                if (item == null || !item.isJsonPrimitive) {
+                if (item == null || !item.isScalar) {
                     continue
                 }
                 val value = try {
-                    item.asString
+                    item.asString()
                 } catch (_: Exception) {
                     continue
                 }
-                if (!value.isNullOrBlank()) {
+                if (value.isNotBlank()) {
                     values.add(value.trim())
                 }
             }

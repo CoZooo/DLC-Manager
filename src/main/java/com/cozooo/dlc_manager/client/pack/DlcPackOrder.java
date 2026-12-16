@@ -1,20 +1,70 @@
 package com.cozooo.dlc_manager.client.pack;
 
+import com.cozooo.dclanguage.DcArray;
+import com.cozooo.dclanguage.DcObject;
+import com.cozooo.dclanguage.DcValue;
 import com.cozooo.dlc_manager.core.DlcDcConfigIO;
+import com.cozooo.dlc_manager.core.DlcDcFormatUtil;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 public final class DlcPackOrder {
+    private static final String ORDER_KEY = "order";
+
     private DlcPackOrder() {
     }
 
     public static List<String> load(Path path) {
         if (path == null || !Files.exists(path)) {
+            return List.of();
+        }
+        DcObject obj = DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.GENERIC);
+        if (obj != null) {
+            DcValue orderEl = DlcDcConfigIO.getIgnoreCase(obj, ORDER_KEY);
+            if (orderEl != null) {
+                if (orderEl instanceof DcArray array) {
+                    Set<String> out = new LinkedHashSet<>();
+                    for (DcValue item : array) {
+                        if (item != null && item.isScalar()) {
+                            String value = normalize(item.asString());
+                            if (value != null) {
+                                out.add(value);
+                            }
+                        }
+                    }
+                    return List.copyOf(out);
+                }
+                if (orderEl.isScalar()) {
+                    String value = normalize(orderEl.asString());
+                    return value == null ? List.of() : List.of(value);
+                }
+                return List.of();
+            }
+            boolean allEmptyObjects = true;
+            for (Map.Entry<String, DcValue> entry : obj.entrySet()) {
+                DcValue child = entry.getValue();
+                if (!(child instanceof DcObject childObj) || !childObj.isEmpty()) {
+                    allEmptyObjects = false;
+                    break;
+                }
+            }
+            if (allEmptyObjects) {
+                Set<String> out = new LinkedHashSet<>();
+                for (String key : obj.keySet()) {
+                    String value = normalize(key);
+                    if (value != null) {
+                        out.add(value);
+                    }
+                }
+                return List.copyOf(out);
+            }
             return List.of();
         }
         List<String> out = new ArrayList<>();
@@ -34,16 +84,40 @@ public final class DlcPackOrder {
         if (path == null) {
             return false;
         }
-        List<String> lines = new ArrayList<>();
+        Set<String> normalized = new LinkedHashSet<>();
         if (order != null) {
             for (String key : order) {
                 String value = normalize(key);
                 if (value != null) {
-                    lines.add(value);
+                    normalized.add(value);
                 }
             }
         }
-        return writeAtomicLines(path, lines);
+        DcArray array = new DcArray();
+        for (String value : normalized) {
+            array.add(value);
+        }
+        DcObject root = new DcObject();
+        root.put(ORDER_KEY, array);
+        Path target = DlcDcConfigIO.toDcPath(path);
+        if (target == null) {
+            return false;
+        }
+        if (DlcDcConfigIO.write(path, root, DlcDcConfigIO.Layout.GENERIC)) {
+            return true;
+        }
+        if (Files.exists(target)
+            && DlcDcConfigIO.read(target, DlcDcConfigIO.Layout.GENERIC) == null
+            && DlcDcFormatUtil.writeGenericFresh(target, root)) {
+            if (!target.toAbsolutePath().normalize().equals(path.toAbsolutePath().normalize())) {
+                try {
+                    Files.deleteIfExists(path);
+                } catch (IOException ignored) {
+                }
+            }
+            return true;
+        }
+        return false;
     }
 
     public static List<String> normalizeOrder(Collection<String> savedOrder, Collection<String> currentKeys) {
@@ -82,38 +156,5 @@ public final class DlcPackOrder {
             return null;
         }
         return normalized;
-    }
-
-    private static boolean writeAtomicLines(Path path, List<String> lines) {
-        try {
-            Path dcPath = DlcDcConfigIO.toDcPath(path);
-            if (dcPath == null) {
-                return false;
-            }
-            Path target = dcPath.toAbsolutePath().normalize();
-            Path original = path.toAbsolutePath().normalize();
-            Path parent = target.getParent();
-            if (parent == null) {
-                return false;
-            }
-            Files.createDirectories(parent);
-            Path temp = Files.createTempFile(parent, target.getFileName().toString() + ".", ".tmp");
-            try {
-                Files.write(temp, lines);
-                try {
-                    Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-                } catch (IOException ex) {
-                    Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
-                }
-                if (!target.equals(original)) {
-                    Files.deleteIfExists(original);
-                }
-                return true;
-            } finally {
-                Files.deleteIfExists(temp);
-            }
-        } catch (IOException ignored) {
-            return false;
-        }
     }
 }

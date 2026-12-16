@@ -21,7 +21,6 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
-import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -50,6 +49,8 @@ public class DlcServerUpdateManagerScreen extends DlcUpdatePageScreen {
     private String rollbackFrom;
     private boolean rolledBackMode;
     private boolean hasVisibleUpdates;
+    private int checkId;
+    private boolean dirty;
     private boolean loading;
     private boolean loadFailed;
     private boolean applying;
@@ -66,7 +67,21 @@ public class DlcServerUpdateManagerScreen extends DlcUpdatePageScreen {
         refreshData();
     }
 
+    @Override public void removed() {
+        checkId++;
+        if (packUpdateCheckButton != null) packUpdateCheckButton.active = !packUpdateRepoUrl.isBlank();
+        super.removed();
+    }
+
     void refreshData() {
+        if (loading || applying) return;
+        controlsReady = true;
+        checkId++;
+        dirty = true;
+        packUpdateRepoUrl = "";
+        packModpackUrl = "";
+        baseVersion = "";
+        currentVersion = "";
         loading = true;
         loadFailed = false;
         applying = false;
@@ -92,19 +107,24 @@ public class DlcServerUpdateManagerScreen extends DlcUpdatePageScreen {
             }
             if (state != null && shouldCheckPackUpdate
                 && state.updateGitRepo != null && !state.updateGitRepo.isBlank()) {
-                packUpdateResult = DlcPackReleaseUpdateService.checkForUpdates(
-                    state.modpackUrl,
-                    state.updateGitRepo,
-                    state.baseVersion,
-                    state.dlcVersion,
-                    DlcPackReleaseUpdateService.Side.SERVER
-                );
+                try {
+                    packUpdateResult = DlcPackReleaseUpdateService.checkForUpdates(
+                        state.modpackUrl, state.updateGitRepo, state.baseVersion, state.dlcVersion, DlcPackReleaseUpdateService.Side.SERVER
+                    );
+                } catch (Exception ignored) {
+                    packUpdateResult = null;
+                }
             }
             DlcServerUpdateState finalState = state;
             boolean finalShouldCheckPackUpdate = shouldCheckPackUpdate;
             DlcPackReleaseUpdateService.CheckResult finalPackUpdateResult = packUpdateResult;
             Minecraft.getInstance().execute(() -> {
                 loading = false;
+                dirty = true;
+                if (Minecraft.getInstance().screen != this) {
+                    controlsReady = false;
+                    return;
+                }
                 if (finalState == null) {
                     loadFailed = true;
                     buildWidgets();
@@ -235,6 +255,8 @@ public class DlcServerUpdateManagerScreen extends DlcUpdatePageScreen {
 
     private String formatUpdateRowLabel(String sourceBase, String sourceDlc, String targetBase, String targetDlc,
                                         String oldText, String newText) {
+        if (targetBase == null || targetBase.isBlank()) targetBase = sourceBase;
+        if (targetDlc == null || targetDlc.isBlank()) targetDlc = sourceDlc;
         boolean baseChanged = !normalizeVersion(sourceBase).equals(normalizeVersion(targetBase));
         boolean dlcChanged = !normalizeVersion(sourceDlc).equals(normalizeVersion(targetDlc));
         if (baseChanged && !dlcChanged) {
@@ -292,6 +314,7 @@ public class DlcServerUpdateManagerScreen extends DlcUpdatePageScreen {
     }
 
     private void startRollback(String targetVersion) {
+        Minecraft.getInstance().setScreen(this);
         setApplying(true);
         new Thread(() -> {
             UpdateResponse result;
@@ -306,6 +329,7 @@ public class DlcServerUpdateManagerScreen extends DlcUpdatePageScreen {
     }
 
     private void startApply(String baseOld, String dlcOld, String baseNew, String dlcNew) {
+        Minecraft.getInstance().setScreen(this);
         setApplying(true);
         new Thread(() -> {
             UpdateResponse result;
@@ -321,6 +345,7 @@ public class DlcServerUpdateManagerScreen extends DlcUpdatePageScreen {
 
     private void handleUpdateResult(UpdateResponse result) {
         setApplying(false);
+        if (Minecraft.getInstance().screen != this) return;
         if (result == null || !result.ok) {
             Minecraft.getInstance().setScreen(new DlcUpdateResultScreen(this, false, DlcTextCompat.translatable("dlc_manager.server.update_push_failed")));
             return;
@@ -338,20 +363,25 @@ public class DlcServerUpdateManagerScreen extends DlcUpdatePageScreen {
     }
 
     private void restartServer() {
+        Minecraft.getInstance().setScreen(this);
+        setApplying(true);
         new Thread(() -> {
             try {
                 DlcServerConnection.restartServer(entry, 8000);
             } catch (Exception ignored) {
             }
             Minecraft.getInstance().execute(() -> {
-                refreshData();
-                Minecraft.getInstance().setScreen(this);
+                setApplying(false);
+                if (Minecraft.getInstance().screen == this) refreshData();
             });
         }, "dlc-server-restart").start();
     }
 
     private void setApplying(boolean value) {
         applying = value;
+        checkId++;
+        dirty = true;
+        if (packUpdateCheckButton != null) packUpdateCheckButton.active = !value && !packUpdateRepoUrl.isBlank();
         if (importButton != null) {
             importButton.active = !value;
         }
@@ -388,17 +418,18 @@ public class DlcServerUpdateManagerScreen extends DlcUpdatePageScreen {
             boolean success = ok;
             Minecraft.getInstance().execute(() -> {
                 setApplying(false);
+                if (Minecraft.getInstance().screen != this) return;
                 if (!success) {
                     Minecraft.getInstance().setScreen(new DlcUpdateResultScreen(this, false, DlcTextCompat.translatable("dlc_manager.update.failed")));
                 } else {
                     refreshData();
-                    Minecraft.getInstance().setScreen(this);
                 }
             });
         }, "dlc-server-update-import").start();
     }
 
     private void checkPackUpdate() {
+        int request = ++checkId;
         if (packUpdateRepoUrl == null || packUpdateRepoUrl.isBlank()) {
             return;
         }
@@ -422,6 +453,7 @@ public class DlcServerUpdateManagerScreen extends DlcUpdatePageScreen {
             }
             DlcPackReleaseUpdateService.CheckResult finalResult = result;
             Minecraft.getInstance().execute(() -> {
+                if (request != checkId || Minecraft.getInstance().screen != this) return;
                 if (packUpdateCheckButton != null) {
                     packUpdateCheckButton.active = !packUpdateRepoUrl.isBlank();
                 }
@@ -470,17 +502,17 @@ public class DlcServerUpdateManagerScreen extends DlcUpdatePageScreen {
             boolean ok;
             try {
                 ok = DlcServerConnection.push(entry, 20000, List.of(), List.of(relative), "overwrite");
-            } catch (IOException ex) {
+            } catch (Exception ex) {
                 ok = false;
             }
             boolean success = ok;
             Minecraft.getInstance().execute(() -> {
                 setApplying(false);
+                if (Minecraft.getInstance().screen != this) return;
                 if (!success) {
                     Minecraft.getInstance().setScreen(new DlcUpdateResultScreen(this, false, DlcTextCompat.translatable("dlc_manager.server.update_push_failed")));
                 } else {
                     refreshData();
-                    Minecraft.getInstance().setScreen(this);
                 }
             });
         }, "dlc-server-update-push").start();
@@ -491,10 +523,9 @@ public class DlcServerUpdateManagerScreen extends DlcUpdatePageScreen {
     }
 
     private boolean controlsReady;
-    private int pageRevision;
     @Override protected void buildPage() {
         if (!controlsReady) { controlsReady = true; initControls(); }
-        pageRevision = java.util.Objects.hash(rows, actionButtons, loading, loadFailed);
+        dirty = false;
 
         var list = updateSection(baseVersion, currentVersion);
         var updates = new java.util.ArrayList<UpdateRow>();
@@ -508,13 +539,13 @@ public class DlcServerUpdateManagerScreen extends DlcUpdatePageScreen {
         }
         renderUpdates(list, updates, !loading && !loadFailed);
         renderUpdateActions(importButton, urlButton, pushUpdateButton, packUpdateCheckButton);
-        if (loadFailed) action(content, tr("dlc_manager.server.files_refresh"), this::refreshData);
+        if (loadFailed) action(content, tr("dlc_manager.server.files_refresh"), this::refreshData).setEnabled(!applying);
         status(loading ? tr("dlc_manager.server.update_checking") : loadFailed ? tr("dlc_manager.server.update_failed") : rows.isEmpty() ? tr("dlc_manager.server.update_empty") : "");
 
     }
     @Override protected void updatePage() {
         if (loading || applying) { for (var model : java.util.List.of(importButton, urlButton, pushUpdateButton, backButton, packUpdateCheckButton)) model.active = false; }
-        if (pageRevision != java.util.Objects.hash(rows, actionButtons, loading, loadFailed)) refreshPage();
+        if (dirty) refreshPage();
     }
 
     @Override public boolean shouldCloseOnEsc() { return !applying && !loading; }

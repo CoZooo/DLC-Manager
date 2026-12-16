@@ -4,11 +4,9 @@ import com.cozooo.dlc_manager.sync.DlcSyncFailure
 
 import com.cozooo.dlc_manager.client.preset.*
 import com.cozooo.dlc_manager.core.*
-import java.io.IOException
-import java.util.function.BooleanSupplier
 
 internal object DlcSyncPresets {
-    fun apply(identifier: String, enabled: Boolean?, canceled: BooleanSupplier): Boolean {
+    fun apply(identifier: String, enabled: Boolean?, canceled: () -> Boolean): Boolean {
         if (!DlcConfig.isPresetFuncOn()) throw DlcSyncFailure("presets_disabled")
         val items = DlcScanner().scan(false).values.filterNotNull().flatMap { it.filterNotNull() }
         DlcRuntimeState.updateItemIndex(items)
@@ -19,20 +17,20 @@ internal object DlcSyncPresets {
         if (!DlcPresetRuntimeState.setPresetEnabled(identifier, desired)) throw DlcSyncFailure("preset_blocked", "$identifier")
         var restart = false
         for (item in items) {
-            if (canceled.asBoolean) throw DlcSyncFailure("canceled")
+            if (canceled()) throw DlcSyncFailure("canceled")
             val override = DlcRuntimeState.getOverride(item.getId()) ?: continue
             if (override == item.isEnabled()) continue
             item.setEnabled(override); DlcApplier.applySynced(item); restart = true
         }
-        if (canceled.asBoolean) throw DlcSyncFailure("canceled")
+        if (canceled()) throw DlcSyncFailure("canceled")
         restart = DlcApplier.applyPresetConflictsSynced() || restart
         DlcRuntimeState.updateItemIndex(DlcScanner().scan(false).values.filterNotNull().flatMap { it.filterNotNull() })
         DlcPresetRuntimeState.syncStatusFromRuntime()
-        if (DlcPresetStateStore.loadPresetStatus().getOrDefault(identifier, DlcPresetStatus.OFF).isEnabled() != desired) throw DlcSyncFailure("preset_state_save", "$identifier")
+        if (DlcPresetStateStore.loadPresetStatus().getOrDefault(identifier, DlcPresetStatus.OFF).isEnabled != desired) throw DlcSyncFailure("preset_state_save", "$identifier")
         return restart
     }
     fun reload() {
-        val enabled = DlcPresetStateStore.loadPresetStatus().filterValues { it.isEnabled() }.keys
+        val enabled = DlcPresetStateStore.loadPresetStatus().filterValues { it.isEnabled }.keys
         DlcPresetRuntimeState.restoreEnabledPresets(enabled)
         DlcPresetRuntimeState.reload(false)
     }

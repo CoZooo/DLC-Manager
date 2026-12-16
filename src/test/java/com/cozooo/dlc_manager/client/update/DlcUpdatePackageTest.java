@@ -80,6 +80,24 @@ class DlcUpdatePackageTest {
         assertNull(DlcUpdatePackage.fromZip(null));
     }
 
+    @Test
+    void fromZipRejectsMalformedOrJsonContentInsideUpdateDc() throws Exception {
+        Path malformedZip = tempDir.resolve("malformed-dc.zip");
+        writeZip(malformedZip, new Entry("update.dc", "[version]\nbase = \"unterminated\n"));
+        assertNull(DlcUpdatePackage.fromZip(malformedZip));
+
+        Path jsonInDcZip = tempDir.resolve("json-in-dc.zip");
+        writeZip(jsonInDcZip, new Entry("update.dc", """
+            {
+              "version": {
+                "base": "1.0.0",
+                "dlc_new": "1.0.1"
+              }
+            }
+            """));
+        assertNull(DlcUpdatePackage.fromZip(jsonInDcZip));
+    }
+
     private static void writeZip(Path zip, Entry... entries) throws Exception {
         try (ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(zip))) {
             for (Entry entry : entries) {

@@ -2,14 +2,13 @@ package com.cozooo.dlc_manager.client.screen
 
 import com.cozooo.dlc_manager.client.update.DlcUpdatePackage
 import com.cozooo.dlc_manager.platform.DlcTextCompat
-import java.util.function.Consumer
 import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.screens.Screen
 
 class DlcUpdateCompatibilityScreen(
     private val parent: Screen,
     parameters: List<String>,
-    private val proceed: Consumer<DlcUpdatePackage.CompatibilityAction>,
+    private val proceed: (DlcUpdatePackage.CompatibilityAction) -> Unit,
 ) : DlcPageScreen(DlcUiPage.CONFIRM, parent, DlcTextCompat.translatable("dlc_manager.update.unknown_title")) {
     private val parameters = parameters.toList()
     private var answered = false
@@ -26,7 +25,7 @@ class DlcUpdateCompatibilityScreen(
         if (answered) return
         answered = true
         Minecraft.getInstance().setScreen(parent)
-        proceed.accept(action)
+        proceed(action)
     }
 
     override fun onClose() {

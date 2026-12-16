@@ -129,6 +129,7 @@ public class DlcServerUpdateUrlScreen extends DlcUrlPageScreen {
                         errorText = DlcTextCompat.translatable("dlc_manager.update.failed").getString();
                         return;
                     }
+                    if (Minecraft.getInstance().screen != this) return;
                     if (parent instanceof DlcServerUpdateManagerScreen manager) {
                         manager.refreshData();
                     }

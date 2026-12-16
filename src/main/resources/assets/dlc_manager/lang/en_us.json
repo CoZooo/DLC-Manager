@@ -531,6 +531,7 @@
   "dlc_manager.server.files_save": "Save",
   "dlc_manager.server.files_delete": "Delete",
   "dlc_manager.server.files_loading": "Loading...",
+  "dlc_manager.server.files_load_failed": "Failed to load the file list.",
   "dlc_manager.server.files_save_success": "Saved.",
   "dlc_manager.server.files_save_failed": "Save failed.",
   "dlc_manager.server.files_upload_failed": "Upload failed.",

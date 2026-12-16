@@ -1,10 +1,10 @@
 package com.cozooo.dlc_manager.client.update;
 
+import com.cozooo.dclanguage.DcArray;
+import com.cozooo.dclanguage.DcObject;
+import com.cozooo.dclanguage.DcValue;
 import com.cozooo.dlc_manager.core.DlcDcConfigIO;
-import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
-import com.google.gson.JsonObject;
-import java.io.IOException;
+import com.cozooo.dlc_manager.core.DlcDcFormatUtil;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -13,7 +13,6 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 public class DlcUpdateMeta {
-    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 
     private String dlcOld;
     private String dlcNew;
@@ -29,7 +28,7 @@ public class DlcUpdateMeta {
         if (metaPath == null || !Files.exists(metaPath)) {
             return null;
         }
-        JsonObject obj = DlcDcConfigIO.read(metaPath, DlcDcConfigIO.Layout.GENERIC);
+        DcObject obj = DlcDcFormatUtil.readObject(metaPath);
         if (obj == null) {
             return null;
         }
@@ -40,11 +39,11 @@ public class DlcUpdateMeta {
         meta.baseNew = firstNonBlank(DlcDcConfigIO.getStringIgnoreCase(obj, "version_new"), DlcDcConfigIO.getStringIgnoreCase(obj, "base_new"));
         meta.timestamp = DlcDcConfigIO.getStringIgnoreCase(obj, "timestamp");
         meta.hidden = DlcDcConfigIO.getBooleanIgnoreCase(obj, "hidden", false);
-        JsonObject logObj = DlcDcConfigIO.getObjectIgnoreCase(obj, "changelog");
+        DcObject logObj = DlcDcConfigIO.getObjectIgnoreCase(obj, "changelog");
         if (logObj != null) {
             for (var entry : logObj.entrySet()) {
-                if (entry.getValue() != null && entry.getValue().isJsonPrimitive()) {
-                    String raw = entry.getValue().getAsString();
+                if (entry.getValue() != null && entry.getValue().isScalar()) {
+                    String raw = entry.getValue().asString();
                     if (raw != null && !raw.isBlank()) {
                         meta.changelog.put(DlcDcConfigIO.normalizeLangKey(entry.getKey()), raw);
                     }
@@ -54,16 +53,16 @@ public class DlcUpdateMeta {
         var restoreArray = DlcDcConfigIO.getArrayIgnoreCase(obj, "restore");
         if (restoreArray != null) {
             restoreArray.forEach(el -> {
-                if (el != null && el.isJsonPrimitive()) {
-                    meta.restorePaths.add(el.getAsString());
+                if (el != null && el.isScalar()) {
+                    meta.restorePaths.add(el.asString());
                 }
             });
         }
         var createdArray = DlcDcConfigIO.getArrayIgnoreCase(obj, "created");
         if (createdArray != null) {
             createdArray.forEach(el -> {
-                if (el != null && el.isJsonPrimitive()) {
-                    meta.createdPaths.add(el.getAsString());
+                if (el != null && el.isScalar()) {
+                    meta.createdPaths.add(el.asString());
                 }
             });
         }
@@ -74,39 +73,24 @@ public class DlcUpdateMeta {
         if (metaPath == null) {
             return;
         }
-        try {
-            Files.createDirectories(metaPath.getParent());
-            JsonObject obj = new JsonObject();
-            obj.addProperty("dlc_old", dlcOld == null ? "" : dlcOld);
-            obj.addProperty("dlc_new", dlcNew == null ? "" : dlcNew);
-            if (baseOld != null && !baseOld.isBlank()) {
-                obj.addProperty("version_old", baseOld);
-            }
-            if (baseNew != null && !baseNew.isBlank()) {
-                obj.addProperty("version_new", baseNew);
-            }
-            obj.addProperty("timestamp", timestamp == null ? "" : timestamp);
-            obj.addProperty("hidden", hidden);
-            if (!changelog.isEmpty()) {
-                JsonObject logObj = new JsonObject();
-                for (Map.Entry<String, String> entry : changelog.entrySet()) {
-                    logObj.addProperty(entry.getKey(), entry.getValue());
-                }
-                obj.add("changelog", logObj);
-            }
-            com.google.gson.JsonArray restore = new com.google.gson.JsonArray();
-            for (String path : restorePaths) {
-                restore.add(path);
-            }
-            com.google.gson.JsonArray created = new com.google.gson.JsonArray();
-            for (String path : createdPaths) {
-                created.add(path);
-            }
-            obj.add("restore", restore);
-            obj.add("created", created);
-            DlcDcConfigIO.write(metaPath, obj, DlcDcConfigIO.Layout.GENERIC);
-        } catch (IOException ignored) {
-        }
+        DcObject changes = new DcObject();
+        changes.put("dlc_old", dlcOld == null ? "" : dlcOld);
+        changes.put("dlc_new", dlcNew == null ? "" : dlcNew);
+        changes.put("version_old", baseOld == null || baseOld.isBlank() ? null : baseOld);
+        changes.put("version_new", baseNew == null || baseNew.isBlank() ? null : baseNew);
+        changes.put("timestamp", timestamp == null ? "" : timestamp);
+        changes.put("hidden", hidden);
+        DcObject log = new DcObject();
+        changelog.forEach(log::put);
+        changes.put("changelog", changelog.isEmpty() ? DcValue.nullValue() : log);
+        DcArray restore = new DcArray();
+        restorePaths.forEach(restore::add);
+        DcArray created = new DcArray();
+        createdPaths.forEach(created::add);
+        changes.put("restore", restore);
+        changes.put("created", created);
+        DlcDcFormatUtil.editRecord(DlcDcFormatUtil.toDcPath(metaPath), root ->
+            DlcDcFormatUtil.mergeRecord(root, changes, "base_old", "base_new", "isHidden"));
     }
 
     public String getDlcOld() {

@@ -3,17 +3,19 @@ package com.cozooo.dlc_manager.client.helper
 import com.cozooo.dlc_fileops_helper.FileOpsHelperBootstrap
 import com.cozooo.dlc_fileops_helper.api.FileOpsHelperApi
 import com.cozooo.dlc_manager.core.DlcPaths
+import kotlinx.coroutines.flow.MutableStateFlow
 import java.nio.file.Path
 import java.util.Locale
 
 object DlcFileOpsHelperClient {
+    private data class InitState(
+        val initialized: Boolean,
+        val gameDir: Path,
+        val tmpRoot: Path,
+    )
+
     private val initLock = Any()
-    @Volatile
-    private var initialized = false
-    @Volatile
-    private var initializedGameDir: Path? = null
-    @Volatile
-    private var initializedTmpRoot: Path? = null
+    private val initState = MutableStateFlow<InitState?>(null)
 
     enum class HelperState {
         NOT_REQUIRED,
@@ -21,43 +23,35 @@ object DlcFileOpsHelperClient {
         UNSUPPORTED
     }
 
-    class FileOpResult(
-        val ok: Boolean,
-        val helperScheduled: Boolean,
-        val message: String,
-    ) {
-        fun ok(): Boolean = ok
+    sealed interface FileOpResult {
+        val ok: Boolean
+        val helperScheduled: Boolean
+        val message: String
 
-        fun helperScheduled(): Boolean = helperScheduled
+        data class Success(override val helperScheduled: Boolean) : FileOpResult {
+            override val ok: Boolean get() = true
+            override val message: String get() = ""
+        }
 
-        fun message(): String = message
+        data class Failure(override val message: String) : FileOpResult {
+            override val ok: Boolean get() = false
+            override val helperScheduled: Boolean get() = false
+        }
 
         companion object {
-            @JvmStatic
-            fun success(helperScheduled: Boolean): FileOpResult {
-                return FileOpResult(true, helperScheduled, "")
-            }
-
-            @JvmStatic
-            fun failure(message: String?): FileOpResult {
-                return FileOpResult(false, false, message ?: "")
-            }
+            fun success(helperScheduled: Boolean): FileOpResult = Success(helperScheduled)
+            fun failure(message: String?): FileOpResult = Failure(message.orEmpty())
         }
     }
 
     private val REQUIRE_IMMEDIATE = ThreadLocal<Boolean>()
 
-    @JvmStatic
     fun requireImmediateOperations(required: Boolean) {
         if (required) REQUIRE_IMMEDIATE.set(true) else REQUIRE_IMMEDIATE.remove()
     }
 
-    @JvmStatic
-    fun shouldUseHelper(): Boolean {
-        return isWindows()
-    }
+    fun shouldUseHelper(): Boolean = isWindows()
 
-    @JvmStatic
     fun detectState(): HelperState {
         if (!shouldUseHelper()) {
             return HelperState.NOT_REQUIRED
@@ -65,64 +59,36 @@ object DlcFileOpsHelperClient {
         return if (ensureInitialized() && isApiSupported()) HelperState.READY else HelperState.UNSUPPORTED
     }
 
-    @JvmStatic
     fun scheduleDelete(path: Path?): FileOpResult {
         if (path == null) {
             return FileOpResult.failure("Failed to delete: missing target path")
         }
-        return invokeSchedule("scheduleDelete", arrayOf(List::class.java), listOf(path.toString()), "delete")
+        return invokeSchedule("scheduleDelete", listOf(path.toString()), "delete")
     }
 
-    @JvmStatic
     fun scheduleCopy(source: Path?, target: Path?, replaceExisting: Boolean): FileOpResult {
         if (source == null || target == null) {
             return FileOpResult.failure("Failed to copy: missing source or target path")
         }
-        return invokeSchedule(
-            "scheduleCopy",
-            arrayOf(String::class.java, String::class.java, Boolean::class.javaPrimitiveType!!),
-            source.toString(),
-            target.toString(),
-            replaceExisting,
-            "copy"
-        )
+        return invokeSchedule("scheduleCopy", source.toString(), target.toString(), replaceExisting, "copy")
     }
 
-    @JvmStatic
     fun scheduleMove(source: Path?, target: Path?, replaceExisting: Boolean): FileOpResult {
         if (source == null || target == null) {
             return FileOpResult.failure("Failed to move: missing source or target path")
         }
-        return invokeSchedule(
-            "scheduleMove",
-            arrayOf(String::class.java, String::class.java, Boolean::class.javaPrimitiveType!!),
-            source.toString(),
-            target.toString(),
-            replaceExisting,
-            "move"
-        )
+        return invokeSchedule("scheduleMove", source.toString(), target.toString(), replaceExisting, "move")
     }
 
-    @JvmStatic
     fun scheduleWriteText(target: Path?, content: String?): FileOpResult {
         if (target == null) {
             return FileOpResult.failure("Failed to write: missing target path")
         }
-        return invokeSchedule(
-            "scheduleWriteText",
-            arrayOf(String::class.java, String::class.java),
-            target.toString(),
-            content ?: "",
-            "write"
-        )
+        return invokeSchedule("scheduleWriteText", target.toString(), content.orEmpty(), "write")
     }
 
-    @JvmStatic
-    fun cancelPendingDelete(target: Path?): Boolean {
-        return cancelPendingOperation(target, "delete")
-    }
+    fun cancelPendingDelete(target: Path?): Boolean = cancelPendingOperation(target, "delete")
 
-    @JvmStatic
     fun cancelPendingOperation(target: Path?, requiredType: String?): Boolean {
         if (target == null) {
             return false
@@ -158,7 +124,7 @@ object DlcFileOpsHelperClient {
         }
     }
 
-    private fun invokeSchedule(methodName: String, parameterTypes: Array<Class<*>>, args: Array<Any?>, operation: String): FileOpResult {
+    private fun invokeSchedule(methodName: String, args: Array<Any?>, operation: String): FileOpResult {
         if (REQUIRE_IMMEDIATE.get() == true) return FileOpResult.failure("Immediate file operation failed: $operation")
         val state = detectState()
         if (state == HelperState.NOT_REQUIRED) {
@@ -198,24 +164,14 @@ object DlcFileOpsHelperClient {
         }
     }
 
-    private fun invokeSchedule(methodName: String, parameterTypes: Array<Class<*>>, arg1: Any?, operation: String): FileOpResult {
-        return invokeSchedule(methodName, parameterTypes, arrayOf(arg1), operation)
-    }
+    private fun invokeSchedule(methodName: String, arg1: Any?, operation: String): FileOpResult =
+        invokeSchedule(methodName, arrayOf(arg1), operation)
 
-    private fun invokeSchedule(
-        methodName: String,
-        parameterTypes: Array<Class<*>>,
-        arg1: Any?,
-        arg2: Any?,
-        arg3: Boolean,
-        operation: String,
-    ): FileOpResult {
-        return invokeSchedule(methodName, parameterTypes, arrayOf(arg1, arg2, arg3), operation)
-    }
+    private fun invokeSchedule(methodName: String, arg1: Any?, arg2: Any?, arg3: Boolean, operation: String): FileOpResult =
+        invokeSchedule(methodName, arrayOf(arg1, arg2, arg3), operation)
 
-    private fun invokeSchedule(methodName: String, parameterTypes: Array<Class<*>>, arg1: Any?, arg2: Any?, operation: String): FileOpResult {
-        return invokeSchedule(methodName, parameterTypes, arrayOf(arg1, arg2), operation)
-    }
+    private fun invokeSchedule(methodName: String, arg1: Any?, arg2: Any?, operation: String): FileOpResult =
+        invokeSchedule(methodName, arrayOf(arg1, arg2), operation)
 
     private fun isApiSupported(): Boolean {
         if (!ensureInitialized()) {
@@ -237,23 +193,23 @@ object DlcFileOpsHelperClient {
         } catch (_: Throwable) {
             return false
         }
-        if (initialized && samePath(initializedGameDir, gameDir) && samePath(initializedTmpRoot, tmpRoot)) {
-            return true
+        initState.value?.let { current ->
+            if (current.initialized && samePath(current.gameDir, gameDir) && samePath(current.tmpRoot, tmpRoot)) {
+                return true
+            }
         }
         synchronized(initLock) {
-            if (initialized && samePath(initializedGameDir, gameDir) && samePath(initializedTmpRoot, tmpRoot)) {
-                return true
+            initState.value?.let { current ->
+                if (current.initialized && samePath(current.gameDir, gameDir) && samePath(current.tmpRoot, tmpRoot)) {
+                    return true
+                }
             }
             return try {
                 FileOpsHelperBootstrap.initialize(gameDir, tmpRoot)
-                initialized = true
-                initializedGameDir = gameDir
-                initializedTmpRoot = tmpRoot
+                initState.value = InitState(true, gameDir, tmpRoot)
                 true
             } catch (_: Throwable) {
-                initialized = false
-                initializedGameDir = gameDir
-                initializedTmpRoot = tmpRoot
+                initState.value = InitState(false, gameDir, tmpRoot)
                 false
             }
         }
@@ -337,16 +293,8 @@ object DlcFileOpsHelperClient {
         return value.toString()
     }
 
-    private fun asStringList(value: Any?): List<String> {
-        if (value !is Iterable<*>) {
-            return emptyList()
-        }
-        val result = ArrayList<String>()
-        for (item in value) {
-            result.add(asString(item))
-        }
-        return result
-    }
+    private fun asStringList(value: Any?): List<String> =
+        (value as? Iterable<*>)?.map(::asString) ?: emptyList()
 
     private fun asBoolean(value: Any?): Boolean {
         if (value is Boolean) {

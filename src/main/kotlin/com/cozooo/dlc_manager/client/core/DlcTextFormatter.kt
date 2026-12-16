@@ -22,7 +22,7 @@ object DlcTextFormatter {
             return DlcTextCompat.empty()
         }
         val result = DlcTextCompat.literal("")
-        val current = StringBuilder()
+        var segmentStart = 0
         var currentColor: TextColor? = null
         var extraBold = false
         var extraItalic = false
@@ -37,7 +37,7 @@ object DlcTextFormatter {
             if ((ch == '§' || ch == '&') && i + 1 < text.length) {
                 val marker = text[i + 1]
                 if (marker == '#' && i + 7 < text.length && isHexColor(text, i + 2)) {
-                    appendCurrent(result, current, baseStyle, inheritBaseStyle, currentColor,
+                    appendSegment(result, text, segmentStart, i, baseStyle, inheritBaseStyle, currentColor,
                         extraBold, extraItalic, extraUnderline, extraStrikethrough, extraObfuscated)
                     val rgb = text.substring(i + 2, i + 8).toInt(16)
                     currentColor = TextColor.fromRgb(rgb)
@@ -47,11 +47,12 @@ object DlcTextFormatter {
                     extraStrikethrough = false
                     extraObfuscated = false
                     i += 8
+                    segmentStart = i
                     continue
                 }
                 val formatting = ChatFormatting.getByCode(marker.lowercaseChar())
                 if (formatting != null) {
-                    appendCurrent(result, current, baseStyle, inheritBaseStyle, currentColor,
+                    appendSegment(result, text, segmentStart, i, baseStyle, inheritBaseStyle, currentColor,
                         extraBold, extraItalic, extraUnderline, extraStrikethrough, extraObfuscated)
                     if (formatting == ChatFormatting.RESET) {
                         inheritBaseStyle = false
@@ -81,13 +82,13 @@ object DlcTextFormatter {
                         extraObfuscated = true
                     }
                     i += 2
+                    segmentStart = i
                     continue
                 }
             }
-            current.append(ch)
             i++
         }
-        appendCurrent(result, current, baseStyle, inheritBaseStyle, currentColor,
+        appendSegment(result, text, segmentStart, text.length, baseStyle, inheritBaseStyle, currentColor,
             extraBold, extraItalic, extraUnderline, extraStrikethrough, extraObfuscated)
         return result
     }
@@ -122,9 +123,11 @@ object DlcTextFormatter {
         return true
     }
 
-    private fun appendCurrent(
+    private fun appendSegment(
         out: MutableComponent,
-        current: StringBuilder,
+        source: String,
+        start: Int,
+        end: Int,
         baseStyle: Style,
         inheritBaseStyle: Boolean,
         currentColor: TextColor?,
@@ -134,7 +137,7 @@ object DlcTextFormatter {
         extraStrikethrough: Boolean,
         extraObfuscated: Boolean,
     ) {
-        if (current.isEmpty()) {
+        if (end <= start) {
             return
         }
         var style = if (inheritBaseStyle) baseStyle else Style.EMPTY
@@ -156,7 +159,6 @@ object DlcTextFormatter {
         if (extraObfuscated) {
             style = style.withObfuscated(true)
         }
-        out.append(DlcTextCompat.literal(current.toString()).withStyle(style))
-        current.setLength(0)
+        out.append(DlcTextCompat.literal(source.substring(start, end)).withStyle(style))
     }
 }

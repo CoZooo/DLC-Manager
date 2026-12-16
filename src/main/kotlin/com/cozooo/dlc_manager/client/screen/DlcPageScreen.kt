@@ -4,6 +4,7 @@ import com.cozooo.dlc_manager.platform.DlcTextCompat
 
 import com.sighs.apricityui.init.Document
 import com.sighs.apricityui.init.Element
+import kotlinx.coroutines.cancelChildren
 import net.minecraft.client.Minecraft
 //? if >=1.20.1 <26.1 {
 import net.minecraft.client.gui.GuiGraphics
@@ -17,8 +18,6 @@ import net.minecraft.client.gui.components.Widget
 //?}
 import net.minecraft.client.gui.screens.Screen
 import net.minecraft.network.chat.Component
-import java.util.function.Consumer
-import java.util.function.Supplier
 
 abstract class DlcPageScreen(
     page: DlcUiPage,
@@ -32,9 +31,17 @@ abstract class DlcPageScreen(
     protected lateinit var footer: Element
     protected lateinit var footerLeading: Element
     private lateinit var tooltip: DlcUiTooltip
+    private val taskScope = lazy { serverPageScope() }
+    protected val pageTasks by taskScope
+
+    override fun removed() {
+        if (taskScope.isInitialized()) pageTasks.coroutineContext.cancelChildren()
+        super.removed()
+    }
+
     private var lastStatus: String? = null
     private var backAction: DlcUiButton? = null
-    private val bindings = mutableListOf<Runnable>()
+    private var bindings = mutableListOf<() -> Unit>()
 
     override fun getTitle(): Component = pageTitle
 
@@ -53,8 +60,9 @@ abstract class DlcPageScreen(
         back.setAttribute("style", if (showHeaderBackButton()) "" else "display:none")
         back.parentElement.setAttribute("data-has-back", showHeaderBackButton().toString())
         if (showHeaderBackButton()) {
-            backAction = action(back, "‹") { onClose() }
-            backAction!!.getElement().setAttribute("aria-label", tr("gui.back"))
+            backAction = action(back, "‹", ::onClose).also {
+                it.getElement().setAttribute("aria-label", tr("gui.back"))
+            }
         }
         refreshPage()
     }
@@ -69,7 +77,7 @@ abstract class DlcPageScreen(
         Document.runWithContext(pageDocument) {
             val scroll = content.scrollTop
             tooltip.hide()
-            bindings.clear()
+            bindings = mutableListOf()
             clearUiSlots()
             clearUiContent(content)
             clearUiContent(toolbar)
@@ -88,7 +96,18 @@ abstract class DlcPageScreen(
 
     override fun tick() {
         super.tick()
-        if (::pageDocument.isInitialized && pageDocument.isActive) Document.runWithContext(pageDocument) { backAction?.setEnabled(shouldCloseOnEsc()); updatePage(); bindings.toList().forEach { it.run() } }
+        if (!::pageDocument.isInitialized || !pageDocument.isActive) return
+        Document.runWithContext(pageDocument) {
+            backAction?.setEnabled(shouldCloseOnEsc())
+            updatePage()
+            val current = bindings
+            repeat(current.size) { current[it]() }
+        }
+    }
+
+    private fun bind(update: () -> Unit) {
+        bindings.add(update)
+        update()
     }
 
     //? if >=1.20.1 <26.1 {
@@ -126,9 +145,9 @@ abstract class DlcPageScreen(
         text(label, title, "row-title")
         if (!description.isNullOrBlank()) text(label, description, "row-description")
     }
-    protected fun action(parent: Element, label: String, run: Runnable): DlcUiButton = button(pageDocument, parent, label, run)
-    protected fun primary(label: String, run: Runnable): DlcUiButton = action(uiSlot("primary-action", footer), label, run).also { it.getElement().setAttribute("class", "button primary") }
-    protected fun input(parent: Element, label: String, value: String?, type: String, change: Consumer<String>): Element {
+    protected fun action(parent: Element, label: String, run: () -> Unit): DlcUiButton = button(pageDocument, parent, label, run)
+    protected fun primary(label: String, run: () -> Unit): DlcUiButton = action(uiSlot("primary-action", footer), label, run).also { it.getElement().setAttribute("class", "button primary") }
+    protected fun input(parent: Element, label: String, value: String?, type: String, change: (String) -> Unit): Element {
         val field = node(parent, "label", "form-field")
         if (label.isNotBlank() && type != "search") text(field, label, "field-label")
         val input = field.appendChild(DlcUiTextInput(pageDocument))
@@ -140,7 +159,7 @@ abstract class DlcPageScreen(
         bindInput(pageDocument, input, change, type == "search")
         return input
     }
-    protected fun toggle(parent: Element, label: String, selected: Boolean, change: Consumer<Boolean>): DlcUiButton = action(parent, label) { change.accept(!selected) }.also {
+    protected fun toggle(parent: Element, label: String, selected: Boolean, change: (Boolean) -> Unit): DlcUiButton = action(parent, label) { change(!selected) }.also {
         it.getElement().setAttribute("class", "button choice" + if (selected) " selected" else "")
         it.getElement().setAttribute("aria-pressed", selected.toString())
     }
@@ -154,53 +173,48 @@ abstract class DlcPageScreen(
     protected fun mount(parent: Element, model: net.minecraft.client.gui.components.Button): DlcUiButton {
         val button = action(parent, model.message.string) { if (model.active && model.visible) DlcScreenCompat.press(model) }
         var shown = true
-        val binding = Runnable {
+        bind {
             button.setDisplayString(model.message.string)
             button.setEnabled(model.active)
             if (shown != model.visible) { shown = model.visible; button.getElement().setAttribute("style", if (shown) "" else "display:none") }
         }
-        bindings.add(binding); binding.run()
         return button
     }
     protected fun mount(parent: Element, model: net.minecraft.client.gui.components.EditBox, label: String, type: String): Element {
         val field = input(parent, label, model.value, type) { model.value = it }
-        val binding = Runnable {
+        bind {
             if (field.getValue() != model.value) field.setValue(model.value)
             if (model.active) field.removeAttribute("disabled") else if (!field.hasAttribute("disabled")) field.setAttribute("disabled", "")
         }
-        bindings.add(binding); binding.run()
         return field
     }
-    protected fun live(parent: Element, value: Supplier<String?>, classes: String): Element {
+    protected fun live(parent: Element, value: () -> String?, classes: String): Element {
         val element = text(parent, "", classes)
         var previous: String? = null
-        val binding = Runnable {
-            val next = value.get()
+        bind {
+            val next = value()
             if (next != previous) { previous = next; DlcUiText.set(element, next.orEmpty()) }
         }
-        bindings.add(binding); binding.run()
         return element
     }
 
-    protected fun showWhen(element: Element, visible: java.util.function.BooleanSupplier) {
+    protected fun showWhen(element: Element, visible: () -> Boolean) {
         var previous: Boolean? = null
-        val binding = Runnable {
-            val next = visible.asBoolean
+        bind {
+            val next = visible()
             if (previous != next) {
                 previous = next
                 element.setAttribute("style", if (next) "" else "display:none")
             }
         }
-        bindings.add(binding)
-        binding.run()
     }
 
-    protected fun progress(parent: Element, value: java.util.function.DoubleSupplier): Element {
+    protected fun progress(parent: Element, value: () -> Double): Element {
         val track = node(parent, "div", "progress-track")
         track.setAttribute("role", "progressbar"); track.setAttribute("aria-valuemin", "0"); track.setAttribute("aria-valuemax", "100")
         val fill = node(track, "div", "progress-fill")
-        val binding = DlcUiProgress.binding(track, fill, value)
-        bindings.add(binding); binding.run(); return track
+        bind(DlcUiProgress.binding(track, fill, value)::run)
+        return track
     }
 
     protected fun markdown(parent: Element, value: String) {
@@ -232,7 +246,7 @@ abstract class DlcPageScreen(
     }
 
 
-    internal fun tip(owner: Element, content: Supplier<DlcUiTooltip.Content>) { tooltip.bind(owner, content) }
+    internal fun tip(owner: Element, content: () -> DlcUiTooltip.Content) { tooltip.bind(owner, content) }
     protected fun status(text: String?) {
         val next = text.orEmpty()
         if (next != lastStatus) { lastStatus = next; DlcUiText.set(pageDocument.getElementById("page-status"), next) }

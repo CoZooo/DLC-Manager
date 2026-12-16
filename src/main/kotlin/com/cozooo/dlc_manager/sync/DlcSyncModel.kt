@@ -9,49 +9,56 @@ class DlcSyncModel private constructor() {
     enum class Mode { CONFIG, FILES }
     enum class Direction { PUSH, PULL }
     enum class Category { ALL, DLC, REQUIRED, UPDATE, MANAGER_CONFIG, PRESET }
-    data class Update(val baseOld: String, val dlcOld: String, val baseNew: String, val dlcNew: String, val platform: String) {
-        fun baseOld() = baseOld
-        fun dlcOld() = dlcOld
-        fun baseNew() = baseNew
-        fun dlcNew() = dlcNew
-        fun platform() = platform
-    }
-    data class File(val id: String, val size: Long, val hash: String?) {
-        fun id() = id
-        fun size() = size
-        fun hash() = hash
-    }
-    data class Item @JvmOverloads constructor(val key: String, val identifier: String?, val config: File, val resources: List<File>, val enabled: Boolean?, val displayNames: Map<String, String> = emptyMap(), val tooltips: Map<String, String> = emptyMap(), val update: Update? = null, val settings: JsonObject? = null) {
-        fun key() = key
-        fun identifier() = identifier
-        fun config() = config
-        fun resources() = resources
-        fun enabled() = enabled
-        fun displayNames() = displayNames
-        fun tooltips() = tooltips
-        fun settings() = settings
-        fun update() = update
-    }
-    data class Row(val key: String, val source: Item, val target: Item?, val direction: Direction, val replacement: Boolean, val stateChanged: Boolean) {
-        fun key() = key
-        fun source() = source
-        fun target() = target
-        fun direction() = direction
-        fun replacement() = replacement
-        fun stateChanged() = stateChanged
-    }
+    data class Update(
+        @get:JvmName("baseOld") val baseOld: String,
+        @get:JvmName("dlcOld") val dlcOld: String,
+        @get:JvmName("baseNew") val baseNew: String,
+        @get:JvmName("dlcNew") val dlcNew: String,
+        @get:JvmName("platform") val platform: String,
+    )
+
+    data class File(
+        @get:JvmName("id") val id: String,
+        @get:JvmName("size") val size: Long,
+        @get:JvmName("hash") val hash: String?,
+    )
+
+    data class Item @JvmOverloads constructor(
+        @get:JvmName("key") val key: String,
+        @get:JvmName("identifier") val identifier: String?,
+        @get:JvmName("config") val config: File,
+        @get:JvmName("resources") val resources: List<File>,
+        @get:JvmName("enabled") val enabled: Boolean?,
+        @get:JvmName("displayNames") val displayNames: Map<String, String> = emptyMap(),
+        @get:JvmName("tooltips") val tooltips: Map<String, String> = emptyMap(),
+        @get:JvmName("update") val update: Update? = null,
+        @get:JvmName("settings") val settings: JsonObject? = null,
+    )
+
+    @JvmRecord
+    data class Row(
+        val key: String,
+        val source: Item,
+        val target: Item?,
+        val direction: Direction,
+        val replacement: Boolean,
+        val stateChanged: Boolean,
+    )
+
+    @JvmRecord
     data class Comparison(val rows: List<Row>, val statuses: Map<String, String>) {
-        fun rows() = rows
-        fun statuses() = statuses
         fun status(row: Row) = statuses[row.key]
     }
-    data class Result(val completed: Int, val canceled: Boolean, val requiresRestart: Boolean, val errors: List<String>, val succeeded: List<String>) {
-        fun completed() = completed
-        fun canceled() = canceled
-        fun requiresRestart() = requiresRestart
-        fun errors() = errors
-        fun succeeded() = succeeded
-    }
+
+    @JvmRecord
+    data class Result(
+        val completed: Int,
+        val canceled: Boolean,
+        val requiresRestart: Boolean,
+        val errors: List<String>,
+        val succeeded: List<String>,
+    )
+
     fun interface Peer : AutoCloseable { @Throws(IOException::class) fun call(request: JsonObject): JsonObject; @Throws(IOException::class) override fun close() {} }
     fun interface Progress { fun update(phase: String, resource: String, done: Long, total: Long) }
     interface Journal : AutoCloseable {
@@ -89,8 +96,8 @@ class DlcSyncModel private constructor() {
             val targetItems = if (direction == Direction.PUSH) server else local
             val left = index(sourceItems)
             val right = index(targetItems)
-            val eligible = eligibleUpdates(sourceItems, targetItems)
-            val reversedEligible = eligibleUpdates(targetItems, sourceItems)
+            val eligible = if (mode == Mode.FILES) eligibleUpdates(sourceItems, targetItems) else emptySet()
+            val reversedEligible = if (mode == Mode.FILES) eligibleUpdates(targetItems, sourceItems) else emptySet()
             val rows = left.values.mapNotNull { source ->
                 if (versionState(source) || category(source) == Category.UPDATE && (mode != Mode.FILES || source.key !in eligible)) return@mapNotNull null
                 val target = right[source.key]
@@ -169,32 +176,43 @@ class DlcSyncModel private constructor() {
             return relative.equals("info/version.dc", ignoreCase = true) || item.key.equals("manager:version.dc", ignoreCase = true)
         }
         private fun root(item: Item) = if (item.key.equals("manager:version.dc", ignoreCase = true)) "0" else item.key.substringBefore(':', "")
-        private fun pair(base: String, dlc: String) = "$base\n$dlc"
+        private data class Version(val root: String, val base: String, val dlc: String)
         private fun advances(update: Update?): Boolean {
             if (update == null) return false
             val base = com.cozooo.dlc_manager.client.update.DlcUpdateService.compareVersions(update.baseNew, update.baseOld)
             return base > 0 || base == 0 && com.cozooo.dlc_manager.client.update.DlcUpdateService.compareVersions(update.dlcNew, update.dlcOld) > 0
         }
         @JvmStatic fun eligibleUpdates(source: List<Item>, target: List<Item>): Set<String> {
-            val versions = target.filter { versionState(it) && it.update != null }.associate { root(it) to it.update!! }
-            val reachable = versions.mapValues { (_, v) -> mutableSetOf(pair(v.baseOld, v.dlcOld)) }
-            val candidates = source.filter { category(it) == Category.UPDATE && !versionState(it) }
-            val sourceKeys = candidates.map { it.key }.toSet()
-            val available = candidates + target.filter { category(it) == Category.UPDATE && !versionState(it) && it.key !in sourceKeys }
-            val eligible = mutableSetOf<String>()
-            do {
-                var changed = false
-                for (item in available) {
-                    val current = versions[root(item)] ?: continue
-                    val update = item.update ?: continue
-                    if (!advances(update) || update.platform != "universal" && update.platform != current.platform) continue
-                    val reached = reachable.getValue(root(item))
-                    if (pair(update.baseOld, update.dlcOld) !in reached) continue
-                    if (item.key in sourceKeys) eligible.add(item.key)
-                    if (reached.add(pair(update.baseNew, update.dlcNew))) changed = true
+            val versions = buildMap {
+                for (item in target) if (versionState(item)) item.update?.let { put(root(item), it) }
+            }
+            if (versions.isEmpty()) return emptySet()
+            val pending = ArrayDeque<Version>()
+            for ((root, installed) in versions) pending.addLast(Version(root, installed.baseOld, installed.dlcOld))
+            val sourceKeys = mutableSetOf<String>()
+            val edges = mutableMapOf<Version, MutableList<Item>>()
+            fun addPackage(item: Item, fromSource: Boolean) {
+                if (category(item) != Category.UPDATE || versionState(item)) return
+                if (fromSource) sourceKeys.add(item.key) else if (item.key in sourceKeys) return
+                val root = root(item)
+                val current = versions[root] ?: return
+                val update = item.update ?: return
+                if (update.platform != "universal" && update.platform != current.platform || !advances(update)) return
+                edges.getOrPut(Version(root, update.baseOld, update.dlcOld)) { mutableListOf() }.add(item)
+            }
+            source.forEach { addPackage(it, true) }
+            if (sourceKeys.isEmpty()) return emptySet()
+            target.forEach { addPackage(it, false) }
+            return buildSet {
+                while (pending.isNotEmpty()) {
+                    val version = pending.removeFirst()
+                    for (item in edges.remove(version).orEmpty()) {
+                        val update = item.update ?: continue
+                        if (item.key in sourceKeys) add(item.key)
+                        pending.addLast(Version(version.root, update.baseNew, update.dlcNew))
+                    }
                 }
-            } while (changed)
-            return eligible
+            }
         }
         private fun applicationOrder(item: Item) = when (category(item)) { Category.UPDATE -> 2; Category.PRESET -> 1; else -> 0 }
         @JvmStatic fun ordered(rows: List<Row>): List<Row> = rows.sortedWith { a, b ->

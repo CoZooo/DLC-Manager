@@ -17,41 +17,21 @@ object DlcPresetRuntimeState {
     private var baselineDisabledRelativePathsInitialized = false
 
     @JvmStatic
-    fun reload() = reload(true)
-
-    @JvmStatic
-    fun reload(migrate: Boolean) {
-        val previousEnabled = if (presetDirty) LinkedHashSet(ENABLED_PRESETS) else null
-        val entries = DlcPresetLoader.loadAll(com.cozooo.dlc_manager.core.DlcConfig.getDlcRoots(), migrate)
+    @JvmOverloads
+    fun reload(migrate: Boolean = true) {
+        val entries = DlcPresetLoader.loadAll(migrate = migrate)
         PRESETS_BY_ID.clear()
         for (entry in entries) {
-            val id = entry.getId()
-            if (!id.isNullOrBlank()) {
-                PRESETS_BY_ID[id] = entry
-            }
+            val id = entry.id?.takeIf(String::isNotBlank) ?: continue
+            PRESETS_BY_ID[id] = entry
         }
-        ENABLED_PRESETS.clear()
-        if (presetDirty && previousEnabled != null) {
-            for (entry in PRESETS_BY_ID.values) {
-                val id = entry.getId()
-                if (!id.isNullOrBlank() && previousEnabled.contains(id)) {
-                    ENABLED_PRESETS.add(id)
-                    entry.setStatus(DlcPresetStatus.ON)
-                } else {
-                    entry.setStatus(DlcPresetStatus.OFF)
-                }
+        if (presetDirty) {
+            ENABLED_PRESETS.retainAll(PRESETS_BY_ID.keys)
+            for ((id, entry) in PRESETS_BY_ID) {
+                entry.setStatus(if (id in ENABLED_PRESETS) DlcPresetStatus.ON else DlcPresetStatus.OFF)
             }
         } else {
-            val saved = DlcPresetStateStore.loadPresetStatus()
-            for (entry in PRESETS_BY_ID.values) {
-                val id = entry.getId()
-                val status = saved.getOrDefault(id, DlcPresetStatus.OFF)
-                entry.setStatus(status)
-                if (!id.isNullOrBlank() && status.isEnabled()) {
-                    ENABLED_PRESETS.add(id)
-                }
-            }
-            presetDirty = false
+            applyStatuses(DlcPresetStateStore.loadPresetStatus())
         }
         if (!baselineDisabledRelativePathsInitialized) {
             val baseline = normalizeRelativePathMap(getDesiredDisabledRelativePathsByPreset())
@@ -90,15 +70,15 @@ object DlcPresetRuntimeState {
         }
         val trimmed = value.trim()
         val exact = PRESETS_BY_ID[trimmed]
-        if (exact != null && !exact.getId().isNullOrBlank()) {
-            return exact.getId()
+        if (exact != null && !exact.id.isNullOrBlank()) {
+            return exact.id
         }
         for (entry in PRESETS_BY_ID.values) {
-            val id = entry.getId()
+            val id = entry.id
             if (!id.isNullOrBlank() && id.equals(trimmed, ignoreCase = true)) {
                 return id
             }
-            val fileName = entry.getFileName()
+            val fileName = entry.fileName
             if (!fileName.isNullOrBlank() && fileName.equals(trimmed, ignoreCase = true)) {
                 return id
             }
@@ -163,7 +143,7 @@ object DlcPresetRuntimeState {
                 return true
             }
         }
-        updateEntryStatus(id, if (enabled) DlcPresetStatus.ON else DlcPresetStatus.OFF)
+        PRESETS_BY_ID[id]?.setStatus(if (enabled) DlcPresetStatus.ON else DlcPresetStatus.OFF)
         rebuildBlocks()
         applyOverrides()
         presetDirty = true
@@ -239,80 +219,45 @@ object DlcPresetRuntimeState {
 
     @JvmStatic
     fun loadExternal(entries: List<DlcPresetEntry>?) {
-        rollbackLastAppliedToBaseline()
-        PRESETS_BY_ID.clear()
-        ENABLED_PRESETS.clear()
-        LAST_APPLIED_IDENTIFIERS.clear()
-        BASELINE_DISABLED_RELATIVE_PATHS.clear()
-        APPLIED_DISABLED_RELATIVE_PATHS.clear()
-        BLOCKED_DLC = LinkedHashMap()
-        BLOCKED_PRESET = LinkedHashMap()
-        if (entries != null) {
-            for (entry in entries) {
-                val id = entry.getId()
-                if (id.isNullOrBlank()) {
-                    continue
-                }
-                PRESETS_BY_ID[id] = entry
-                if (entry.getStatus().isEnabled()) {
-                    ENABLED_PRESETS.add(id)
-                }
-            }
+        clearAll()
+        for (entry in entries.orEmpty()) {
+            val id = entry.id?.takeIf(String::isNotBlank) ?: continue
+            PRESETS_BY_ID[id] = entry
+            if (entry.status.isEnabled) ENABLED_PRESETS.add(id)
         }
-        presetDirty = false
         baselineDisabledRelativePathsInitialized = true
         rebuildBlocks()
     }
 
     @JvmStatic
     fun syncStatusFromRuntime() {
-        if (PRESETS_BY_ID.isEmpty()) {
-            return
-        }
-        val statusMap = LinkedHashMap<String, DlcPresetStatus>()
-        for (entry in PRESETS_BY_ID.values) {
-            val id = entry.getId()
-            val status = if (!id.isNullOrBlank() && ENABLED_PRESETS.contains(id)) computeStatus(entry) else DlcPresetStatus.OFF
-            if (status != entry.getStatus()) {
-                entry.setStatus(status)
-            }
-            if (!id.isNullOrBlank()) {
-                statusMap[id] = status
-            }
-        }
-        DlcPresetStateStore.savePresetStatus(statusMap)
+        if (PRESETS_BY_ID.isEmpty()) return
+        updateEntryStatusesFromRuntime()
+        persistStatuses()
         presetDirty = false
     }
 
     @JvmStatic
-    fun syncStatusFromExternal(statusesInput: Map<String, DlcPresetStatus>?) {
-        syncStatusFromExternal(statusesInput, true)
-    }
-
-    @JvmStatic
-    fun syncStatusFromExternal(statusesInput: Map<String, DlcPresetStatus>?, persist: Boolean) {
-        if (PRESETS_BY_ID.isEmpty()) {
-            return
-        }
-        val statuses = statusesInput ?: emptyMap()
-        val normalized = LinkedHashMap<String, DlcPresetStatus>()
-        ENABLED_PRESETS.clear()
-        for (entry in PRESETS_BY_ID.values) {
-            val id = entry.getId()
-            val status = statuses.getOrDefault(id, DlcPresetStatus.OFF)
-            entry.setStatus(status)
-            if (!id.isNullOrBlank()) {
-                normalized[id] = status
-            }
-            if (!id.isNullOrBlank() && status.isEnabled()) {
-                ENABLED_PRESETS.add(id)
-            }
-        }
-        if (persist) {
-            DlcPresetStateStore.savePresetStatus(normalized)
-        }
+    @JvmOverloads
+    fun syncStatusFromExternal(statusesInput: Map<String, DlcPresetStatus>?, persist: Boolean = true) {
+        if (PRESETS_BY_ID.isEmpty()) return
+        applyStatuses(statusesInput.orEmpty())
+        if (persist) persistStatuses()
         presetDirty = false
         rebuildBlocks()
+    }
+
+    private fun applyStatuses(statuses: Map<String, DlcPresetStatus>) {
+        ENABLED_PRESETS.clear()
+        for ((id, entry) in PRESETS_BY_ID) {
+            val status = statuses[id] ?: DlcPresetStatus.OFF
+            entry.setStatus(status)
+            if (status.isEnabled) ENABLED_PRESETS.add(id)
+        }
+    }
+
+    private fun persistStatuses() {
+        DlcPresetStateStore.savePresetStatus(PRESETS_BY_ID.mapValues { it.value.status })
     }
 
     @JvmStatic
@@ -338,7 +283,7 @@ object DlcPresetRuntimeState {
                 }
             }
             if (paths.isNotEmpty()) {
-                result[presetId] = java.util.Collections.unmodifiableSet(LinkedHashSet(paths))
+                result[presetId] = paths.toSet()
             }
         }
         return result
@@ -374,8 +319,8 @@ object DlcPresetRuntimeState {
         val conflictCache = LinkedHashMap<String, Set<String>>()
         for (presetId in ENABLED_PRESETS) {
             val preset = PRESETS_BY_ID[presetId] ?: continue
-            val partial = preset.getStatus() == DlcPresetStatus.PART
-            for (enable in resolveEnableIdentifiersForPreset(preset.getId(), enableCache, LinkedHashSet())) {
+            val partial = preset.status == DlcPresetStatus.PART
+            for (enable in resolveEnableIdentifiersForPreset(preset.id, enableCache, LinkedHashSet())) {
                 if (enable.isBlank()) {
                     continue
                 }
@@ -387,7 +332,7 @@ object DlcPresetRuntimeState {
                 }
                 activeEnabledOwners.computeIfAbsent(enable) { LinkedHashSet() }.add(presetId)
             }
-            for (conflict in resolveConflictIdentifiersForPreset(preset.getId(), enableCache, conflictCache, LinkedHashSet(), LinkedHashSet())) {
+            for (conflict in resolveConflictIdentifiersForPreset(preset.id, enableCache, conflictCache, LinkedHashSet(), LinkedHashSet())) {
                 if (conflict.isBlank()) {
                     continue
                 }
@@ -413,16 +358,16 @@ object DlcPresetRuntimeState {
         }
         if (dlcBlockers.isNotEmpty()) {
             for (preset in PRESETS_BY_ID.values) {
-                if (ENABLED_PRESETS.contains(preset.getId())) {
+                if (ENABLED_PRESETS.contains(preset.id)) {
                     continue
                 }
-                for (enable in resolveEnableIdentifiersForPreset(preset.getId(), enableCache, LinkedHashSet())) {
+                for (enable in resolveEnableIdentifiersForPreset(preset.id, enableCache, LinkedHashSet())) {
                     if (enable.isBlank()) {
                         continue
                     }
                     val blockers = dlcBlockers[enable]
                     if (blockers != null && blockers.isNotEmpty()) {
-                        val presetId = preset.getId()
+                        val presetId = preset.id
                         if (!presetId.isNullOrBlank()) {
                             presetBlockers.computeIfAbsent(presetId) { LinkedHashSet() }.addAll(blockers)
                         }
@@ -434,44 +379,15 @@ object DlcPresetRuntimeState {
         BLOCKED_PRESET = LinkedHashMap(presetBlockers)
     }
 
-    private fun computeStatus(entry: DlcPresetEntry?): DlcPresetStatus {
-        if (entry == null) {
-            return DlcPresetStatus.OFF
-        }
-        if (!ENABLED_PRESETS.contains(entry.getId())) {
-            return DlcPresetStatus.OFF
-        }
-        var allEnabled = true
-        for (identifier in resolveEnableIdentifiersForPreset(entry.getId(), LinkedHashMap(), LinkedHashSet())) {
-            if (identifier.isBlank()) {
-                continue
-            }
-            val item = DlcRuntimeState.getItemByIdentifier(identifier)
-            if (item == null || !item.isEnabled()) {
-                allEnabled = false
-                break
-            }
-        }
-        return if (allEnabled) DlcPresetStatus.ON else DlcPresetStatus.PART
+    private fun computeStatus(entry: DlcPresetEntry): DlcPresetStatus {
+        if (entry.id !in ENABLED_PRESETS) return DlcPresetStatus.OFF
+        val required = resolveEffectiveEnableIdentifiers(entry.id)
+        val complete = required.all { it.isBlank() || DlcRuntimeState.getItemByIdentifier(it)?.isEnabled() == true }
+        return if (complete) DlcPresetStatus.ON else DlcPresetStatus.PART
     }
 
     private fun updateEntryStatusesFromRuntime() {
-        for (entry in PRESETS_BY_ID.values) {
-            val status = if (ENABLED_PRESETS.contains(entry.getId())) computeStatus(entry) else DlcPresetStatus.OFF
-            if (status != entry.getStatus()) {
-                entry.setStatus(status)
-            }
-        }
-    }
-
-    private fun updateEntryStatus(id: String?, status: DlcPresetStatus) {
-        if (id == null) {
-            return
-        }
-        val entry = PRESETS_BY_ID[id] ?: return
-        if (status != entry.getStatus()) {
-            entry.setStatus(status)
-        }
+        for (entry in PRESETS_BY_ID.values) entry.setStatus(computeStatus(entry))
     }
 
     private fun applyOverrides() {
@@ -481,8 +397,8 @@ object DlcPresetRuntimeState {
         val conflictCache = LinkedHashMap<String, Set<String>>()
         for (presetId in ENABLED_PRESETS) {
             val preset = PRESETS_BY_ID[presetId] ?: continue
-            val partial = preset.getStatus() == DlcPresetStatus.PART
-            for (enable in resolveEnableIdentifiersForPreset(preset.getId(), enableCache, LinkedHashSet())) {
+            val partial = preset.status == DlcPresetStatus.PART
+            for (enable in resolveEnableIdentifiersForPreset(preset.id, enableCache, LinkedHashSet())) {
                 if (enable.isBlank()) {
                     continue
                 }
@@ -495,7 +411,7 @@ object DlcPresetRuntimeState {
                     desiredEnable.add(enable)
                 }
             }
-            for (conflict in resolveConflictIdentifiersForPreset(preset.getId(), enableCache, conflictCache, LinkedHashSet(), LinkedHashSet())) {
+            for (conflict in resolveConflictIdentifiersForPreset(preset.id, enableCache, conflictCache, LinkedHashSet(), LinkedHashSet())) {
                 if (conflict.isBlank()) {
                     continue
                 }
@@ -570,7 +486,7 @@ object DlcPresetRuntimeState {
             return emptySet()
         }
         val result = LinkedHashSet<String>()
-        for (token in preset.getEnable()) {
+        for (token in preset.enable) {
             val value = normalizeToken(token)
             if (value.isBlank()) {
                 continue
@@ -583,9 +499,9 @@ object DlcPresetRuntimeState {
             }
         }
         stack.remove(presetId)
-        val unmodifiable = java.util.Collections.unmodifiableSet(LinkedHashSet(result))
-        cache[presetId] = unmodifiable
-        return unmodifiable
+        val frozen = result.toSet()
+        cache[presetId] = frozen
+        return frozen
     }
 
     private fun resolveConflictTokensForPreset(
@@ -611,7 +527,7 @@ object DlcPresetRuntimeState {
             return emptySet()
         }
         val result = LinkedHashSet<String>()
-        for (token in preset.getConflicts()) {
+        for (token in preset.conflicts) {
             val value = normalizeToken(token)
             if (value.isBlank()) {
                 continue
@@ -624,9 +540,9 @@ object DlcPresetRuntimeState {
             }
         }
         stack.remove(presetId)
-        val unmodifiable = java.util.Collections.unmodifiableSet(LinkedHashSet(result))
-        conflictCache[presetId] = unmodifiable
-        return unmodifiable
+        val frozen = result.toSet()
+        conflictCache[presetId] = frozen
+        return frozen
     }
 
     private fun resolveConflictIdentifiersForPreset(
@@ -646,7 +562,7 @@ object DlcPresetRuntimeState {
                 identifiers.add(token)
             }
         }
-        return java.util.Collections.unmodifiableSet(identifiers)
+        return identifiers.toSet()
     }
 
     private fun resolvePresetReference(token: String?): String? {
@@ -669,28 +585,10 @@ object DlcPresetRuntimeState {
         return resolved
     }
 
-    private fun resolvePresetId(value: String): String? {
-        val exact = PRESETS_BY_ID[value]
-        if (exact != null && !exact.getId().isNullOrBlank()) {
-            return exact.getId()
-        }
-        for (entry in PRESETS_BY_ID.values) {
-            if (entry.getId().isNullOrBlank()) {
-                continue
-            }
-            if (entry.getId().equals(value, ignoreCase = true)) {
-                return entry.getId()
-            }
-        }
-        return null
-    }
+    private fun resolvePresetId(value: String): String? =
+        PRESETS_BY_ID[value]?.id ?: PRESETS_BY_ID.keys.firstOrNull { it.equals(value, ignoreCase = true) }
 
-    private fun normalizeToken(token: String?): String {
-        if (token == null) {
-            return ""
-        }
-        return token.trim()
-    }
+    private fun normalizeToken(token: String?): String = token?.trim().orEmpty()
 
     private fun isIdentifierConflictToken(token: String?): Boolean {
         val value = normalizeToken(token)
@@ -753,7 +651,7 @@ object DlcPresetRuntimeState {
         if (disabledIdentifiers == null || disabledIdentifiers.isEmpty()) {
             return expanded
         }
-        val queue = java.util.ArrayDeque<DlcItem>()
+        val queue = ArrayDeque<DlcItem>()
         for (identifier in disabledIdentifiers) {
             if (identifier.isBlank()) {
                 continue
@@ -765,14 +663,8 @@ object DlcPresetRuntimeState {
             }
         }
         while (!queue.isEmpty()) {
-            val current = queue.poll()
-            if (current == null || current.getIdentifier().isNullOrBlank()) {
-                continue
-            }
-            for (dependent in DlcRuntimeState.getDependents(current.getIdentifier())) {
-                if (dependent.getIdentifier().isNullOrBlank()) {
-                    continue
-                }
+            val id = queue.removeFirst().getIdentifier()?.takeIf(String::isNotBlank) ?: continue
+            for (dependent in DlcRuntimeState.getDependents(id)) {
                 val dependentIdentifier = dependent.getIdentifier()
                 if (!dependentIdentifier.isNullOrBlank() && expanded.add(dependentIdentifier)) {
                     queue.add(dependent)
@@ -824,7 +716,7 @@ object DlcPresetRuntimeState {
                 values.add(value.replace('\\', '/'))
             }
             if (values.isNotEmpty()) {
-                normalized[presetId] = java.util.Collections.unmodifiableSet(LinkedHashSet(values))
+                normalized[presetId] = values.toSet()
             }
         }
         return normalized

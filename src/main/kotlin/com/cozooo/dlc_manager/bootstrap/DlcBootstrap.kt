@@ -6,7 +6,6 @@ import com.cozooo.dlc_manager.core.DlcConfig
 import com.cozooo.dlc_manager.platform.DlcPlatformServices
 
 object DlcBootstrap {
-    @JvmStatic
     fun initializeCore() {
         DlcSelfUpdateService.applyPendingUpdate()
         if (DlcPlatformServices.isDedicatedServer()) {

@@ -1,9 +1,9 @@
 package com.cozooo.dlc_manager.core;
 
+import com.cozooo.dclanguage.DcArray;
 import com.cozooo.dclanguage.DcDocuments;
-import com.google.gson.JsonElement;
-import com.google.gson.JsonArray;
-import com.google.gson.JsonObject;
+import com.cozooo.dclanguage.DcObject;
+import com.cozooo.dclanguage.DcValue;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -31,53 +31,54 @@ public final class DlcResourceHistory {
         return DlcPaths.gameDir().toAbsolutePath().normalize().resolve(path).normalize();
     }
 
-    private static JsonObject read(Path root, String kind) throws IOException {
+    private static DcObject read(Path root, String kind) throws IOException {
         Path file = root.resolve("tmp").resolve(kind).resolve("history.dc");
-        JsonObject data = DlcDcConfigIO.read(file, DlcDcConfigIO.Layout.GENERIC);
+        DcObject data = DlcDcConfigIO.read(file, DlcDcConfigIO.Layout.GENERIC);
         if (data == null) {
             if (Files.exists(file)) throw new IOException("Invalid resource history: " + file);
-            data = new JsonObject();
-            data.addProperty("format", 1);
-            data.add("resources", new JsonObject());
-            data.add("backups", new JsonObject());
+            data = new DcObject();
+            data.put("format", 1);
+            data.put("resources", new DcObject());
+            data.put("backups", new DcObject());
         }
-        if (!data.has("resources") || !data.get("resources").isJsonObject() || !data.has("backups") || !data.get("backups").isJsonObject()) {
+        if (!(data.get("resources") instanceof DcObject) || !(data.get("backups") instanceof DcObject)) {
             throw new IOException("Invalid resource history: " + file);
         }
         return data;
     }
 
-    private static void save(Path root, String kind, JsonObject data) throws IOException {
+    private static void save(Path root, String kind, DcObject data) throws IOException {
         Path file = root.resolve("tmp").resolve(kind).resolve("history.dc");
         com.cozooo.dlc_manager.client.update.DlcUpdateJournal.beforeWrite(file);
-        DlcDcFormatUtil.writeDocument(file, DcDocuments.fromJson(data));
+        DlcDcFormatUtil.writeDocument(file, DcDocuments.fromObject(data));
     }
 
     public static synchronized void downloaded(Path root, String key, String identifier, Path config, Path source) throws IOException {
-        JsonObject data = read(root, "required");
+        DcObject data = read(root, "required");
         resource(data, root, key, identifier, config, source);
         save(root, "required", data);
     }
 
-    private static JsonObject resource(JsonObject data, Path root, String key, String identifier, Path config, Path source) {
-        JsonObject resources = data.getAsJsonObject("resources");
-        JsonObject item = resources.has(key) ? resources.getAsJsonObject(key) : new JsonObject();
-        if (item.has("active") && !item.get("active").getAsBoolean()) {
-            item.add("targets", new JsonObject());
-            item.addProperty("status", "downloaded");
+    private static DcObject resource(DcObject data, Path root, String key, String identifier, Path config, Path source) {
+        DcObject resources = data.getObject("resources");
+        DcObject existing = resources.getObject(key);
+        DcObject item = existing != null ? existing : new DcObject();
+        if (item.has("active") && !item.get("active").asBoolean()) {
+            item.put("targets", new DcObject());
+            item.put("status", "downloaded");
         }
-        item.addProperty("identifier", identifier);
-        item.addProperty("config", config == null ? "" : relativePath(config));
-        item.addProperty("source", relativePath(source));
-        item.addProperty("downloaded", source.toAbsolutePath().normalize().startsWith(root.toAbsolutePath().normalize().resolve("downloaded/required")));
-        JsonArray downloads = item.has("downloads") ? item.getAsJsonArray("downloads") : new JsonArray();
+        item.put("identifier", identifier);
+        item.put("config", config == null ? "" : relativePath(config));
+        item.put("source", relativePath(source));
+        item.put("downloaded", source.toAbsolutePath().normalize().startsWith(root.toAbsolutePath().normalize().resolve("downloaded/required")));
+        DcArray downloads = item.has("downloads") ? item.getArray("downloads") : new DcArray();
         String downloadedPath = relativePath(source);
-        if (item.get("downloaded").getAsBoolean() && downloads.asList().stream().noneMatch(value -> downloadedPath.equals(value.getAsString()))) downloads.add(downloadedPath);
-        item.add("downloads", downloads);
-        item.addProperty("active", true);
-        if (!item.has("targets")) item.add("targets", new JsonObject());
-        if (!item.has("status")) item.addProperty("status", "downloaded");
-        resources.add(key, item);
+        if (item.get("downloaded").asBoolean() && downloads.asList().stream().noneMatch(value -> downloadedPath.equals(value.asString()))) downloads.add(downloadedPath);
+        item.put("downloads", downloads);
+        item.put("active", true);
+        if (!item.has("targets")) item.put("targets", new DcObject());
+        if (!item.has("status")) item.put("status", "downloaded");
+        resources.put(key, item);
         return item;
     }
 
@@ -91,11 +92,11 @@ public final class DlcResourceHistory {
 
     public static synchronized void prepare(Path root, String kind, String key, String identifier, Path config, Path source, Path content, Path target, boolean replace, String mode) throws IOException {
         if (replace) com.cozooo.dlc_manager.client.update.DlcUpdateJournal.beforeWrite(target);
-        JsonObject data = read(root, kind);
-        JsonObject item = resource(data, root, key, identifier, config, source);
-        JsonObject targets = item.getAsJsonObject("targets");
+        DcObject data = read(root, kind);
+        DcObject item = resource(data, root, key, identifier, config, source);
+        DcObject targets = item.getObject("targets");
         String targetKey = key(relativePath(target), "target");
-        JsonObject previous = targets.has(targetKey) ? targets.getAsJsonObject(targetKey) : null;
+        DcObject previous = targets.getObject(targetKey);
         if (replace && Files.exists(target)) {
             Path directory = root.resolve("tmp").resolve(kind);
             String safeId = identifier == null || identifier.isBlank() ? key : identifier.replaceAll("[^\\p{L}\\p{N}._-]", "_");
@@ -103,93 +104,93 @@ public final class DlcResourceHistory {
             Path backup;
             do { backup = directory.resolve(safeId + "." + timestamp++); } while (Files.exists(backup) || Files.exists(Path.of(backup + ".old")));
             copy(target, backup);
-            JsonObject record = new JsonObject();
-            record.addProperty("resource", key);
-            record.addProperty("target", relativePath(target));
-            record.addProperty("path", root.toAbsolutePath().normalize().relativize(backup.toAbsolutePath().normalize()).toString().replace('\\', '/'));
-            record.addProperty("hash", DlcFileMatch.hash(backup));
-            record.addProperty("timestamp", timestamp - 1);
-            record.addProperty("old", false);
-            data.getAsJsonObject("backups").add(UUID.randomUUID().toString(), record);
+            DcObject record = new DcObject();
+            record.put("resource", key);
+            record.put("target", relativePath(target));
+            record.put("path", root.toAbsolutePath().normalize().relativize(backup.toAbsolutePath().normalize()).toString().replace('\\', '/'));
+            record.put("hash", DlcFileMatch.hash(backup));
+            record.put("timestamp", timestamp - 1);
+            record.put("old", false);
+            data.getObject("backups").put(UUID.randomUUID().toString(), record);
         }
-        JsonObject installed = new JsonObject();
-        installed.addProperty("path", relativePath(target));
-        installed.addProperty("mode", DlcFileMatch.mode(mode));
-        installed.addProperty("hash", DlcFileMatch.hash(!replace && Files.exists(target) ? target : content));
-        installed.addProperty("owned", replace || "dlc".equals(kind) || previous != null && previous.get("owned").getAsBoolean());
-        targets.add(targetKey, installed);
-        item.addProperty("status", replace ? "installing" : "installed");
+        DcObject installed = new DcObject();
+        installed.put("path", relativePath(target));
+        installed.put("mode", DlcFileMatch.mode(mode));
+        installed.put("hash", DlcFileMatch.hash(!replace && Files.exists(target) ? target : content));
+        installed.put("owned", replace || "dlc".equals(kind) || previous != null && previous.get("owned").asBoolean());
+        targets.put(targetKey, installed);
+        item.put("status", replace ? "installing" : "installed");
         save(root, kind, data);
     }
 
     public static synchronized List<Path> installedPaths(Path root, String kind, String key) throws IOException {
-        JsonObject item = read(root, kind).getAsJsonObject("resources").getAsJsonObject(key);
-        if (item == null || !item.get("active").getAsBoolean()) return List.of();
+        DcObject item = read(root, kind).getObject("resources").getObject(key);
+        if (item == null || !item.get("active").asBoolean()) return List.of();
         List<Path> paths = new ArrayList<>();
-        for (var value : item.getAsJsonObject("targets").entrySet()) paths.add(resolvePath(value.getValue().getAsJsonObject().get("path").getAsString()));
+        for (var value : item.getObject("targets").entrySet()) paths.add(resolvePath(value.getValue().asObject().getString("path")));
         return paths;
     }
 
     public static synchronized void complete(Path root, String kind, String key) throws IOException {
-        JsonObject data = read(root, kind);
-        JsonObject item = data.getAsJsonObject("resources").getAsJsonObject(key);
+        DcObject data = read(root, kind);
+        DcObject item = data.getObject("resources").getObject(key);
         if (item != null) {
-            item.addProperty("status", "installed");
-            item.addProperty("installedAt", System.currentTimeMillis());
+            item.put("status", "installed");
+            item.put("installedAt", System.currentTimeMillis());
             save(root, kind, data);
         }
     }
 
     public static synchronized void rekey(Path root, String kind, String oldKey, String newKey) throws IOException {
         if (oldKey.equals(newKey)) return;
-        JsonObject data = read(root, kind);
-        JsonObject resources = data.getAsJsonObject("resources");
+        DcObject data = read(root, kind);
+        DcObject resources = data.getObject("resources");
         if (!resources.has(oldKey)) return;
-        JsonObject previous = resources.remove(oldKey).getAsJsonObject();
+        DcObject previous = resources.remove(oldKey).asObject();
         if (resources.has(newKey)) {
-            JsonObject current = resources.getAsJsonObject(newKey);
-            if (previous.get("active").getAsBoolean()) {
-                JsonObject targets = previous.getAsJsonObject("targets");
-                current.getAsJsonObject("targets").entrySet().forEach(entry -> targets.add(entry.getKey(), entry.getValue()));
-                current.add("targets", targets);
+            DcObject current = resources.getObject(newKey);
+            if (previous.get("active").asBoolean()) {
+                DcObject targets = previous.getObject("targets");
+                current.getObject("targets").entrySet().forEach(entry -> targets.put(entry.getKey(), entry.getValue()));
+                current.put("targets", targets);
             }
-        } else resources.add(newKey, previous);
-        for (JsonElement value : data.getAsJsonObject("backups").asMap().values()) {
-            JsonObject backup = value.getAsJsonObject();
-            if (oldKey.equals(backup.get("resource").getAsString())) backup.addProperty("resource", newKey);
+        } else resources.put(newKey, previous);
+        for (DcValue value : data.getObject("backups").asMap().values()) {
+            DcObject backup = value.asObject();
+            if (oldKey.equals(backup.getString("resource"))) backup.put("resource", newKey);
         }
         save(root, kind, data);
     }
 
     public static synchronized boolean restore(Path root, String kind, String key, boolean earliest) throws IOException {
-        JsonObject data = read(root, kind);
-        JsonObject resources = data.getAsJsonObject("resources");
+        DcObject data = read(root, kind);
+        DcObject resources = data.getObject("resources");
         if (!resources.has(key)) return false;
-        JsonObject item = resources.getAsJsonObject(key);
-        if (!item.get("active").getAsBoolean()) { archiveConsumed(root, kind, data); return true; }
-        JsonObject backups = data.getAsJsonObject("backups");
+        DcObject item = resources.getObject(key);
+        if (!item.get("active").asBoolean()) { archiveConsumed(root, kind, data); return true; }
+        DcObject backups = data.getObject("backups");
         Map<Path, Path> replacements = new LinkedHashMap<>();
         List<Path> removals = new ArrayList<>();
-        for (JsonElement value : item.getAsJsonObject("targets").asMap().values()) {
-            JsonObject installed = value.getAsJsonObject();
-            String targetPath = installed.get("path").getAsString();
+        for (DcValue value : item.getObject("targets").asMap().values()) {
+            DcObject installed = value.asObject();
+            String targetPath = installed.getString("path");
             Path target = resolvePath(targetPath);
-            JsonObject selected = null;
-            for (JsonElement backupValue : backups.asMap().values()) {
-                JsonObject backup = backupValue.getAsJsonObject();
-                if (!backup.get("resource").getAsString().equals(key) || backup.get("old").getAsBoolean() || !backup.get("target").getAsString().equals(targetPath)) continue;
-                if (selected == null || (earliest ? backup.get("timestamp").getAsLong() < selected.get("timestamp").getAsLong() : backup.get("timestamp").getAsLong() > selected.get("timestamp").getAsLong())) selected = backup;
+            DcObject selected = null;
+            for (DcValue backupValue : backups.asMap().values()) {
+                DcObject backup = backupValue.asObject();
+                if (!backup.getString("resource").equals(key) || backup.get("old").asBoolean() || !backup.getString("target").equals(targetPath)) continue;
+                if (selected == null || (earliest ? backup.get("timestamp").asLong() < selected.get("timestamp").asLong() : backup.get("timestamp").asLong() > selected.get("timestamp").asLong())) selected = backup;
             }
-            String mode = installed.has("mode") ? installed.get("mode").getAsString() : "hash";
-            boolean ownsTarget = installed.get("owned").getAsBoolean();
-            boolean matching = Files.exists(target) && ("name".equals(mode) || installed.get("hash").getAsString().equals(DlcFileMatch.hash(target)));
+            String mode = installed.has("mode") ? installed.getString("mode") : "hash";
+            boolean ownsTarget = installed.get("owned").asBoolean();
+            boolean matching = Files.exists(target) && ("name".equals(mode) || installed.getString("hash").equals(DlcFileMatch.hash(target)));
             if (ownsTarget && !matching && "dlc".equals(kind) && "hash".equals(mode)) {
-                Path renamed = DlcFileMatch.findByHash(installed.get("hash").getAsString(), target.getParent());
+                Path renamed = DlcFileMatch.findByHash(installed.getString("hash"), target.getParent());
                 if (renamed != null) removals.add(renamed);
             }
             if (selected != null) {
-                Path backup = checkedBackup(root, kind, selected.get("path").getAsString());
-                if (!selected.get("hash").getAsString().equals(DlcFileMatch.hash(backup))) throw new IOException("Resource backup is damaged: " + backup);
+                Path backup = checkedBackup(root, kind, selected.getString("path"));
+                if (!selected.getString("hash").equals(DlcFileMatch.hash(backup))) throw new IOException("Resource backup is damaged: " + backup);
                 replacements.put(target, backup);
             } else if (ownsTarget && matching) {
                 removals.add(target);
@@ -204,23 +205,23 @@ public final class DlcResourceHistory {
             replace(replacement.getValue(), replacement.getKey());
         }
         deleteRecordedDirectories(item);
-        for (JsonElement backupValue : backups.asMap().values()) {
-            JsonObject backup = backupValue.getAsJsonObject();
-            if (backup.get("resource").getAsString().equals(key)) backup.addProperty("old", true);
+        for (DcValue backupValue : backups.asMap().values()) {
+            DcObject backup = backupValue.asObject();
+            if (backup.getString("resource").equals(key)) backup.put("old", true);
         }
-        item.addProperty("active", false);
-        item.addProperty("status", "removed");
+        item.put("active", false);
+        item.put("status", "removed");
         save(root, kind, data);
         archiveConsumed(root, kind, data);
         return true;
     }
 
-    private static void archiveConsumed(Path root, String kind, JsonObject data) throws IOException {
+    private static void archiveConsumed(Path root, String kind, DcObject data) throws IOException {
         boolean changed = false;
-        for (JsonElement value : data.getAsJsonObject("backups").asMap().values()) {
-            JsonObject backup = value.getAsJsonObject();
-            String stored = backup.get("path").getAsString();
-            if (!backup.get("old").getAsBoolean() || stored.endsWith(".old")) continue;
+        for (DcValue value : data.getObject("backups").asMap().values()) {
+            DcObject backup = value.asObject();
+            String stored = backup.getString("path");
+            if (!backup.get("old").asBoolean() || stored.endsWith(".old")) continue;
             Path path = checkedBackup(root, kind, stored);
             Path old = path.resolveSibling(path.getFileName() + ".old");
             if (Files.exists(path)) {
@@ -228,7 +229,7 @@ public final class DlcResourceHistory {
                 com.cozooo.dlc_manager.client.update.DlcUpdateJournal.beforeWrite(old);
                 move(path, old);
             }
-            backup.addProperty("path", root.toAbsolutePath().normalize().relativize(old).toString().replace('\\', '/'));
+            backup.put("path", root.toAbsolutePath().normalize().relativize(old).toString().replace('\\', '/'));
             changed = true;
         }
         if (changed) save(root, kind, data);
@@ -239,42 +240,42 @@ public final class DlcResourceHistory {
     }
 
     public static synchronized void reconcileRequired(Path root, Set<String> currentKeys, Set<String> referencedDownloads) throws IOException {
-        JsonObject data = read(root, "required");
+        DcObject data = read(root, "required");
         archiveConsumed(root, "required", data);
         Set<String> removed = new HashSet<>();
-        for (var entry : data.getAsJsonObject("resources").entrySet()) {
-            JsonObject item = entry.getValue().getAsJsonObject();
-            if (!currentKeys.contains(entry.getKey()) && !item.get("config").getAsString().isBlank() && !Files.exists(resolvePath(item.get("config").getAsString()))) removed.add(entry.getKey());
+        for (var entry : data.getObject("resources").entrySet()) {
+            DcObject item = entry.getValue().asObject();
+            if (!currentKeys.contains(entry.getKey()) && !item.getString("config").isBlank() && !Files.exists(resolvePath(item.getString("config")))) removed.add(entry.getKey());
         }
         for (String key : removed) {
-            JsonObject item = data.getAsJsonObject("resources").getAsJsonObject(key);
+            DcObject item = data.getObject("resources").getObject(key);
             restore(root, "required", key, true);
             for (String stored : downloadedPaths(item)) {
                 Path source = resolvePath(stored);
                 if (!source.startsWith(root.toAbsolutePath().normalize().resolve("downloaded/required"))) throw new IOException("Invalid required resource cache: " + source);
-                boolean shared = referencedDownloads.contains(stored) || data.getAsJsonObject("resources").entrySet().stream().anyMatch(entry -> currentKeys.contains(entry.getKey()) && downloadedPaths(entry.getValue().getAsJsonObject()).contains(stored));
+                boolean shared = referencedDownloads.contains(stored) || data.getObject("resources").entrySet().stream().anyMatch(entry -> currentKeys.contains(entry.getKey()) && downloadedPaths(entry.getValue().asObject()).contains(stored));
                 if (!shared) delete(source);
             }
         }
     }
 
-    private static Set<String> downloadedPaths(JsonObject item) {
+    private static Set<String> downloadedPaths(DcObject item) {
         Set<String> paths = new HashSet<>();
-        if (item.has("downloads")) for (JsonElement path : item.getAsJsonArray("downloads")) paths.add(path.getAsString());
-        if (item.get("downloaded").getAsBoolean()) paths.add(item.get("source").getAsString());
+        if (item.has("downloads")) for (DcValue path : item.getArray("downloads")) paths.add(path.asString());
+        if (item.get("downloaded").asBoolean()) paths.add(item.getString("source"));
         return paths;
     }
 
     public static synchronized void noteCreatedDirectories(Path root, String kind, String key, List<Path> directories) throws IOException {
         if (directories == null || directories.isEmpty()) return;
-        JsonObject data = read(root, kind);
-        JsonObject resources = data.getAsJsonObject("resources");
+        DcObject data = read(root, kind);
+        DcObject resources = data.getObject("resources");
         if (!resources.has(key)) return;
-        JsonObject item = resources.getAsJsonObject(key);
+        DcObject item = resources.getObject(key);
         Path gameRoot = DlcPaths.gameDir().toAbsolutePath().normalize();
-        JsonArray created = item.has("createdDirs") ? item.getAsJsonArray("createdDirs") : new JsonArray();
+        DcArray created = item.has("createdDirs") ? item.getArray("createdDirs") : new DcArray();
         Set<String> existing = new HashSet<>();
-        for (JsonElement value : created) existing.add(value.getAsString());
+        for (DcValue value : created) existing.add(value.asString());
         boolean changed = false;
         for (Path directory : directories) {
             Path normalized = directory.toAbsolutePath().normalize();
@@ -286,15 +287,15 @@ public final class DlcResourceHistory {
             }
         }
         if (!changed) return;
-        item.add("createdDirs", created);
+        item.put("createdDirs", created);
         save(root, kind, data);
     }
 
-    private static void deleteRecordedDirectories(JsonObject item) {
-        if (item == null || !item.has("createdDirs") || !item.get("createdDirs").isJsonArray()) return;
+    private static void deleteRecordedDirectories(DcObject item) {
+        if (item == null || !(item.get("createdDirs") instanceof DcArray createdDirs)) return;
         Path gameRoot = DlcPaths.gameDir().toAbsolutePath().normalize();
         List<Path> directories = new ArrayList<>();
-        for (JsonElement value : item.getAsJsonArray("createdDirs")) directories.add(resolvePath(value.getAsString()));
+        for (DcValue value : createdDirs) directories.add(resolvePath(value.asString()));
         directories.sort(java.util.Comparator.comparingInt(Path::getNameCount).reversed());
         for (Path directory : directories) {
             if (!directory.startsWith(gameRoot) || directory.equals(gameRoot)) continue;

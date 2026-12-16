@@ -16,7 +16,6 @@ import java.nio.file.StandardCopyOption;
 import java.util.Base64;
 import java.util.List;
 
-/** Hosts the embedded DC Editor frontend and its native file operations. */
 public final class DlcFxDcEditorLauncher {
     private static final Gson GSON = new Gson();
 

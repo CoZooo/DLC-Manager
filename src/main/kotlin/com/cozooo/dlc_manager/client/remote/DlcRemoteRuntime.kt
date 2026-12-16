@@ -1,32 +1,31 @@
 package com.cozooo.dlc_manager.client.remote
 
+import com.cozooo.dclanguage.DcArray
+import com.cozooo.dclanguage.DcBoolean
+import com.cozooo.dclanguage.DcObject
+import com.cozooo.dclanguage.DcString
+import com.cozooo.dclanguage.DcValue
 import com.cozooo.dlc_manager.client.download.DlcDownloadCandidate
 import com.cozooo.dlc_manager.client.download.DlcDownloadUtil
 import com.cozooo.dlc_manager.core.DlcDcConfigIO
 import com.cozooo.dlc_manager.core.DlcDcFormatUtil
 import com.cozooo.dlc_manager.core.DlcConfig
 import com.cozooo.dlc_manager.core.DlcType
-import com.google.gson.JsonArray
-import com.google.gson.JsonElement
-import com.google.gson.JsonObject
-import com.google.gson.JsonPrimitive
 import java.io.IOException
-import java.nio.file.Files
+import kotlin.io.path.deleteIfExists
+import kotlin.io.path.exists
 
 object DlcRemoteRuntime {
     private var promptedThisSession = false
 
-    @JvmStatic
     fun hasMissing(): Boolean {
         return collectMissing(false).isNotEmpty()
     }
 
-    @JvmStatic
     fun hasMissingDlcPacks(): Boolean {
         return collectMissing(true).isNotEmpty()
     }
 
-    @JvmStatic
     fun pollMissingForManagerPrompt(): List<DlcRemoteEntry> {
         if (promptedThisSession) {
             return emptyList()
@@ -42,17 +41,14 @@ object DlcRemoteRuntime {
         return missing
     }
 
-    @JvmStatic
     fun markPrompted() {
         promptedThisSession = true
     }
 
-    @JvmStatic
     fun collectMissing(): List<DlcRemoteEntry> {
         return collectMissing(false)
     }
 
-    @JvmStatic
     fun collectMissingDlcPacks(): List<DlcRemoteEntry> {
         return collectMissing(true)
     }
@@ -62,71 +58,70 @@ object DlcRemoteRuntime {
         val dlcRoot = DlcConfig.getDlcRoots().firstOrNull() ?: return missing
         val entries = DlcRemoteLoader.load(dlcRoot)
         for (entry in entries) {
-            val isPack = entry.getType() == DlcType.DLC_PACK
+            val isPack = entry.type == DlcType.DLC_PACK
             if (dlcPackOnly != isPack) {
                 continue
             }
             val target = entry.getTargetPath()
-            if (target == null || !Files.exists(target)) {
+            if (target == null || !target.exists()) {
                 missing.add(entry)
             }
         }
         return missing
     }
 
-    @JvmStatic
     fun updateFileNameKey(entry: DlcRemoteEntry?, fileName: String?) {
         if (entry == null) {
             return
         }
         val normalized = normalizeFileName(fileName) ?: return
-        val config = entry.getConfigPath()
-        if (config == null || !Files.exists(config)) {
+        val config = entry.configPath
+        if (config == null || !config.exists()) {
             return
         }
         val obj = DlcDcConfigIO.read(config, DlcDcConfigIO.Layout.DLC_STRUCTURED) ?: return
-        val reordered = reorderRemoteJson(obj, normalized)
+        val reordered = reorderRemoteObject(obj, normalized)
         val target = DlcDcFormatUtil.toDcPath(config)
         if (target != null && DlcDcFormatUtil.write(target, reordered)) {
             if (target != config) {
                 try {
-                    Files.deleteIfExists(config)
+                    config.deleteIfExists()
                 } catch (_: IOException) {
                 }
             }
-            entry.setConfigPath(target)
+            entry.configPath = target
         }
-        entry.setFileNameHint(normalized)
+        entry.fileNameHint = normalized
     }
 
-    private fun reorderRemoteJson(obj: JsonObject, fileNameOverride: String?): JsonObject {
-        val ordered = JsonObject()
-        ordered.addProperty("modrinth_projectid", getString(obj, "modrinth_projectid"))
-        ordered.addProperty("modrinth_versionid", getString(obj, "modrinth_versionid"))
+    private fun reorderRemoteObject(obj: DcObject, fileNameOverride: String?): DcObject {
+        val ordered = DcObject()
+        ordered.put("modrinth_projectid", getString(obj, "modrinth_projectid"))
+        ordered.put("modrinth_versionid", getString(obj, "modrinth_versionid"))
 
         val directUrl = obj.get("directUrl")
-        if (directUrl == null || directUrl.isJsonNull) {
-            ordered.addProperty("directUrl", "")
+        if (directUrl == null || directUrl.isNull) {
+            ordered.put("directUrl", "")
         } else {
-            ordered.add("directUrl", directUrl)
+            ordered.put("directUrl", directUrl.deepCopy())
         }
 
         var priority = DlcDownloadCandidate.readPriority(obj)
         if (priority.isNullOrBlank()) {
             priority = "curseforge"
         }
-        ordered.addProperty("priority", priority)
+        ordered.put("priority", priority)
 
-        ordered.addProperty("identifier", getIdentifier(obj))
+        ordered.put("identifier", getIdentifier(obj))
 
         var type = getString(obj, "type")
         if (type.isNullOrBlank()) {
             type = "mod"
         }
-        ordered.addProperty("type", type)
+        ordered.put("type", type)
         val appliedTarget = getString(obj, "target")
         if (!appliedTarget.isNullOrBlank()) {
-            ordered.addProperty("target", appliedTarget)
+            ordered.put("target", appliedTarget)
         }
 
         var fileName = fileNameOverride
@@ -134,86 +129,77 @@ object DlcRemoteRuntime {
             fileName = getFileName(obj)
         }
         if (!fileName.isNullOrBlank()) {
-            ordered.addProperty("source", fileName)
+            ordered.put("source", fileName)
         }
 
-        ordered.addProperty("hidden", getBoolean(obj, "hidden", false))
-        ordered.addProperty("AllowEnableByAll", getBoolean(obj, "AllowEnableByAll", true))
+        ordered.put("hidden", getBoolean(obj, "hidden", false))
+        ordered.put("AllowEnableByAll", getBoolean(obj, "AllowEnableByAll", true))
 
         val deps = obj.get("dependencies")
-        ordered.add("dependencies", normalizeRelationElement(deps))
+        ordered.put("dependencies", normalizeRelationElement(deps))
         val conflicts = obj.get("conflicts")
-        ordered.add("conflicts", normalizeRelationElement(conflicts))
+        ordered.put("conflicts", normalizeRelationElement(conflicts))
 
-        val display = if (obj.has("DisplayName") && obj.get("DisplayName").isJsonObject) {
-            obj.getAsJsonObject("DisplayName")
-        } else {
-            JsonObject()
+        val display = (obj.get("DisplayName") as? DcObject)?.deepCopy() ?: DcObject()
+        if (display.isEmpty) {
+            display.put("en_us", "")
         }
-        if (display.entrySet().isEmpty()) {
-            display.addProperty("en_us", "")
-        }
-        ordered.add("DisplayName", display)
-        ordered.addProperty("alarm", getBoolean(obj, "alarm", false))
+        ordered.put("DisplayName", display)
+        ordered.put("alarm", getBoolean(obj, "alarm", false))
 
-        val tip = if (obj.has("tip") && obj.get("tip").isJsonObject) {
-            obj.getAsJsonObject("tip")
-        } else {
-            JsonObject()
-        }
-        ordered.add("tip", tip)
+        val tip = (obj.get("tip") as? DcObject)?.deepCopy() ?: DcObject()
+        ordered.put("tip", tip)
 
         for ((key, value) in obj.entrySet()) {
             if (key == null || ordered.has(key)) {
                 continue
             }
-            ordered.add(key, value)
+            ordered.put(key, value?.deepCopy() ?: DcValue.nullValue())
         }
         return ordered
     }
 
-    private fun getString(obj: JsonObject?, key: String?): String {
-        if (obj == null || key == null || !obj.has(key) || !obj.get(key).isJsonPrimitive) {
+    private fun getString(obj: DcObject?, key: String?): String {
+        if (obj == null || key == null) {
             return ""
         }
-        return obj.get(key).asString
+        val value = obj.get(key)
+        return if (value != null && value.isScalar) value.asString() else ""
     }
 
-    private fun getIdentifier(obj: JsonObject): String {
+    private fun getIdentifier(obj: DcObject): String {
         return getString(obj, "identifier")
     }
 
-    private fun getFileName(obj: JsonObject): String {
+    private fun getFileName(obj: DcObject): String {
         return getString(obj, "source")
     }
 
-    private fun normalizeRelationElement(element: JsonElement?): JsonElement {
-        if (element == null || element.isJsonNull) {
-            return JsonPrimitive("")
+    private fun normalizeRelationElement(element: DcValue?): DcValue {
+        if (element == null || element.isNull) {
+            return DcString.of("")
         }
-        if (element.isJsonPrimitive) {
+        if (element.isScalar) {
             return element.deepCopy()
         }
-        if (element.isJsonArray) {
-            val array = JsonArray()
-            for (child in element.asJsonArray) {
+        if (element is DcArray) {
+            val array = DcArray()
+            for (child in element) {
                 array.add(normalizeRelationElement(child))
             }
             return array
         }
-        val obj = element.asJsonObject
-        val normalized = JsonObject()
-        for ((key, value) in obj.entrySet()) {
-            if (key == null) {
-                continue
+        if (element is DcObject) {
+            val normalized = DcObject()
+            for ((key, value) in element.entrySet()) {
+                if (key == null || normalized.has(key)) {
+                    continue
+                }
+                normalized.put(key, normalizeRelationElement(value))
             }
-            val targetKey = key
-            if (normalized.has(targetKey)) {
-                continue
-            }
-            normalized.add(targetKey, normalizeRelationElement(value))
+            return normalized
         }
-        return normalized
+        return DcString.of("")
     }
 
     private fun resolveDisplayNames(entry: DlcRemoteEntry?): Map<String, String> {
@@ -224,7 +210,7 @@ object DlcRemoteRuntime {
         if (values.isNotEmpty()) {
             return values
         }
-        val obj = if (entry == null) null else DlcDcConfigIO.read(entry.getConfigPath(), DlcDcConfigIO.Layout.DLC_STRUCTURED)
+        val obj = if (entry == null) null else DlcDcConfigIO.read(entry.configPath, DlcDcConfigIO.Layout.DLC_STRUCTURED)
         values.putAll(readLocalizedAny(obj, "DisplayName"))
         return values
     }
@@ -237,24 +223,24 @@ object DlcRemoteRuntime {
         if (values.isNotEmpty()) {
             return values
         }
-        val obj = if (entry == null) null else DlcDcConfigIO.read(entry.getConfigPath(), DlcDcConfigIO.Layout.DLC_STRUCTURED)
+        val obj = if (entry == null) null else DlcDcConfigIO.read(entry.configPath, DlcDcConfigIO.Layout.DLC_STRUCTURED)
         values.putAll(readLocalizedAny(obj, "tip"))
         return values
     }
 
-    private fun readLocalizedAny(obj: JsonObject?, key: String?): Map<String, String> {
+    private fun readLocalizedAny(obj: DcObject?, key: String?): Map<String, String> {
         val values = HashMap<String, String>()
         if (obj == null || key.isNullOrBlank()) {
             return values
         }
-        val jsonObject = DlcDcConfigIO.getObjectIgnoreCase(obj, key)
-        if (jsonObject != null) {
-            for ((entryKey, value) in jsonObject.entrySet()) {
-                if (value == null || !value.isJsonPrimitive) {
+        val dcObject = DlcDcConfigIO.getObjectIgnoreCase(obj, key)
+        if (dcObject != null) {
+            for ((entryKey, value) in dcObject.entrySet()) {
+                if (value == null || !value.isScalar) {
                     continue
                 }
                 val lang = DlcDcConfigIO.normalizeLangKey(entryKey) ?: continue
-                values[lang] = value.asString
+                values[lang] = value.asString()
             }
         }
         if (values.isNotEmpty()) {
@@ -267,14 +253,14 @@ object DlcRemoteRuntime {
         return values
     }
 
-    private fun getBoolean(obj: JsonObject?, key: String?, fallback: Boolean): Boolean {
-        if (obj == null || key == null || !obj.has(key) || !obj.get(key).isJsonPrimitive) {
+    private fun getBoolean(obj: DcObject?, key: String?, fallback: Boolean): Boolean {
+        if (obj == null || key == null) {
             return fallback
         }
-        return try {
-            obj.get(key).asBoolean
-        } catch (_: Exception) {
-            fallback
+        return when (val value = obj.get(key)) {
+            is DcBoolean -> value.value()
+            is DcString -> value.value().toBoolean()
+            else -> fallback
         }
     }
 

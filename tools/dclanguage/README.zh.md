@@ -6,11 +6,11 @@ DC Language 是用于读取、检查和修改 `.dc` 配置文件的 Java 17 库�
 
 ## 接入
 
-从 Maven Central 添加依赖：
+从 Maven Central 添加 `com.cozooo:dclanguage` 语言库：
 
 ```kotlin
 dependencies {
-    implementation("com.cozooo:dclanguage:0.1.1")
+    implementation("com.cozooo:dclanguage:<version>")
 }
 ```
 
@@ -59,6 +59,6 @@ identifier = "example"
 - [VS Code 插件](../editor/vscode-dc-language/README.zh.md)与 [JetBrains 插件](../editor/jetbrains-dc-plugin/README.zh.md)：在常用编辑器中编辑 `.dc`。
 - [macOS 快速预览](../editor/dc-quicklook/README.zh.md)：在 Finder 中预览 `.dc`。
 
-第三方组件声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+核心运行库无第三方运行时依赖；配套工具的第三方组件声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 使用、修改和再分发须遵守 [PolyForm Shield License 1.0.0](LICENSE)。许可允许在范围内进行使用，但禁止提供竞争产品或服务。

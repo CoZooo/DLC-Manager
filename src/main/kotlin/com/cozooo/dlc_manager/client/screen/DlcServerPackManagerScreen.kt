@@ -1,10 +1,10 @@
 package com.cozooo.dlc_manager.client.screen
 
-import com.cozooo.dlc_manager.client.screen.DlcScreenCompat
-
-
 import com.cozooo.dlc_manager.platform.DlcTextCompat
-
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.cozooo.dlc_manager.client.core.DlcFilePicker
 import com.cozooo.dlc_manager.client.core.DlcMarkdownRenderer
 import com.cozooo.dlc_manager.client.core.DlcTextFormatter
@@ -14,121 +14,55 @@ import com.cozooo.dlc_manager.client.server.DlcServerEntry
 import com.cozooo.dlc_manager.client.server.DlcServerPackInfo
 import com.mojang.blaze3d.platform.NativeImage
 import net.minecraft.client.Minecraft
-import net.minecraft.client.gui.components.Button
 import net.minecraft.client.gui.screens.Screen
-import net.minecraft.client.renderer.texture.DynamicTexture
 import net.minecraft.network.chat.Component
 import java.io.ByteArrayInputStream
 import java.nio.file.Path
 import java.util.Base64
-import java.util.Locale
-import kotlin.math.max
-import kotlin.math.min
-import kotlin.math.roundToInt
 
 class DlcServerPackManagerScreen(
     private val parent: Screen?,
     private val entry: DlcServerEntry,
 ) : DlcPackPageScreen(DlcUiPage.SERVER_PACKS, parent, DlcTextCompat.translatable("dlc_manager.server.pack.manager_title")) {
-    private var importButton: Button? = null
-    private var urlButton: Button? = null
-    private var applyButton: Button? = null
-    private var backButton: Button? = null
-    private var refreshButton: Button? = null
-    private val pendingInstalls = LinkedHashMap<String, PackEntry>()
-    private val pendingUninstalls = LinkedHashSet<String>()
+    private val scope by lazy { serverPageScope() }
+    private var refreshJob: Job? = null
+    private var savingOrder: Job? = null
+    private var queuedOrder: List<String>? = null
+    private var dirty = false
+    private var started = false
+    private val pendingInstalls = mutableMapOf<String, PackEntry>()
+    private val pendingUninstalls = mutableSetOf<String>()
     private var archiveGroups: List<PackGroup> = emptyList()
     private var entryOrder: List<String> = emptyList()
     private var currentOrder: List<String> = emptyList()
     private val selectedVersionByIdentifier = LinkedHashMap<String, String>()
-    private var scrollOffset = 0
-    private var draggingScrollbar = false
-    private var scrollbarDragOffset = 0.0
-    private var versionDropdownIdentifier: String? = null
     private var status: Component? = null
-    private var lastClickKey: String? = null
-    private var lastClickAt = 0L
-    @Volatile private var loading = false
-    @Volatile private var working = false
+    private var loading = false
+    private var working = false
     private var iconTextureSerial = 0
 
-    private fun initControls() {
-        if (!working) {
-            refresh()
-        }
-        rebuildButtons()
-    }
-
     fun refresh(finalStatus: Component? = null) {
+        started = true
         loading = true
+        dirty = true
         status = DlcTextCompat.translatable("dlc_manager.server.files_loading")
-        Thread({
-            val result = try {
-                DlcServerConnection.fetchPackList(entry, TIMEOUT_MS)
-            } catch (_: Exception) {
-                null
+        refreshJob?.cancel()
+        refreshJob = scope.launch {
+            savingOrder?.join()
+            val result = serverRequest { DlcServerConnection.fetchPackList(entry, TIMEOUT_MS) }
+            loading = false
+            if (result == null) {
+                releaseIconTextures()
+                archiveGroups = emptyList()
+                entryOrder = emptyList()
+                currentOrder = emptyList()
+                status = DlcTextCompat.translatable("dlc_manager.server.pack.load_failed")
+            } else {
+                rebuildEntries(result.packs, result.order)
+                status = finalStatus ?: DlcTextCompat.translatable("dlc_manager.pack.archive_count", archiveGroups.sumOf { it.versions.size })
             }
-            Minecraft.getInstance().execute {
-                loading = false
-                if (result == null) {
-                    releaseIconTextures()
-                    archiveGroups = emptyList()
-                    entryOrder = emptyList()
-                    currentOrder = emptyList()
-                    status = DlcTextCompat.translatable("dlc_manager.server.pack.load_failed")
-                } else {
-                    rebuildEntries(result.packs, result.order)
-                    status = finalStatus ?: DlcTextCompat.translatable("dlc_manager.pack.archive_count", archiveGroups.sumOf { it.versions.size })
-                }
-                rebuildButtons()
-            }
-        }, "dlc-server-pack-refresh").start()
-    }
-
-    private fun rebuildButtons() {
-        clearWidgets()
-        val buttonWidth = 104
-        val buttonHeight = 20
-        val gap = 8
-        val total = buttonWidth * 4 + gap * 3
-        val startX = width / 2 - total / 2
-        val y = height - 28
-        importButton = DlcScreenCompat.buttonBuilder(DlcTextCompat.translatable("dlc_manager.pack.import")) { importPack() }
-            .bounds(startX, y, buttonWidth, buttonHeight)
-            .build()
-        urlButton = DlcScreenCompat.buttonBuilder(DlcTextCompat.translatable("dlc_manager.pack.import_url")) {
-            Minecraft.getInstance().setScreen(DlcServerPackUrlScreen(this, entry))
-        }.bounds(startX + buttonWidth + gap, y, buttonWidth, buttonHeight).build()
-        applyButton = DlcScreenCompat.buttonBuilder(DlcTextCompat.translatable("dlc_manager.pack.apply")) { applyPendingChanges() }
-            .bounds(startX + (buttonWidth + gap) * 2, y, buttonWidth, buttonHeight)
-            .build()
-        backButton = DlcScreenCompat.buttonBuilder(if (hasPendingChanges()) DlcTextCompat.translatable("dlc_manager.pack.cancel_changes") else DlcTextCompat.translatable("dlc_manager.pack.back")) {
-            onBackOrCancel()
-        }.bounds(startX + (buttonWidth + gap) * 3, y, buttonWidth, buttonHeight).build()
-        refreshButton = DlcScreenCompat.buttonBuilder(DlcTextCompat.translatable("dlc_manager.server.files_refresh")) { refresh() }
-            .bounds(width - 24 - 70, 8, 70, 20)
-            .build()
-        addRenderableWidget(importButton!!)
-        addRenderableWidget(urlButton!!)
-        addRenderableWidget(applyButton!!)
-        addRenderableWidget(backButton!!)
-        addRenderableWidget(refreshButton!!)
-        updateButtonState()
-    }
-
-    private fun updateButtonState() {
-        val active = !loading && !working
-        importButton?.active = active
-        urlButton?.active = active
-        applyButton?.active = active && hasPendingChanges()
-        backButton?.active = !working
-        refreshButton?.active = active && !hasPendingChanges()
-    }
-
-    private fun drawSizedButton(guiGraphics: Any, x: Int, y: Int, width: Int, label: Component, mouseX: Int, mouseY: Int, textColor: Int = 0xFFFFFF) {
-        val hover = mouseX >= x && mouseX < x + width && mouseY >= y && mouseY < y + BUTTON_HEIGHT
-        DlcScreenCompat.fill(guiGraphics, x, y, x + width, y + BUTTON_HEIGHT, if (hover) 0xFF5A5A5A.toInt() else 0xFF404040.toInt())
-        DlcScreenCompat.drawCenteredString(guiGraphics, font, label, x + width / 2, y + 4, textColor)
+            dirty = true
+        }
     }
 
     private fun importPack() {
@@ -144,7 +78,7 @@ class DlcServerPackManagerScreen(
     }
 
     private fun applyPendingChanges() {
-        if (!hasPendingChanges()) return
+        if (!canEditPacks() || !hasPendingChanges()) return
         if (pendingInstalls.isEmpty() && pendingUninstalls.isEmpty()) {
             startWork(DlcTextCompat.translatable("dlc_manager.pack.applying"), DlcTextCompat.translatable("dlc_manager.pack.order_applied")) {
                 val orderResponse = try {
@@ -155,22 +89,20 @@ class DlcServerPackManagerScreen(
                 if (orderResponse == null || !orderResponse.ok) {
                     return@startWork DlcTextCompat.translatable("dlc_manager.pack.apply_failed", orderResponse?.message ?: "save order failed")
                 }
-                entryOrder = currentOrder.toList()
                 null
             }
             return
         }
         working = true
-        updateButtonState()
-        Minecraft.getInstance().setScreen(
-            DlcServerPackApplyScreen(
-                this,
-                entry,
-                currentOrder.toList(),
-                pendingUninstalls.toList(),
-                pendingInstalls.values.map { it.archivePath },
-            ),
+        dirty = true
+        val screen = DlcServerPackApplyScreen(
+            this, entry, currentOrder.toList(), pendingUninstalls.toList(), pendingInstalls.values.map { it.archivePath },
         )
+        scope.launch {
+            savingOrder?.join()
+            val client = Minecraft.getInstance()
+            if (client.screen === this@DlcServerPackManagerScreen) client.setScreen(screen) else working = false
+        }
     }
 
     fun finishServerPackApply(success: Boolean, message: String?) {
@@ -181,56 +113,45 @@ class DlcServerPackManagerScreen(
             refresh(DlcTextCompat.translatable("dlc_manager.pack.apply_success"))
         } else {
             status = DlcTextCompat.translatable("dlc_manager.pack.apply_failed", message ?: "failed")
-            rebuildButtons()
+            dirty = true
         }
     }
 
     fun showServerRestartPrompt() {
         Minecraft.getInstance().setScreen(DlcConfirmScreen({ restart ->
             if (restart) {
-                Thread({
-                    try {
-                        DlcServerConnection.restartServer(entry, TIMEOUT_MS)
-                    } catch (_: Exception) {
-                    }
-                }, "dlc-server-pack-restart").start()
+                scope.launch { serverRequest { DlcServerConnection.restartServer(entry, TIMEOUT_MS) } }
             }
             Minecraft.getInstance().setScreen(this)
         }, DlcTextCompat.translatable("dlc_manager.server.restart_title"), DlcTextCompat.translatable("dlc_manager.server.restart_prompt"), DlcTextCompat.translatable("dlc_manager.restart_now"), DlcTextCompat.translatable("dlc_manager.restart_later")))
     }
 
-    private fun startWork(workingText: Component, successText: Component = DlcTextCompat.translatable("dlc_manager.pack.apply_success"), clearPendingOnSuccess: Boolean = false, action: () -> Component?) {
-        if (working) return
+    private fun startWork(workingText: Component, successText: Component, action: () -> Component?) {
+        if (!canEditPacks()) return
         working = true
         status = workingText
-        updateButtonState()
-        Thread({
-            val error = action()
-            Minecraft.getInstance().execute {
+        dirty = true
+        scope.launch {
+            savingOrder?.join()
+            val error = try {
+                withContext(Dispatchers.IO) { action() }
+            } finally {
                 working = false
-                if (error == null) {
-                    if (clearPendingOnSuccess) {
-                        pendingInstalls.clear()
-                        pendingUninstalls.clear()
-                    }
-                    refresh(successText)
-                } else {
-                    status = error
-                    rebuildButtons()
-                }
+                dirty = true
             }
-        }, "dlc-server-pack-work").start()
+            if (error == null) refresh(successText) else status = error
+        }
     }
 
     private fun toggleInstall(group: PackGroup) {
         val pack = group.displayEntry
         if (pendingInstalls[pack.identifier] === pack) {
             pendingInstalls.remove(pack.identifier)
-            rebuildButtons()
+            dirty = true
             return
         }
         if (pendingUninstalls.remove(pack.identifier)) {
-            rebuildButtons()
+            dirty = true
             return
         }
         if (isEntryCurrentlyInstalled(pack)) {
@@ -239,7 +160,7 @@ class DlcServerPackManagerScreen(
             pendingInstalls[pack.identifier] = pack
             pendingUninstalls.remove(pack.identifier)
         }
-        rebuildButtons()
+        dirty = true
     }
 
     private fun confirmDelete(pack: PackEntry) {
@@ -279,27 +200,28 @@ class DlcServerPackManagerScreen(
         }, DlcTextCompat.translatable("dlc_manager.pack.open_link_title"), DlcTextCompat.translatable("dlc_manager.pack.open_link_prompt", url), DlcConfirmUtil.confirmYes(), DlcConfirmUtil.confirmNo()))
     }
 
-    private fun moveGroup(index: Int, delta: Int): Boolean {
+    private fun moveGroup(index: Int, delta: Int) {
         val target = index + delta
-        if (target !in archiveGroups.indices) return true
+        if (target !in archiveGroups.indices || index !in archiveGroups.indices) return
         val groups = archiveGroups.toMutableList()
         val moved = groups.removeAt(index)
         groups.add(target, moved)
         archiveGroups = groups
         currentOrder = groups.map { it.orderKey }
         saveOrderLive(currentOrder)
-
-        rebuildButtons()
-        return true
+        dirty = true
     }
 
     private fun saveOrderLive(order: List<String>) {
-        Thread({
-            try {
-                DlcServerConnection.savePackOrder(entry, TIMEOUT_MS, order)
-            } catch (_: Exception) {
+        queuedOrder = order.toList()
+        if (savingOrder?.isActive == true) return
+        savingOrder = scope.launch {
+            while (true) {
+                val latest = queuedOrder ?: break
+                queuedOrder = null
+                serverRequest { DlcServerConnection.savePackOrder(entry, TIMEOUT_MS, latest) }
             }
-        }, "dlc-server-pack-order").start()
+        }
     }
 
     private fun onBackOrCancel() {
@@ -310,13 +232,14 @@ class DlcServerPackManagerScreen(
             saveOrderLive(entryOrder)
             sortGroupsByCurrentOrder()
             status = DlcTextCompat.translatable("dlc_manager.pack.changes_cancelled")
-            rebuildButtons()
+            dirty = true
             return
         }
         returnToParent()
     }
 
     private fun returnToParent() {
+        refreshJob?.cancel()
         releaseIconTextures()
         Minecraft.getInstance().setScreen(parent)
     }
@@ -324,12 +247,15 @@ class DlcServerPackManagerScreen(
     private fun rebuildEntries(packs: List<DlcServerPackInfo>, order: List<String>) {
         val pendingInstallKeys = pendingInstalls.mapValues { it.value.key }
         releaseIconTextures()
-        val entries = packs.map { toEntry(it) }.filter { it.identifier.isNotBlank() && it.version.isNotBlank() && it.archivePath.isNotBlank() }
+        val entries = packs.filter {
+            !it.identifier.isNullOrBlank() && !it.version.isNullOrBlank() && !it.archivePath.isNullOrBlank()
+        }.map(::toEntry)
         val groups = groupEntries(entries)
         entryOrder = normalizeGroupOrder(order, groups)
         currentOrder = entryOrder.toList()
         archiveGroups = groups
-        normalizeSelections()
+        selectedVersionByIdentifier.clear()
+        groups.associateTo(selectedVersionByIdentifier) { it.identifier to it.selectedVersionKey }
         sortGroupsByCurrentOrder()
         pendingInstalls.clear()
         for (group in archiveGroups) {
@@ -338,9 +264,7 @@ class DlcServerPackManagerScreen(
                 pendingInstalls[pack.identifier] = pack
             }
         }
-        pendingInstalls.keys.removeIf { identifier -> archiveGroups.none { it.identifier == identifier } }
-        pendingUninstalls.removeIf { identifier -> archiveGroups.none { it.identifier == identifier } }
-
+        pendingUninstalls.retainAll(archiveGroups.mapTo(mutableSetOf()) { it.identifier })
     }
 
     private fun toEntry(info: DlcServerPackInfo): PackEntry {
@@ -366,52 +290,28 @@ class DlcServerPackManagerScreen(
         )
     }
 
-    private fun groupEntries(entries: List<PackEntry>): List<PackGroup> {
-        val byIdentifier = LinkedHashMap<String, MutableList<PackEntry>>()
-        for (entry in entries) {
-            byIdentifier.computeIfAbsent(entry.identifier) { ArrayList() }.add(entry)
-        }
-        val groups = ArrayList<PackGroup>()
-        for ((identifier, versions) in byIdentifier) {
-            versions.sortWith { a, b ->
+    private fun groupEntries(entries: List<PackEntry>): List<PackGroup> =
+        entries.groupBy { it.identifier }.map { (identifier, packs) ->
+            val versions = packs.sortedWith { a, b ->
                 val compare = DlcPackMetadata.compareVersionStrings(b.version, a.version)
                 if (compare != 0) compare else a.archivePath.compareTo(b.archivePath, ignoreCase = true)
             }
-            val installed = versions.firstOrNull { it.installed }
-            val orderEntry = installed ?: versions.first()
+            val orderEntry = versions.firstOrNull { it.installed } ?: versions.first()
             val selected = selectedVersionByIdentifier[identifier]
             val display = versions.firstOrNull { it.key == selected || it.version == selected } ?: orderEntry
-            groups.add(PackGroup(identifier, versions, orderEntry.key, display.key))
+            PackGroup(identifier, versions, orderEntry.key, display.key)
         }
-        return groups
-    }
-
-    private fun normalizeSelections() {
-        val valid = archiveGroups.mapTo(HashSet()) { it.identifier }
-        selectedVersionByIdentifier.keys.removeIf { !valid.contains(it) }
-        archiveGroups = archiveGroups.map { group ->
-            val selected = selectedVersionByIdentifier[group.identifier]
-            val display = group.versions.firstOrNull { it.key == selected || it.version == selected } ?: group.displayEntry
-            selectedVersionByIdentifier[group.identifier] = display.key
-            group.copy(selectedVersionKey = display.key)
-        }
-    }
 
     private fun normalizeGroupOrder(savedOrder: Collection<String>?, groups: List<PackGroup>): List<String> {
-        val out = ArrayList<String>()
-        savedOrder?.forEach { key ->
-            val identifier = identifierFromOrderKey(key)
-            val group = groups.firstOrNull { it.identifier == identifier } ?: return@forEach
-            if (!out.contains(group.orderKey)) out.add(group.orderKey)
-        }
-        for (group in groups) {
-            if (!out.contains(group.orderKey)) out.add(group.orderKey)
-        }
-        return out
+        val byId = groups.associateBy { it.identifier }
+        val keys = savedOrder.orEmpty().mapNotNullTo(linkedSetOf()) { byId[identifierFromOrderKey(it)]?.orderKey }
+        groups.mapTo(keys) { it.orderKey }
+        return keys.toList()
     }
 
     private fun sortGroupsByCurrentOrder() {
-        archiveGroups = archiveGroups.sortedBy { currentOrder.indexOf(it.orderKey).takeIf { index -> index >= 0 } ?: Int.MAX_VALUE }
+        val rank = currentOrder.withIndex().associate { it.value to it.index }
+        archiveGroups = archiveGroups.sortedBy { rank[it.orderKey] ?: Int.MAX_VALUE }
     }
 
     private fun identifierFromOrderKey(key: String?): String? {
@@ -431,13 +331,11 @@ class DlcServerPackManagerScreen(
                 image = NativeImage.read(input)
             }
             val loaded = image ?: return null
-            val imageWidth = loaded.width
-            val imageHeight = loaded.height
             iconTextureSerial += 1
             val texture = DlcScreenCompat.createDynamicTexture("dlc_server_pack_icon/$iconTextureSerial", loaded)
             image = null
             val location = DlcScreenCompat.registerTexture(Minecraft.getInstance().textureManager, "dlc_server_pack_icon/$iconTextureSerial", texture)
-            IconTexture(location, imageWidth, imageHeight)
+            IconTexture(location)
         } catch (_: Exception) {
             image?.close()
             null
@@ -477,93 +375,9 @@ class DlcServerPackManagerScreen(
         return DlcTextCompat.translatable("dlc_manager.pack.install")
     }
 
-    private fun actionButtons(group: PackGroup): List<RowAction> {
-        val pack = group.displayEntry
-        val out = ArrayList<RowAction>()
-        out.add(RowAction.INSTALL)
-        out.add(RowAction.DELETE)
-        if (!pack.links["issue"].isNullOrBlank()) out.add(RowAction.FEEDBACK)
-        if (!pack.links["sponsor"].isNullOrBlank()) out.add(RowAction.SUPPORT)
-        return out
-    }
-
-    private fun actionLabel(group: PackGroup, action: RowAction): Component {
-        return when (action) {
-            RowAction.INSTALL -> installButtonLabel(group)
-            RowAction.DELETE -> DlcTextCompat.translatable("dlc_manager.pack.delete")
-            RowAction.FEEDBACK -> DlcTextCompat.translatable("dlc_manager.pack.feedback")
-            RowAction.SUPPORT -> DlcTextCompat.translatable("dlc_manager.pack.support_author")
-            RowAction.MOVE_UP -> DlcTextCompat.literal("▲")
-            RowAction.MOVE_DOWN -> DlcTextCompat.literal("▼")
-        }
-    }
-
-    private fun authorLines(entry: PackEntry, width: Int): List<List<Component>> {
-        val prefix = DlcTextCompat.translatable("dlc_manager.pack.author_prefix")
-        val separator = DlcTextCompat.literal(", ")
-        val lines = ArrayList<ArrayList<Component>>()
-        var current = ArrayList<Component>()
-        var currentWidth = 0
-        fun addPart(part: Component, allowNewLine: Boolean) {
-            val partWidth = font.width(part)
-            if (allowNewLine && current.isNotEmpty() && currentWidth + partWidth > width) {
-                lines.add(current)
-                current = ArrayList()
-                currentWidth = 0
-            }
-            current.add(part)
-            currentWidth += partWidth
-        }
-        addPart(prefix, false)
-        for ((index, author) in entry.authorNames.withIndex()) {
-            if (index > 0) addPart(separator, true)
-            addPart(DlcTextFormatter.parse(author), true)
-        }
-        if (current.isNotEmpty()) lines.add(current)
-        return lines.ifEmpty { listOf(listOf(prefix)) }
-    }
-
-    private fun rowHeight(group: PackGroup, right: Int): Int {
-        val pack = group.displayEntry
-        val textX = listLeft + ORDER_BUTTON_WIDTH + 12 + ICON_SIZE + 8
-        val textRight = right - BUTTON_WIDTH - 18
-        val textWidth = max(1, textRight - textX)
-        val homepagePrompt = homepagePrompt(pack)
-        val homepageWidth = homepagePrompt?.let { min((font.width(it) * HOMEPAGE_PROMPT_SCALE).roundToInt(), max(1, textWidth / 2)) } ?: 0
-        val nameWidth = max(1, textWidth - if (homepagePrompt != null) homepageWidth + HOMEPAGE_PROMPT_GAP else 0)
-        val nameLines = max(1, font.split(pack.displayName, nameWidth).size)
-        val authorLines = authorLines(pack, textWidth).size
-        val descriptionLines = max(1, font.split(pack.description, textWidth).size)
-        val contentHeight = ROW_PADDING_TOP + nameLines * 10 + 4 + authorLines * 10 + 4 + VERSION_LINE_HEIGHT + 4 + descriptionLines * 10
-        val actionCount = actionButtons(group).size
-        val buttonHeight = max(BUTTON_HEIGHT, actionCount * BUTTON_HEIGHT + (actionCount - 1) * BUTTON_GAP)
-        return max(ROW_HEIGHT, max(contentHeight, max(buttonHeight, ROW_PADDING_TOP + ICON_SIZE)) + ROW_PADDING_BOTTOM)
-    }
-
-    private fun homepagePrompt(entry: PackEntry): Component? = if (entry.links["homepage"].isNullOrBlank()) null else DlcTextCompat.translatable("dlc_manager.pack.double_click_homepage")
-
-    private fun totalContentHeight(): Int {
-        val right = listRight - SCROLLBAR_WIDTH - 4
-        var total = 0
-        for (group in archiveGroups) total += rowHeight(group, right)
-        return total
-    }
-
-    private fun canMoveUp(index: Int) = index > 0
-    private fun canMoveDown(index: Int) = index >= 0 && index < archiveGroups.size - 1
-
-    private fun versionButtonLabel(group: PackGroup): Component = versionOptionLabel(group.displayEntry)
-
     private fun versionOptionLabel(entry: PackEntry): Component {
         return if (entry.installed) DlcTextCompat.translatable("dlc_manager.pack.version_installed", entry.version) else DlcTextCompat.literal(entry.version)
     }
-
-    private val maxScroll: Int
-        get() = max(0, totalContentHeight() - (listBottom - listTop))
-    private val listLeft: Int get() = 24
-    private val listRight: Int get() = width - 24
-    private val listTop: Int get() = 34
-    private val listBottom: Int get() = height - 64
 
     override fun shouldCloseOnEsc(): Boolean = !working
 
@@ -571,7 +385,7 @@ class DlcServerPackManagerScreen(
         if (!working) onBackOrCancel()
     }
 
-    private data class IconTexture(val location: Any, val width: Int, val height: Int)
+    private class IconTexture(val location: Any)
 
     private data class PackEntry(
         val archivePath: String,
@@ -599,80 +413,68 @@ class DlcServerPackManagerScreen(
             get() = versions.firstOrNull { it.key == selectedVersionKey } ?: versions.first()
     }
 
-    private data class Bounds(val x: Int, val y: Int, val width: Int, val height: Int)
-
-    private enum class RowAction {
-        INSTALL,
-        DELETE,
-        FEEDBACK,
-        SUPPORT,
-        MOVE_UP,
-        MOVE_DOWN,
-    }
-
     companion object {
         private const val TIMEOUT_MS = 8000
-        private const val ROW_HEIGHT = 80
-        private const val ROW_PADDING_TOP = 6
-        private const val ROW_PADDING_BOTTOM = 8
-        private const val ICON_SIZE = 32
-        private const val BUTTON_WIDTH = 58
-        private const val BUTTON_HEIGHT = 16
-        private const val BUTTON_GAP = 4
-        private const val VERSION_LINE_HEIGHT = 18
-
-
-
-
-        private const val ORDER_BUTTON_WIDTH = 18
-
-        private const val HOMEPAGE_PROMPT_GAP = 12
-        private const val HOMEPAGE_PROMPT_SCALE = 0.85f
-        private const val SCROLLBAR_WIDTH = 6
-
     }
+
     private val packAdapter = object : PackAdapter<PackGroup> {
         override fun details(group: PackGroup): PackDetails {
             val pack = group.displayEntry
             return PackDetails(pack.displayName, pack.description, pack.authorNames, pack.version, pack.iconTexture?.location?.toString(), group.selectedVersionKey)
         }
         override fun versions(group: PackGroup): List<PackVersion> = group.versions.map { PackVersion(it.key, versionOptionLabel(it).string) }
-        override fun actions(group: PackGroup): List<PackAction> {
+        override fun actions(group: PackGroup): List<PackAction> = buildList {
             val pack = group.displayEntry
-            val choices = actionButtons(group).mapTo(ArrayList<PackAction>()) { choice ->
-                PackAction(actionLabel(group, choice).string, choice == RowAction.DELETE) {
-                    when (choice) {
-                        RowAction.INSTALL -> toggleInstall(group)
-                        RowAction.DELETE -> confirmDelete(pack)
-                        RowAction.FEEDBACK -> confirmOpenLink(pack, "issue")
-                        RowAction.SUPPORT -> confirmOpenLink(pack, "sponsor")
-                        else -> {}
-                    }
-                }
+            add(PackAction(installButtonLabel(group).string, false) { toggleInstall(group) })
+            add(PackAction(tr("dlc_manager.pack.delete"), true) { confirmDelete(pack) })
+            fun link(key: String, label: String) {
+                if (!pack.links[key].isNullOrBlank()) add(PackAction(tr(label), false) { confirmOpenLink(pack, key) })
             }
-            if (!pack.links["homepage"].isNullOrBlank()) choices.add(PackAction(tr("dlc_manager.pack.homepage"), false) { confirmOpenLink(pack, "homepage") })
-            return choices
+            link("issue", "dlc_manager.pack.feedback")
+            link("sponsor", "dlc_manager.pack.support_author")
+            link("homepage", "dlc_manager.pack.homepage")
         }
+
         override fun selectVersion(group: PackGroup, key: String) { selectServerVersion(group, key) }
         override fun move(index: Int, direction: Int) { moveGroup(index, direction) }
     }
     override fun canEditPacks(): Boolean = !loading && !working
 
-    private var controlsReady = false
-    private var pageRevision = 0
     override fun buildPage() {
-        pageRevision = archiveGroups.hashCode() + pendingInstalls.hashCode() + pendingUninstalls.hashCode() + loading.hashCode() + working.hashCode() + applyButton.hashCode()
-
-        if (!controlsReady) { controlsReady = true; initControls() }
+        if (!started) refresh()
+        dirty = false
         val list = section(null, null)
         live(content, { status?.string }, "page-description")
-
         if (archiveGroups.isEmpty() && !loading) text(list, tr("dlc_manager.ui.empty_packs"), "page-description")
         renderPackRows(list, archiveGroups, packAdapter)
-        renderPackFooter(importButton, urlButton, backButton, applyButton, hasPendingChanges())
-        refreshButton?.let { mount(toolbar, it) }
-    }
-    override fun updatePage() { updateButtonState(); if (pageRevision != archiveGroups.hashCode() + pendingInstalls.hashCode() + pendingUninstalls.hashCode() + loading.hashCode() + working.hashCode() + applyButton.hashCode()) refreshPage() }
-    private fun selectServerVersion(group: PackGroup, key: String) { val selected = group.versions.firstOrNull { it.key == key } ?: return; selectedVersionByIdentifier[group.identifier] = key; archiveGroups = archiveGroups.map { if (it.identifier == group.identifier) it.copy(selectedVersionKey = key) else it }; if (pendingInstalls.containsKey(group.identifier) && isEntryCurrentlyInstalled(selected)) pendingInstalls.remove(group.identifier); rebuildButtons(); refreshPage() }
 
+        val pending = hasPendingChanges()
+        footerLeading.setAttribute("style", "display:flex")
+        action(footerLeading, tr("dlc_manager.pack.import")) { if (canEditPacks()) importPack() }.setEnabled(canEditPacks())
+        action(footerLeading, tr("dlc_manager.pack.import_url")) {
+            if (canEditPacks()) Minecraft.getInstance().setScreen(DlcServerPackUrlScreen(this, entry))
+        }.setEnabled(canEditPacks())
+        if (pending) action(footer, tr("dlc_manager.pack.cancel_changes")) { onClose() }.setEnabled(!working)
+        val apply = action(footer, tr("dlc_manager.pack.apply"), ::applyPendingChanges)
+        apply.getElement().setAttribute("class", "button primary")
+        apply.setEnabled(canEditPacks() && pending)
+        action(toolbar, tr("dlc_manager.server.files_refresh")) {
+            if (canEditPacks() && !hasPendingChanges()) refresh()
+        }.setEnabled(canEditPacks() && !pending)
+    }
+
+    override fun updatePage() {
+        if (dirty) refreshPage()
+    }
+
+    private fun selectServerVersion(group: PackGroup, key: String) {
+        val selected = group.versions.firstOrNull { it.key == key } ?: return
+        selectedVersionByIdentifier[group.identifier] = key
+        archiveGroups = archiveGroups.map { if (it.identifier == group.identifier) it.copy(selectedVersionKey = key) else it }
+        if (group.identifier in pendingInstalls) {
+            if (isEntryCurrentlyInstalled(selected)) pendingInstalls.remove(group.identifier)
+            else pendingInstalls[group.identifier] = selected
+        }
+        refreshPage()
+    }
 }

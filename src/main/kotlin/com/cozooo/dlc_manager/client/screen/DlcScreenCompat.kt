@@ -34,7 +34,6 @@ import net.minecraft.network.chat.Component
 import net.minecraft.util.FormattedCharSequence
 
 object DlcScreenCompat {
-    @JvmStatic
     fun toastManager(minecraft: Minecraft): Any {
         //? if >=26.1 {
         //return minecraft.getToastManager()
@@ -44,7 +43,6 @@ object DlcScreenCompat {
         //?}
     }
 
-    @JvmStatic
     fun openUri(uri: String) {
         //? if >=26.1 {
         //net.minecraft.util.Util.getPlatform().openUri(uri)
@@ -54,7 +52,6 @@ object DlcScreenCompat {
         //?}
     }
 
-    @JvmStatic
     fun openClickEvent(click: ClickEvent?) {
         if (click == null) return
         //? if >=26.1 {
@@ -67,7 +64,6 @@ object DlcScreenCompat {
         //?}
     }
 
-    @JvmStatic
     fun handleClick(screen: Screen, style: net.minecraft.network.chat.Style) {
         val click = style.clickEvent ?: return
         //? if >=26.1 {
@@ -78,7 +74,6 @@ object DlcScreenCompat {
         //?}
     }
 
-    @JvmStatic
     fun hasCommandPermission(player: Any?, level: Int): Boolean {
         if (player == null) return false
         //? if >=26.1 {
@@ -91,7 +86,6 @@ object DlcScreenCompat {
         //?}
     }
 
-    @JvmStatic
     fun createDynamicTexture(name: String, image: NativeImage): DynamicTexture {
         //? if >=26.1 {
         //return DynamicTexture({ name }, image)
@@ -101,7 +95,6 @@ object DlcScreenCompat {
         //?}
     }
 
-    @JvmStatic
     fun registerTexture(manager: TextureManager, name: String, texture: DynamicTexture): Any {
         //? if >=26.1 {
         /*val identifier = Identifier.parse(name)
@@ -113,7 +106,6 @@ object DlcScreenCompat {
         //?}
     }
 
-    @JvmStatic
     fun releaseTexture(manager: TextureManager, location: Any) {
         //? if >=26.1 {
         //manager.release(location as Identifier)
@@ -123,7 +115,6 @@ object DlcScreenCompat {
         //?}
     }
 
-    @JvmStatic
     fun addOrUpdatePeriodicNotification(toasts: Any, title: Component, description: Component) {
         //? if >=26.1 {
         /*if (toasts !is ToastManager) throw IllegalStateException("Failed to resolve ToastManager for periodic notification")
@@ -141,10 +132,8 @@ object DlcScreenCompat {
 
     fun interface DlcButtonPress { fun press(button: Button) }
 
-    @JvmStatic
     fun buttonBuilder(message: Component, onPress: DlcButtonPress): ButtonBuilder = ButtonBuilder(message, onPress)
 
-    @JvmStatic
     fun press(button: Button) {
         //? if >=26.1 {
         /*button.onPress(object : InputWithModifiers {
@@ -184,7 +173,6 @@ object DlcScreenCompat {
         }
     }
 
-    @JvmStatic
     fun translationKey(component: Component?): String? {
         if (component == null) return null
         //? if >=1.19.2 {
@@ -199,12 +187,10 @@ object DlcScreenCompat {
         return null
     }
 
-    @JvmStatic
     fun isFocused(widget: AbstractWidget): Boolean {
         return widget.isFocused
     }
 
-    @JvmStatic
     fun getX(widget: AbstractWidget): Int {
         //? if >=1.19.3 {
         return widget.x
@@ -213,7 +199,6 @@ object DlcScreenCompat {
         //?}
     }
 
-    @JvmStatic
     fun getY(widget: AbstractWidget): Int {
         //? if >=1.19.3 {
         return widget.y
@@ -222,7 +207,6 @@ object DlcScreenCompat {
         //?}
     }
 
-    @JvmStatic
     fun setX(widget: AbstractWidget, x: Int) {
         //? if >=1.19.3 {
         widget.x = x
@@ -231,7 +215,6 @@ object DlcScreenCompat {
         //?}
     }
 
-    @JvmStatic
     fun setY(widget: AbstractWidget, y: Int) {
         //? if >=1.19.3 {
         widget.y = y
@@ -240,7 +223,6 @@ object DlcScreenCompat {
         //?}
     }
 
-    @JvmStatic
     fun setNumericFilter(field: net.minecraft.client.gui.components.EditBox) {
         //? if >=26.1 {
         /*field.setResponder { value ->
@@ -253,7 +235,6 @@ object DlcScreenCompat {
         //?}
     }
 
-    @JvmStatic
     fun setFocused(widget: AbstractWidget, focused: Boolean) {
         //? if >=1.19.3 {
         widget.setFocused(focused)
@@ -267,7 +248,6 @@ object DlcScreenCompat {
         *///?}
     }
 
-    @JvmStatic
     fun fill(graphics: Any, left: Int, top: Int, right: Int, bottom: Int, color: Int) {
         //? if >=26.1 {
         //(graphics as GuiGraphicsExtractor).fill(left, top, right, bottom, color)
@@ -280,7 +260,6 @@ object DlcScreenCompat {
         //?}
     }
 
-    @JvmStatic
     fun drawCenteredString(graphics: Any, font: Font, text: Component, x: Int, y: Int, color: Int) {
         //? if >=26.1 {
         //(graphics as GuiGraphicsExtractor).centeredText(font, text, x, y, color)
@@ -293,7 +272,6 @@ object DlcScreenCompat {
         //?}
     }
 
-    @JvmStatic
     fun drawString(graphics: Any, font: Font, text: Component, x: Int, y: Int, color: Int, shadow: Boolean) {
         //? if >=26.1 {
         //(graphics as GuiGraphicsExtractor).text(font, text, x, y, color, shadow)
@@ -306,7 +284,6 @@ object DlcScreenCompat {
         //?}
     }
 
-    @JvmStatic
     fun drawString(graphics: Any, font: Font, text: FormattedCharSequence, x: Int, y: Int, color: Int, shadow: Boolean) {
         //? if >=26.1 {
         //(graphics as GuiGraphicsExtractor).text(font, text, x, y, color, shadow)
@@ -319,7 +296,6 @@ object DlcScreenCompat {
         //?}
     }
 
-    @JvmStatic
     fun enableScissor(graphics: Any, left: Int, top: Int, right: Int, bottom: Int) {
         //? if >=26.1 {
         //(graphics as GuiGraphicsExtractor).enableScissor(left, top, right, bottom)
@@ -335,7 +311,6 @@ object DlcScreenCompat {
         //?}
     }
 
-    @JvmStatic
     fun disableScissor(graphics: Any) {
         //? if >=26.1 {
         //(graphics as GuiGraphicsExtractor).disableScissor()
@@ -351,7 +326,6 @@ object DlcScreenCompat {
         //?}
     }
 
-    @JvmStatic
     fun pushPose(graphics: Any) {
         //? if >=26.1 {
         //(graphics as GuiGraphicsExtractor).pose().pushMatrix()
@@ -364,7 +338,6 @@ object DlcScreenCompat {
         //?}
     }
 
-    @JvmStatic
     fun scale(graphics: Any, x: Float, y: Float, z: Float) {
         //? if >=26.1 {
         //(graphics as GuiGraphicsExtractor).pose().scale(x, y)
@@ -377,7 +350,6 @@ object DlcScreenCompat {
         //?}
     }
 
-    @JvmStatic
     fun popPose(graphics: Any) {
         //? if >=26.1 {
         //(graphics as GuiGraphicsExtractor).pose().popMatrix()

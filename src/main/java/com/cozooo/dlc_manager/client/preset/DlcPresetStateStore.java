@@ -1,11 +1,11 @@
 package com.cozooo.dlc_manager.client.preset;
-import com.cozooo.dlc_manager.core.DlcDcConfigIO;
+
+import com.cozooo.dclanguage.DcObject;
+import com.cozooo.dclanguage.DcValue;
 import com.cozooo.dlc_manager.core.DlcConfig;
-import com.cozooo.dlc_manager.platform.DlcPlatformServices;
-import com.google.gson.JsonElement;
-import com.google.gson.JsonObject;
-import java.io.IOException;
-import java.nio.file.Files;
+import com.cozooo.dlc_manager.core.DlcDcConfigIO;
+import com.cozooo.dlc_manager.core.DlcDcFormatUtil;
+import com.cozooo.dlc_manager.core.DlcStateConfig;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -22,23 +22,17 @@ public final class DlcPresetStateStore {
 
     public static Map<String, DlcPresetStatus> loadPresetStatus() {
         Map<String, DlcPresetStatus> result = new LinkedHashMap<>();
-        JsonObject root = readStateFile(getStatePath());
-        if (root == null || DlcDcConfigIO.getObjectIgnoreCase(root, PRESETS_KEY) == null) {
-            root = readStateFile(legacyStatePath());
-        }
-        if (root == null) {
-            return result;
-        }
-        JsonObject presets = DlcDcConfigIO.getObjectIgnoreCase(root, PRESETS_KEY);
+        DcObject presets = DlcDcConfigIO.getObjectIgnoreCase(DlcDcFormatUtil.readObject(getStatePath()), PRESETS_KEY);
         if (presets == null) {
-            return result;
+            presets = DlcDcConfigIO.getObjectIgnoreCase(DlcDcFormatUtil.readObject(DlcStateConfig.legacyStatePath()), PRESETS_KEY);
         }
-        for (Map.Entry<String, JsonElement> entry : presets.entrySet()) {
-            if (entry.getKey() == null || entry.getValue() == null || entry.getValue().isJsonNull()) {
+        if (presets == null) return result;
+        for (Map.Entry<String, DcValue> entry : presets.entrySet()) {
+            if (entry.getKey() == null || entry.getValue() == null || !entry.getValue().isScalar()) {
                 continue;
             }
             try {
-                String raw = entry.getValue().getAsString();
+                String raw = entry.getValue().asString();
                 DlcPresetStatus status = DlcPresetStatus.fromString(raw);
                 result.put(entry.getKey(), status);
             } catch (Exception ignored) {
@@ -51,37 +45,16 @@ public final class DlcPresetStateStore {
         if (statuses == null) {
             statuses = Map.of();
         }
-        Path path = getStatePath();
-        try {
-            Files.createDirectories(path.getParent());
-        } catch (IOException ignored) {
-            return;
-        }
-        JsonObject root = readStateFile(path);
-        if (root == null) {
-            root = readStateFile(legacyStatePath());
-        }
-        if (root == null) {
-            root = new JsonObject();
-        }
-
-        JsonObject presets = new JsonObject();
+        DcObject presets = new DcObject();
         for (Map.Entry<String, DlcPresetStatus> entry : statuses.entrySet()) {
             if (entry.getKey() == null || entry.getKey().isBlank() || entry.getValue() == null) {
                 continue;
             }
-            presets.addProperty(entry.getKey(), entry.getValue().toConfigValue());
+            presets.put(entry.getKey(), entry.getValue().toConfigValue());
         }
-        DlcDcConfigIO.removeIgnoreCase(root, PRESETS_KEY);
-        root.add(PRESETS_KEY, presets);
-        DlcDcConfigIO.write(path, root, DlcDcConfigIO.Layout.GENERIC);
-    }
-
-    private static JsonObject readStateFile(Path path) {
-        return path != null && Files.exists(path) ? DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.GENERIC) : null;
-    }
-
-    private static Path legacyStatePath() {
-        return DlcPlatformServices.configDir().resolve("dlc_manager/state.dc");
+        DlcStateConfig.editStateFile(getStatePath(), root -> {
+            String key = root.keySet().stream().filter(PRESETS_KEY::equalsIgnoreCase).findFirst().orElse(PRESETS_KEY);
+            root.put(key, presets);
+        });
     }
 }

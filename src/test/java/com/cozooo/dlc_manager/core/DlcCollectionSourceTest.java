@@ -9,7 +9,7 @@ import java.nio.file.StandardOpenOption;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-import com.google.gson.JsonObject;
+import com.cozooo.dclanguage.DcObject;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -135,11 +135,11 @@ class DlcCollectionSourceTest {
         Path dlcRoot = tempDir.resolve("DLC");
         Path source = dlcRoot.resolve("collections/inline");
         Files.createDirectories(source);
-        JsonObject remote = new JsonObject();
-        remote.addProperty("identifier", "inline");
-        remote.addProperty("source", "inline.jar");
-        remote.addProperty("directUrl", "https://example.com/inline.jar");
-        remote.addProperty("target", "mods/");
+        DcObject remote = new DcObject();
+        remote.put("identifier", "inline");
+        remote.put("source", "inline.jar");
+        remote.put("directUrl", "https://example.com/inline.jar");
+        remote.put("target", "mods/");
 
         var entries = DlcCollectionSource.completionEntries(source, dlcRoot, "collection:test", List.of(remote));
 
@@ -156,11 +156,11 @@ class DlcCollectionSourceTest {
         Files.createDirectories(source);
         Files.createDirectories(cached.getParent());
         Files.writeString(cached, "jar");
-        JsonObject remote = new JsonObject();
-        remote.addProperty("identifier", "inline");
-        remote.addProperty("source", "inline.jar");
-        remote.addProperty("directUrl", "https://example.com/inline.jar");
-        remote.addProperty("target", "mods/");
+        DcObject remote = new DcObject();
+        remote.put("identifier", "inline");
+        remote.put("source", "inline.jar");
+        remote.put("directUrl", "https://example.com/inline.jar");
+        remote.put("target", "mods/");
 
         var entries = DlcCollectionSource.entries(source, dlcRoot, tempDir.resolve("game"), true, "collection:test", List.of(remote));
 

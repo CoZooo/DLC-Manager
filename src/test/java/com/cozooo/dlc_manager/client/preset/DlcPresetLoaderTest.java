@@ -175,12 +175,63 @@ class DlcPresetLoaderTest {
         assertTrue(migrated.contains("# required choice"));
         assertTrue(migrated.contains("future = {\"version\": 123456789012345678901234567890}"));
         assertTrue(migrated.contains("[extension.provider]\nvalue = 'unchanged' # preserved format\n"));
-        var parsed = com.cozooo.dclanguage.DcDocuments.read(preset).toJson();
+        var parsed = com.cozooo.dclanguage.DcDocuments.read(preset).toObject();
         assertFalse(parsed.has("identifier"));
         assertFalse(parsed.has("enable"));
-        assertEquals("custom", parsed.getAsJsonObject("basic").get("identifier").getAsString());
+        assertEquals("custom", parsed.getObject("basic").get("identifier").asString());
         DlcPresetLoader.loadAll(List.of(tempDir));
         assertEquals(migrated, Files.readString(preset));
+    }
+
+    @Test
+    void migrationDistinguishesAlarmTranslationsFromLegacySwitch() throws Exception {
+        Path file = tempDir.resolve("preset/warning.dc");
+        Files.createDirectories(file.getParent());
+        Files.writeString(file, """
+            enable = ["fileName", "source"]
+
+            [basic]
+            identifier = "warning"
+            alarm = true
+
+            [Alarm]
+            zh_cn = '请先备份' # keep
+
+            [extension]
+            fileName = 'unchanged'
+            """);
+
+        var roots = List.of(tempDir, tempDir);
+        String original = Files.readString(file);
+        assertEquals(1, DlcPresetLoader.loadAll(roots, false).size());
+        assertEquals(original, Files.readString(file));
+        DlcPresetLoader.loadAll(roots);
+        String migrated = Files.readString(file);
+        var reloaded = DlcPresetLoader.loadAll(roots).get(0);
+        assertEquals("请先备份", reloaded.resolveAlarmTip("zh_cn"));
+        assertTrue(migrated.contains("zh_cn = '请先备份' # keep"));
+        assertTrue(migrated.contains("fileName = 'unchanged'"));
+        assertEquals(List.of("fileName", "source"), reloaded.getEnable());
+        assertEquals(migrated, Files.readString(file));
+    }
+
+    @Test
+    void mixedMigrationKeepsNestedDependencyMetadata() throws Exception {
+        Path file = tempDir.resolve("preset/mixed.dc");
+        Files.createDirectories(file.getParent());
+        Files.writeString(file, """
+            enable = ["existing", "extra"]
+
+            [dependencies]
+            selection = { identifier = "existing", future = "kept" }
+            """);
+
+        DlcPresetLoader.loadAll(List.of(tempDir));
+        var preset = DlcPresetLoader.loadAll(List.of(tempDir)).get(0);
+        assertEquals(List.of("existing", "extra"), preset.getEnable());
+        var dependencies = com.cozooo.dclanguage.DcDocuments.read(file).category("dependencies");
+        assertEquals("kept", dependencies.getObject("selection").get("future").asString());
+        assertEquals(2, dependencies.size());
     }
 
     @Test

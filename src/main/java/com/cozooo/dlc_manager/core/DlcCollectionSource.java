@@ -1,5 +1,8 @@
 package com.cozooo.dlc_manager.core;
 
+import com.cozooo.dclanguage.DcArray;
+import com.cozooo.dclanguage.DcObject;
+import com.cozooo.dclanguage.DcValue;
 import com.cozooo.dlc_manager.client.core.DlcZipUtil;
 import com.cozooo.dlc_manager.client.download.DlcDownloadCandidate;
 import com.cozooo.dlc_manager.client.pack.DlcPackCFResolver;
@@ -10,8 +13,6 @@ import com.cozooo.dlc_manager.client.pack.DlcPackModrinthManifest;
 import com.cozooo.dlc_manager.client.pack.DlcPackPackage;
 import com.cozooo.dlc_manager.client.required.DlcRequiredEntry;
 import com.cozooo.dlc_manager.client.required.DlcRequiredService;
-import com.google.gson.JsonElement;
-import com.google.gson.JsonObject;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -55,7 +56,7 @@ public final class DlcCollectionSource {
         return entries(source, dlcRoot, gameRoot, allowDownloads, collectionIdentifier, List.of());
     }
 
-    public static List<DlcPackInstallPlan.FileEntry> entries(Path source, Path dlcRoot, Path gameRoot, boolean allowDownloads, String collectionIdentifier, List<JsonObject> remoteEntries) throws IOException {
+    public static List<DlcPackInstallPlan.FileEntry> entries(Path source, Path dlcRoot, Path gameRoot, boolean allowDownloads, String collectionIdentifier, List<DcObject> remoteEntries) throws IOException {
         if (source == null || dlcRoot == null || gameRoot == null) return List.of();
         Path packageRoot = materialize(source, dlcRoot);
         CollectionInfo info = inspect(packageRoot, dlcRoot, source);
@@ -81,14 +82,14 @@ public final class DlcCollectionSource {
         return completionEntries(source, dlcRoot, collectionIdentifier, List.of());
     }
 
-    public static List<DlcRequiredEntry> completionEntries(Path source, Path dlcRoot, String collectionIdentifier, List<JsonObject> remoteEntries) throws IOException {
+    public static List<DlcRequiredEntry> completionEntries(Path source, Path dlcRoot, String collectionIdentifier, List<DcObject> remoteEntries) throws IOException {
         if (source == null || dlcRoot == null) return List.of();
         Path packageRoot = materialize(source, dlcRoot);
         CollectionInfo info = inspect(packageRoot, dlcRoot, source);
         return completionEntries(info, dlcRoot, collectionIdentifier, remoteEntries);
     }
 
-    private static List<DlcRequiredEntry> completionEntries(CollectionInfo info, Path dlcRoot, String collectionIdentifier, List<JsonObject> remoteEntries) throws IOException {
+    private static List<DlcRequiredEntry> completionEntries(CollectionInfo info, Path dlcRoot, String collectionIdentifier, List<DcObject> remoteEntries) throws IOException {
         if (info == null) return List.of();
         Path requiredDir = dlcRoot.resolve("required");
         String prefix = collectionIdentifier == null || collectionIdentifier.isBlank() ? "collection" : collectionIdentifier;
@@ -119,7 +120,7 @@ public final class DlcCollectionSource {
             throw new IOException("Collection file resolution was interrupted", error);
         }
         if (remoteEntries != null) {
-            for (JsonObject remote : remoteEntries) {
+            for (DcObject remote : remoteEntries) {
                 String identifier = stringValue(remote, "identifier");
                 if (identifier == null || identifier.isBlank()) continue;
                 DlcRequiredEntry entry = new DlcRequiredEntry(null, requiredDir);
@@ -275,20 +276,20 @@ public final class DlcCollectionSource {
         return name.equals("manifest.json") || name.equals("modrinth.index.json");
     }
 
-    private static String stringValue(JsonObject obj, String key) {
-        JsonElement value = obj.get(key);
-        return value != null && value.isJsonPrimitive() && !value.getAsString().isBlank() ? value.getAsString().trim() : null;
+    private static String stringValue(DcObject obj, String key) {
+        DcValue value = obj.get(key);
+        return value != null && value.isScalar() && !value.asString().isBlank() ? value.asString().trim() : null;
     }
 
-    private static List<String> stringList(JsonElement element) {
-        if (element == null || element.isJsonNull()) return List.of();
-        if (element.isJsonPrimitive()) {
-            String value = element.getAsString().trim();
+    private static List<String> stringList(DcValue element) {
+        if (element == null || element.isNull()) return List.of();
+        if (element.isScalar()) {
+            String value = element.asString().trim();
             return value.isBlank() ? List.of() : List.of(value);
         }
-        if (!element.isJsonArray()) return List.of();
+        if (!(element instanceof DcArray array)) return List.of();
         List<String> result = new ArrayList<>();
-        for (JsonElement value : element.getAsJsonArray()) if (value.isJsonPrimitive() && !value.getAsString().isBlank()) result.add(value.getAsString().trim());
+        for (DcValue value : array) if (value.isScalar() && !value.asString().isBlank()) result.add(value.asString().trim());
         return result;
     }
 

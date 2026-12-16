@@ -1,9 +1,12 @@
 package com.cozooo.dlc_manager.core;
 
+import com.cozooo.dclanguage.DcBoolean;
+import com.cozooo.dclanguage.DcNumber;
+import com.cozooo.dclanguage.DcObject;
+import com.cozooo.dclanguage.DcString;
+import com.cozooo.dclanguage.DcValue;
 import com.cozooo.dlc_manager.platform.DlcPlatformServices;
 import com.cozooo.dlc_manager.platform.PlatformServices;
-import com.google.gson.JsonElement;
-import com.google.gson.JsonObject;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -184,75 +187,75 @@ public class DlcConfig {
         saveClientToDisk();
     }
 
-    public static JsonObject buildServerConfigJson() {
-        JsonObject root = new JsonObject();
+    public static DcObject buildServerConfig() {
+        DcObject root = new DcObject();
         writeShared(root);
         writeServer(root);
         return root;
     }
 
-    public static JsonObject buildSyncConfigJson(JsonObject source) {
-        JsonObject defaults = new JsonObject();
-        JsonObject paths = new JsonObject();
-        paths.addProperty("dlcRoot", DEFAULT_DLC_ROOT);
-        paths.addProperty("taczRoot", DEFAULT_TACZ_ROOT);
-        paths.addProperty("resourcepackRoot", DEFAULT_RESOURCEPACK_ROOT);
-        paths.addProperty("datapackRoot", DEFAULT_DATAPACK_ROOT);
-        defaults.add("paths", paths);
-        JsonObject ui = new JsonObject();
-        ui.addProperty("isEnableAllButtonShown", DEFAULT_ENABLE_ALL_SHOWN);
-        ui.addProperty("isUpdateManagerOn", DEFAULT_UPDATE_MANAGER_ON);
-        ui.addProperty("isSelfUpdateAutoCheckOn", DEFAULT_SELF_UPDATE_AUTO_CHECK_ON);
-        ui.addProperty("isPresetFuncOn", DEFAULT_PRESET_FUNC_ON);
-        ui.addProperty("waitingTime", DEFAULT_ALARM_WAITING_TIME);
-        defaults.add("ui", ui);
-        JsonObject downloads = new JsonObject();
-        downloads.addProperty("maxConcurrentDownloads", DEFAULT_MAX_CONCURRENT_DOWNLOADS);
-        downloads.addProperty("maxSegmentsPerFile", DEFAULT_MAX_SEGMENTS_PER_FILE);
-        downloads.addProperty("minSegmentMB", DEFAULT_MIN_SEGMENT_MB);
-        downloads.addProperty("maxRetryCount", DEFAULT_MAX_RETRY);
-        downloads.addProperty("connectTimeoutSeconds", DEFAULT_CONNECT_TIMEOUT_SECONDS);
-        downloads.addProperty("taskTimeoutSeconds", DEFAULT_TASK_TIMEOUT_SECONDS);
-        downloads.addProperty("downloadMirrorMode", DEFAULT_DOWNLOAD_MIRROR_MODE);
-        defaults.add("downloads", downloads);
-        JsonObject modpack = new JsonObject();
-        modpack.addProperty("modpack", DEFAULT_MODPACK);
-        modpack.addProperty("modpackUrl", DEFAULT_MODPACK_URL);
-        modpack.addProperty("updateGitRepo", DEFAULT_UPDATE_GIT_REPO_URL);
-        modpack.addProperty("autoUpdate", DEFAULT_MODPACK_AUTO_UPDATE);
-        modpack.addProperty("forceUpdate", DEFAULT_MODPACK_FORCE_UPDATE);
-        modpack.addProperty("packUpdateChannel", DEFAULT_PACK_UPDATE_CHANNEL);
-        defaults.add("modpack", modpack);
+    public static DcObject buildSyncConfig(DcObject source) {
+        DcObject defaults = new DcObject();
+        DcObject paths = new DcObject();
+        paths.put("dlcRoot", DEFAULT_DLC_ROOT);
+        paths.put("taczRoot", DEFAULT_TACZ_ROOT);
+        paths.put("resourcepackRoot", DEFAULT_RESOURCEPACK_ROOT);
+        paths.put("datapackRoot", DEFAULT_DATAPACK_ROOT);
+        defaults.put("paths", paths);
+        DcObject ui = new DcObject();
+        ui.put("isEnableAllButtonShown", DEFAULT_ENABLE_ALL_SHOWN);
+        ui.put("isUpdateManagerOn", DEFAULT_UPDATE_MANAGER_ON);
+        ui.put("isSelfUpdateAutoCheckOn", DEFAULT_SELF_UPDATE_AUTO_CHECK_ON);
+        ui.put("isPresetFuncOn", DEFAULT_PRESET_FUNC_ON);
+        ui.put("waitingTime", DEFAULT_ALARM_WAITING_TIME);
+        defaults.put("ui", ui);
+        DcObject downloads = new DcObject();
+        downloads.put("maxConcurrentDownloads", DEFAULT_MAX_CONCURRENT_DOWNLOADS);
+        downloads.put("maxSegmentsPerFile", DEFAULT_MAX_SEGMENTS_PER_FILE);
+        downloads.put("minSegmentMB", DEFAULT_MIN_SEGMENT_MB);
+        downloads.put("maxRetryCount", DEFAULT_MAX_RETRY);
+        downloads.put("connectTimeoutSeconds", DEFAULT_CONNECT_TIMEOUT_SECONDS);
+        downloads.put("taskTimeoutSeconds", DEFAULT_TASK_TIMEOUT_SECONDS);
+        downloads.put("downloadMirrorMode", DEFAULT_DOWNLOAD_MIRROR_MODE);
+        defaults.put("downloads", downloads);
+        DcObject modpack = new DcObject();
+        modpack.put("modpack", DEFAULT_MODPACK);
+        modpack.put("modpackUrl", DEFAULT_MODPACK_URL);
+        modpack.put("updateGitRepo", DEFAULT_UPDATE_GIT_REPO_URL);
+        modpack.put("autoUpdate", DEFAULT_MODPACK_AUTO_UPDATE);
+        modpack.put("forceUpdate", DEFAULT_MODPACK_FORCE_UPDATE);
+        modpack.put("packUpdateChannel", DEFAULT_PACK_UPDATE_CHANNEL);
+        defaults.put("modpack", modpack);
         for (var section : defaults.entrySet()) {
-            JsonObject incoming = DlcDcConfigIO.getObjectIgnoreCase(source, section.getKey());
-            JsonObject values = section.getValue().getAsJsonObject();
+            DcObject incoming = DlcDcConfigIO.getObjectIgnoreCase(source, section.getKey());
+            DcObject values = section.getValue().asObject();
             for (String key : new java.util.ArrayList<>(values.keySet())) {
-                JsonElement value = DlcDcConfigIO.getIgnoreCase(incoming, key);
+                DcValue value = DlcDcConfigIO.getIgnoreCase(incoming, key);
                 if (value == null && section.getKey().equals("modpack") && key.equals("updateGitRepo")) value = DlcDcConfigIO.getIgnoreCase(incoming, "updateGithubRepo");
-                if (value == null || !value.isJsonPrimitive()) continue;
-                var expected = values.getAsJsonPrimitive(key);
-                var actual = value.getAsJsonPrimitive();
-                if (expected.isNumber() && actual.isNumber()) values.addProperty(key, value.getAsInt());
-                else if (expected.isBoolean() && actual.isBoolean() || expected.isString() && actual.isString()) values.add(key, value.deepCopy());
+                if (value == null || !value.isScalar()) continue;
+                DcValue expected = values.get(key);
+                if (expected instanceof DcNumber && value instanceof DcNumber number) values.put(key, number.intValue());
+                else if ((expected instanceof DcBoolean && value instanceof DcBoolean)
+                    || (expected instanceof DcString && value instanceof DcString)) values.put(key, value.deepCopy());
             }
         }
         return defaults;
     }
 
-    public static JsonObject buildSharedConfigJson() {
-        JsonObject root = new JsonObject();
+    public static DcObject buildSharedConfig() {
+        DcObject root = new DcObject();
         writeShared(root);
         return root;
     }
 
-    public static void applyServerConfigJson(JsonObject root) {
+    public static void applyServerConfig(DcObject root) {
         if (root == null) {
             return;
         }
         readSection(root, "server", buildServerReaders());
     }
 
-    public static void applySharedConfigJson(JsonObject root) {
+    public static void applySharedConfig(DcObject root) {
         if (root == null) {
             return;
         }
@@ -936,9 +939,9 @@ public class DlcConfig {
     private static void loadClientFromDisk() {
         resetDefaults();
         Path configDir = DlcPlatformServices.configDir().resolve(CONFIG_DIR);
-        Path jsonPath = resolveManagerConfigPath(configDir, CONFIG_NAME);
-        if (Files.exists(jsonPath)) {
-            loadFromJson(jsonPath);
+        Path dcPath = resolveManagerConfigPath(configDir, CONFIG_NAME);
+        if (Files.exists(dcPath)) {
+            loadFromDc(dcPath);
         }
     }
 
@@ -947,11 +950,11 @@ public class DlcConfig {
         resetDefaults();
         Path clientPath = resolveManagerConfigPath(configDir, CONFIG_NAME);
         if (Files.exists(clientPath)) {
-            loadFromJson(clientPath);
+            loadFromDc(clientPath);
         }
         Path serverPath = resolveManagerConfigPath(configDir, CONFIG_SERVER_NAME);
         if (Files.exists(serverPath)) {
-            loadFromServerJson(serverPath);
+            loadFromServerDc(serverPath);
         }
     }
 
@@ -962,8 +965,8 @@ public class DlcConfig {
         serverRconPassword = DEFAULT_RCON_PASSWORD;
     }
 
-    private static void loadFromJson(Path jsonPath) {
-        JsonObject root = DlcDcConfigIO.read(jsonPath, DlcDcConfigIO.Layout.GENERIC);
+    private static void loadFromDc(Path dcPath) {
+        DcObject root = DlcDcConfigIO.read(dcPath, DlcDcConfigIO.Layout.GENERIC);
         if (root == null) {
             return;
         }
@@ -974,9 +977,9 @@ public class DlcConfig {
         readSection(root, "modpack", buildModpackReaders());
     }
 
-    private static void loadFromServerJson(Path jsonPath) {
+    private static void loadFromServerDc(Path dcPath) {
         resetServerDefaults();
-        JsonObject root = DlcDcConfigIO.read(jsonPath, DlcDcConfigIO.Layout.GENERIC);
+        DcObject root = DlcDcConfigIO.read(dcPath, DlcDcConfigIO.Layout.GENERIC);
         if (root == null) {
             return;
         }
@@ -985,8 +988,8 @@ public class DlcConfig {
 
     private static void ensureClientConfigFile() {
         Path configDir = DlcPlatformServices.configDir().resolve(CONFIG_DIR);
-        Path jsonPath = resolveManagerConfigPath(configDir, CONFIG_NAME);
-        if (Files.exists(jsonPath)) {
+        Path dcPath = resolveManagerConfigPath(configDir, CONFIG_NAME);
+        if (Files.exists(dcPath)) {
             return;
         }
         saveClientToDisk();
@@ -1003,15 +1006,15 @@ public class DlcConfig {
 
     private static void saveClientToDisk() {
         Path configDir = DlcPlatformServices.configDir().resolve(CONFIG_DIR);
-        Path jsonPath = managerConfigPath(configDir, CONFIG_NAME);
+        Path dcPath = managerConfigPath(configDir, CONFIG_NAME);
         try {
             Files.createDirectories(configDir);
         } catch (IOException ignored) {
             return;
         }
-        JsonObject root = new JsonObject();
+        DcObject root = new DcObject();
         writeShared(root);
-        writeJson(root, jsonPath);
+        writeDc(root, dcPath);
     }
 
     private static void saveServerToDisk() {
@@ -1022,16 +1025,16 @@ public class DlcConfig {
         } catch (IOException ignored) {
             return;
         }
-        JsonObject root = new JsonObject();
+        DcObject root = new DcObject();
         writeServer(root);
-        writeJson(root, serverPath);
+        writeDc(root, serverPath);
     }
 
-    private static void writeJson(JsonObject root, Path path) {
+    private static void writeDc(DcObject root, Path path) {
         DlcDcConfigIO.write(path, root, DlcDcConfigIO.Layout.GENERIC);
     }
 
-    private static void writeShared(JsonObject root) {
+    private static void writeShared(DcObject root) {
         writeApi(root);
         writePaths(root);
         writeUi(root);
@@ -1058,106 +1061,106 @@ public class DlcConfig {
     private static void migrateManagerLegacyJson(Path configDir, String baseName) {
     }
 
-    private static void writePaths(JsonObject root) {
-        JsonObject obj = new JsonObject();
-        obj.addProperty("dlcRoot", dlcRoot);
-        obj.addProperty("taczRoot", taczRoot);
-        obj.addProperty("resourcepackRoot", resourcepackRoot);
-        obj.addProperty("datapackRoot", datapackRoot);
-        root.add("paths", obj);
+    private static void writePaths(DcObject root) {
+        DcObject obj = new DcObject();
+        obj.put("dlcRoot", dlcRoot);
+        obj.put("taczRoot", taczRoot);
+        obj.put("resourcepackRoot", resourcepackRoot);
+        obj.put("datapackRoot", datapackRoot);
+        root.put("paths", obj);
     }
 
-    private static void writeApi(JsonObject root) {
-        JsonObject obj = new JsonObject();
-        obj.addProperty("apiEnabled", apiEnabled);
-        obj.addProperty("apiPort", apiPort);
-        obj.addProperty("apiToken", apiToken);
-        root.add("api", obj);
+    private static void writeApi(DcObject root) {
+        DcObject obj = new DcObject();
+        obj.put("apiEnabled", apiEnabled);
+        obj.put("apiPort", apiPort);
+        obj.put("apiToken", apiToken);
+        root.put("api", obj);
     }
 
-    private static void writeUi(JsonObject root) {
-        JsonObject obj = new JsonObject();
-        obj.addProperty("isEnableAllButtonShown", enableAllButtonShown);
-        obj.addProperty("isConfigButtonShown", configButtonShown);
-        obj.addProperty("isUButtomShown", uButtonShown);
-        obj.addProperty("isUpdateManagerOn", updateManagerOn);
-        obj.addProperty("isSelfUpdateAutoCheckOn", selfUpdateAutoCheckOn);
-        obj.addProperty("isPresetFuncOn", presetFuncOn);
-        obj.addProperty("isPackFuncOn", packFuncOn);
-        obj.addProperty("isPButtomShown", pButtonShown);
-        obj.addProperty("showOnFirstRun", showOnFirstRun);
-        obj.addProperty("showDependencyReminder", showDependencyReminder);
-        obj.addProperty("waitingTime", alarmWaitingTime);
-        obj.addProperty("titleAnchor", titleAnchor);
-        obj.addProperty("titleOffsetX", titleOffsetX);
-        obj.addProperty("titleOffsetY", titleOffsetY);
-        obj.addProperty("titleUpdateAnchor", titleUpdateAnchor);
-        obj.addProperty("titleUpdateOffsetX", titleUpdateOffsetX);
-        obj.addProperty("titleUpdateOffsetY", titleUpdateOffsetY);
-        obj.addProperty("noticeDisplayMode", noticeDisplayMode);
-        obj.addProperty("noticeButtonAnchor", noticeButtonAnchor);
-        obj.addProperty("noticeButtonOffsetX", noticeButtonOffsetX);
-        obj.addProperty("noticeButtonOffsetY", noticeButtonOffsetY);
-        obj.addProperty("noticePanelAnchor", noticePanelAnchor);
-        obj.addProperty("noticePanelOffsetX", noticePanelOffsetX);
-        obj.addProperty("noticePanelOffsetY", noticePanelOffsetY);
-        obj.addProperty("noticePanelWidth", noticePanelWidth);
-        obj.addProperty("noticePanelHeight", noticePanelHeight);
-        root.add("ui", obj);
+    private static void writeUi(DcObject root) {
+        DcObject obj = new DcObject();
+        obj.put("isEnableAllButtonShown", enableAllButtonShown);
+        obj.put("isConfigButtonShown", configButtonShown);
+        obj.put("isUButtomShown", uButtonShown);
+        obj.put("isUpdateManagerOn", updateManagerOn);
+        obj.put("isSelfUpdateAutoCheckOn", selfUpdateAutoCheckOn);
+        obj.put("isPresetFuncOn", presetFuncOn);
+        obj.put("isPackFuncOn", packFuncOn);
+        obj.put("isPButtomShown", pButtonShown);
+        obj.put("showOnFirstRun", showOnFirstRun);
+        obj.put("showDependencyReminder", showDependencyReminder);
+        obj.put("waitingTime", alarmWaitingTime);
+        obj.put("titleAnchor", titleAnchor);
+        obj.put("titleOffsetX", titleOffsetX);
+        obj.put("titleOffsetY", titleOffsetY);
+        obj.put("titleUpdateAnchor", titleUpdateAnchor);
+        obj.put("titleUpdateOffsetX", titleUpdateOffsetX);
+        obj.put("titleUpdateOffsetY", titleUpdateOffsetY);
+        obj.put("noticeDisplayMode", noticeDisplayMode);
+        obj.put("noticeButtonAnchor", noticeButtonAnchor);
+        obj.put("noticeButtonOffsetX", noticeButtonOffsetX);
+        obj.put("noticeButtonOffsetY", noticeButtonOffsetY);
+        obj.put("noticePanelAnchor", noticePanelAnchor);
+        obj.put("noticePanelOffsetX", noticePanelOffsetX);
+        obj.put("noticePanelOffsetY", noticePanelOffsetY);
+        obj.put("noticePanelWidth", noticePanelWidth);
+        obj.put("noticePanelHeight", noticePanelHeight);
+        root.put("ui", obj);
     }
 
-    private static void writeDownloads(JsonObject root) {
-        JsonObject obj = new JsonObject();
-        obj.addProperty("maxConcurrentDownloads", maxConcurrentDownloads);
-        obj.addProperty("maxSegmentsPerFile", maxSegmentsPerFile);
-        obj.addProperty("minSegmentMB", minSegmentMb);
-        obj.addProperty("maxRetryCount", maxRetryCount);
-        obj.addProperty("connectTimeoutSeconds", connectTimeoutSeconds);
-        obj.addProperty("taskTimeoutSeconds", taskTimeoutSeconds);
-        obj.addProperty("downloadMirrorMode", getDownloadMirrorMode());
-        root.add("downloads", obj);
+    private static void writeDownloads(DcObject root) {
+        DcObject obj = new DcObject();
+        obj.put("maxConcurrentDownloads", maxConcurrentDownloads);
+        obj.put("maxSegmentsPerFile", maxSegmentsPerFile);
+        obj.put("minSegmentMB", minSegmentMb);
+        obj.put("maxRetryCount", maxRetryCount);
+        obj.put("connectTimeoutSeconds", connectTimeoutSeconds);
+        obj.put("taskTimeoutSeconds", taskTimeoutSeconds);
+        obj.put("downloadMirrorMode", getDownloadMirrorMode());
+        root.put("downloads", obj);
     }
 
-    private static void writeServer(JsonObject root) {
-        JsonObject obj = new JsonObject();
-        obj.addProperty("serverPassword", serverPassword);
+    private static void writeServer(DcObject root) {
+        DcObject obj = new DcObject();
+        obj.put("serverPassword", serverPassword);
         if (!DEFAULT_RCON_HOST.equals(serverRconHost) || serverRconPort != DEFAULT_RCON_PORT || !DEFAULT_RCON_PASSWORD.equals(serverRconPassword)) {
-            obj.addProperty("rconHost", serverRconHost);
-            obj.addProperty("rconPort", serverRconPort);
-            obj.addProperty("rconPassword", serverRconPassword);
+            obj.put("rconHost", serverRconHost);
+            obj.put("rconPort", serverRconPort);
+            obj.put("rconPassword", serverRconPassword);
         }
-        root.add("server", obj);
+        root.put("server", obj);
     }
 
-    private static void writeModpack(JsonObject root) {
-        JsonObject obj = new JsonObject();
-        obj.addProperty("modpack", modpack);
-        obj.addProperty("modpackUrl", modpackUrlClient);
-        obj.addProperty("updateGitRepo", updateGitRepoClient);
-        obj.addProperty("autoUpdate", modpackAutoUpdate);
-        obj.addProperty("forceUpdate", modpackForceUpdate);
-        obj.addProperty("packUpdateChannel", packUpdateChannel);
-        root.add("modpack", obj);
+    private static void writeModpack(DcObject root) {
+        DcObject obj = new DcObject();
+        obj.put("modpack", modpack);
+        obj.put("modpackUrl", modpackUrlClient);
+        obj.put("updateGitRepo", updateGitRepoClient);
+        obj.put("autoUpdate", modpackAutoUpdate);
+        obj.put("forceUpdate", modpackForceUpdate);
+        obj.put("packUpdateChannel", packUpdateChannel);
+        root.put("modpack", obj);
     }
 
-    private static void readSection(JsonObject root, String section, Map<String, Consumer<JsonElement>> keyMap) {
+    private static void readSection(DcObject root, String section, Map<String, Consumer<DcValue>> keyMap) {
         if (root == null || keyMap.isEmpty()) {
             return;
         }
-        JsonObject obj = DlcDcConfigIO.getObjectIgnoreCase(root, section);
+        DcObject obj = DlcDcConfigIO.getObjectIgnoreCase(root, section);
         if (obj == null) {
             return;
         }
-        for (Map.Entry<String, Consumer<JsonElement>> entry : keyMap.entrySet()) {
-            JsonElement value = DlcDcConfigIO.getIgnoreCase(obj, entry.getKey());
+        for (Map.Entry<String, Consumer<DcValue>> entry : keyMap.entrySet()) {
+            DcValue value = DlcDcConfigIO.getIgnoreCase(obj, entry.getKey());
             if (value != null) {
                 entry.getValue().accept(value);
             }
         }
     }
 
-    private static Map<String, Consumer<JsonElement>> buildPathReaders() {
-        Map<String, Consumer<JsonElement>> map = new HashMap<>();
+    private static Map<String, Consumer<DcValue>> buildPathReaders() {
+        Map<String, Consumer<DcValue>> map = new HashMap<>();
         map.put("dlcRoot", value -> dlcRoot = asString(value, DEFAULT_DLC_ROOT));
         map.put("taczRoot", value -> taczRoot = asString(value, DEFAULT_TACZ_ROOT));
         map.put("resourcepackRoot", value -> resourcepackRoot = asString(value, DEFAULT_RESOURCEPACK_ROOT));
@@ -1165,16 +1168,16 @@ public class DlcConfig {
         return map;
     }
 
-    private static Map<String, Consumer<JsonElement>> buildApiReaders() {
-        Map<String, Consumer<JsonElement>> map = new HashMap<>();
+    private static Map<String, Consumer<DcValue>> buildApiReaders() {
+        Map<String, Consumer<DcValue>> map = new HashMap<>();
         map.put("apiEnabled", value -> apiEnabled = asBoolean(value, DEFAULT_API_ENABLED));
         map.put("apiPort", value -> apiPort = clampInt(asInt(value, DEFAULT_API_PORT), 0, 65535, DEFAULT_API_PORT));
         map.put("apiToken", value -> apiToken = asString(value, DEFAULT_API_TOKEN));
         return map;
     }
 
-    private static Map<String, Consumer<JsonElement>> buildUiReaders() {
-        Map<String, Consumer<JsonElement>> map = new HashMap<>();
+    private static Map<String, Consumer<DcValue>> buildUiReaders() {
+        Map<String, Consumer<DcValue>> map = new HashMap<>();
         map.put("isEnableAllButtonShown", value -> enableAllButtonShown = asBoolean(value, DEFAULT_ENABLE_ALL_SHOWN));
         map.put("isConfigButtonShown", value -> configButtonShown = asBoolean(value, DEFAULT_CONFIG_BUTTON_SHOWN));
         map.put("isUButtomShown", value -> uButtonShown = asBoolean(value, DEFAULT_U_BUTTON_SHOWN));
@@ -1208,8 +1211,8 @@ public class DlcConfig {
         return map;
     }
 
-    private static Map<String, Consumer<JsonElement>> buildServerReaders() {
-        Map<String, Consumer<JsonElement>> map = new HashMap<>();
+    private static Map<String, Consumer<DcValue>> buildServerReaders() {
+        Map<String, Consumer<DcValue>> map = new HashMap<>();
         map.put("serverPassword", value -> serverPassword = asString(value, DEFAULT_SERVER_PASSWORD));
         map.put("rconHost", value -> serverRconHost = asString(value, DEFAULT_RCON_HOST));
         map.put("rconPort", value -> serverRconPort = clampInt(asInt(value, DEFAULT_RCON_PORT), 1, 65535, DEFAULT_RCON_PORT));
@@ -1217,8 +1220,8 @@ public class DlcConfig {
         return map;
     }
 
-    private static Map<String, Consumer<JsonElement>> buildModpackReaders() {
-        Map<String, Consumer<JsonElement>> map = new LinkedHashMap<>();
+    private static Map<String, Consumer<DcValue>> buildModpackReaders() {
+        Map<String, Consumer<DcValue>> map = new LinkedHashMap<>();
         map.put("modpack", value -> modpack = asString(value, DEFAULT_MODPACK));
         map.put("modpackUrl", value -> modpackUrlClient = asString(value, DEFAULT_MODPACK_URL));
         map.put("updateGithubRepo", value -> updateGitRepoClient = asString(value, DEFAULT_UPDATE_GIT_REPO_URL));
@@ -1229,8 +1232,8 @@ public class DlcConfig {
         return map;
     }
 
-    private static Map<String, Consumer<JsonElement>> buildDownloadReaders() {
-        Map<String, Consumer<JsonElement>> map = new HashMap<>();
+    private static Map<String, Consumer<DcValue>> buildDownloadReaders() {
+        Map<String, Consumer<DcValue>> map = new HashMap<>();
         map.put("maxConcurrentDownloads", value -> maxConcurrentDownloads = Math.max(1, asInt(value, DEFAULT_MAX_CONCURRENT_DOWNLOADS)));
         map.put("maxSegmentsPerFile", value -> maxSegmentsPerFile = Math.max(1, asInt(value, DEFAULT_MAX_SEGMENTS_PER_FILE)));
         map.put("minSegmentMB", value -> minSegmentMb = Math.max(1, asInt(value, DEFAULT_MIN_SEGMENT_MB)));
@@ -1260,39 +1263,45 @@ public class DlcConfig {
         return value;
     }
 
-    private static int asInt(JsonElement element, int fallback) {
-        if (element == null || element.isJsonNull()) {
+    private static int asInt(DcValue element, int fallback) {
+        if (element == null || element.isNull()) {
             return fallback;
         }
         try {
-            if (element.isJsonPrimitive()) {
-                return element.getAsInt();
+            if (element instanceof DcNumber number) {
+                return number.intValue();
+            }
+            if (element instanceof DcString str) {
+                return Integer.parseInt(str.value().trim());
             }
         } catch (Exception ignored) {
         }
         return fallback;
     }
 
-    private static boolean asBoolean(JsonElement element, boolean fallback) {
-        if (element == null || element.isJsonNull()) {
+    private static boolean asBoolean(DcValue element, boolean fallback) {
+        if (element == null || element.isNull()) {
             return fallback;
         }
         try {
-            if (element.isJsonPrimitive()) {
-                return element.getAsBoolean();
+            if (element instanceof DcBoolean bool) {
+                return bool.value();
+            }
+            if (element instanceof DcString str) {
+                return Boolean.parseBoolean(str.value());
             }
         } catch (Exception ignored) {
         }
         return fallback;
     }
 
-    private static String asString(JsonElement element, String fallback) {
-        if (element == null || element.isJsonNull()) {
+    private static String asString(DcValue element, String fallback) {
+        if (element == null || element.isNull()) {
             return fallback;
         }
         try {
-            if (element.isJsonPrimitive()) {
-                String value = element.getAsString();
+            if (element.isScalar()) {
+                String value = element.asString();
                 if (value != null) {
                     return value;
                 }
@@ -1439,24 +1448,24 @@ public class DlcConfig {
         if (path == null || !Files.exists(path) || path.getFileName() == null) {
             return;
         }
-        JsonObject obj = DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.DLC_STRUCTURED);
+        DcObject obj = DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.DLC_STRUCTURED);
         if (obj == null) {
             return;
         }
         String fallbackName = DlcDcFormatUtil.stripConfigExtension(path.getFileName().toString());
-        JsonObject normalized = normalizeInfoEntry(obj, fallbackName);
+        DcObject normalized = normalizeInfoEntry(obj, fallbackName);
         DlcDcConfigIO.write(path, normalized, DlcDcConfigIO.Layout.DLC_STRUCTURED);
     }
 
-    private static JsonObject normalizeInfoEntry(JsonObject input, String fallbackName) {
-        JsonObject out = new JsonObject();
+    private static DcObject normalizeInfoEntry(DcObject input, String fallbackName) {
+        DcObject out = new DcObject();
         if (input != null) {
-            for (Map.Entry<String, JsonElement> entry : input.entrySet()) {
+            for (Map.Entry<String, DcValue> entry : input.entrySet()) {
                 String key = entry.getKey();
                 if (key == null || key.isBlank()) {
                     continue;
                 }
-                out.add(key, entry.getValue());
+                out.put(key, entry.getValue());
             }
         }
 
@@ -1464,33 +1473,33 @@ public class DlcConfig {
         if (fileName == null || fileName.isBlank()) {
             fileName = fallbackName == null ? "" : fallbackName;
             DlcDcConfigIO.removeIgnoreCase(out, "source");
-            out.addProperty("source", fileName);
+            out.put("source", fileName);
         }
 
         String identifier = DlcDcConfigIO.getStringIgnoreCase(out, "identifier");
         if (identifier == null || identifier.isBlank()) {
             identifier = fileName;
             DlcDcConfigIO.removeIgnoreCase(out, "identifier");
-            out.addProperty("identifier", identifier == null ? "" : identifier);
+            out.put("identifier", identifier == null ? "" : identifier);
         }
 
         if (!DlcDcConfigIO.hasIgnoreCase(out, "type")) {
-            out.addProperty("type", "others");
+            out.put("type", "others");
         }
         if (!DlcDcConfigIO.hasIgnoreCase(out, "hidden")) {
-            out.addProperty("hidden", false);
+            out.put("hidden", false);
         }
         if (!DlcDcConfigIO.hasIgnoreCase(out, "AllowEnableByAll")) {
-            out.addProperty("AllowEnableByAll", true);
+            out.put("AllowEnableByAll", true);
         }
         if (!DlcDcConfigIO.hasIgnoreCase(out, "dependencies")) {
-            out.addProperty("dependencies", "");
+            out.put("dependencies", "");
         }
         if (!DlcDcConfigIO.hasIgnoreCase(out, "conflicts")) {
-            out.addProperty("conflicts", "");
+            out.put("conflicts", "");
         }
         if (!DlcDcConfigIO.hasIgnoreCase(out, "alarm")) {
-            out.addProperty("alarm", false);
+            out.put("alarm", false);
         }
 
         normalizeLocalizedField(out, "DisplayName", fileName);
@@ -1498,32 +1507,32 @@ public class DlcConfig {
         return out;
     }
 
-    private static void normalizeLocalizedField(JsonObject obj, String key, String defaultEnUs) {
-        JsonObject localized = new JsonObject();
-        JsonObject fromObject = DlcDcConfigIO.getObjectIgnoreCase(obj, key);
+    private static void normalizeLocalizedField(DcObject obj, String key, String defaultEnUs) {
+        DcObject localized = new DcObject();
+        DcObject fromObject = DlcDcConfigIO.getObjectIgnoreCase(obj, key);
         if (fromObject != null) {
-            for (Map.Entry<String, JsonElement> entry : fromObject.entrySet()) {
-                JsonElement value = entry.getValue();
-                if (value == null || !value.isJsonPrimitive()) {
+            for (Map.Entry<String, DcValue> entry : fromObject.entrySet()) {
+                DcValue value = entry.getValue();
+                if (value == null || !value.isScalar()) {
                     continue;
                 }
                 String lang = DlcDcConfigIO.normalizeLangKey(entry.getKey());
                 if (lang == null || lang.isBlank()) {
                     continue;
                 }
-                localized.addProperty(lang, value.getAsString());
+                localized.put(lang, value.asString());
             }
         } else {
             String single = DlcDcConfigIO.getStringIgnoreCase(obj, key);
             if (single != null && !single.isBlank()) {
-                localized.addProperty("en_us", single);
+                localized.put("en_us", single);
             }
         }
-        if (localized.entrySet().isEmpty() && defaultEnUs != null && !defaultEnUs.isBlank()) {
-            localized.addProperty("en_us", defaultEnUs);
+        if (localized.isEmpty() && defaultEnUs != null && !defaultEnUs.isBlank()) {
+            localized.put("en_us", defaultEnUs);
         }
         DlcDcConfigIO.removeIgnoreCase(obj, key);
-        obj.add(key, localized);
+        obj.put(key, localized);
     }
 
     private static void migrateRemoteConfigsToDc(Path remoteRoot) {
@@ -1552,7 +1561,7 @@ public class DlcConfig {
         }
         String lower = path.getFileName().toString().toLowerCase(Locale.ROOT);
         if (lower.endsWith(DlcDcFormatUtil.DC_EXTENSION)) {
-            JsonObject obj = readRemoteDcObject(path);
+            DcObject obj = readRemoteDcObject(path);
             if (obj == null) {
                 return;
             }
@@ -1560,7 +1569,7 @@ public class DlcConfig {
         }
     }
 
-    private static JsonObject readRemoteDcObject(Path path) {
+    private static DcObject readRemoteDcObject(Path path) {
         if (path == null || !Files.exists(path)) {
             return null;
         }

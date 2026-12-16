@@ -18,3 +18,8 @@ DLC Manager embeds the original Kotlin JVM standard library JAR without changing
 its class files, package names, module descriptors or multi-release metadata.
 The early Java bridge loads this archive through an isolated runtime class loader.
 The Kotlin compiler, Kotlin/Native runtime, JS and Wasm distributions are not bundled.
+
+The isolated early runtime also includes relocated JetBrains libraries
+under Apache-2.0 (../Apache-2.0.txt):
+- kotlinx.coroutines JVM core: https://github.com/Kotlin/kotlinx.coroutines
+- kotlinx.serialization JVM core and JSON: https://github.com/Kotlin/kotlinx.serialization

@@ -9,13 +9,17 @@ import com.cozooo.dlc_manager.core.control.DlcControlModels.DlcApplyReport
 import com.cozooo.dlc_manager.core.control.DlcControlModels.DlcItemView
 import com.cozooo.dlc_manager.core.control.DlcControlService
 import com.cozooo.dlc_manager.platform.DlcTextCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import net.minecraft.commands.CommandSourceStack
 import net.minecraft.network.chat.Component
 import java.util.Locale
-import java.util.concurrent.CompletableFuture
 
 object DlcServerCommandHandlers {
-    @JvmStatic
+    private val commandScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     fun handleHelp(source: CommandSourceStack): Int {
         sendSuccess(source, DlcTextCompat.translatable("dlc_manager.command.help.header"))
         sendSuccess(source, DlcTextCompat.translatable("dlc_manager.command.help.query"))
@@ -26,7 +30,6 @@ object DlcServerCommandHandlers {
         return 1
     }
 
-    @JvmStatic
     fun handleStatus(source: CommandSourceStack): Int {
         val summary = DlcControlService.getSummary()
         sendSuccess(
@@ -44,7 +47,6 @@ object DlcServerCommandHandlers {
         return 1
     }
 
-    @JvmStatic
     fun handleVersion(source: CommandSourceStack): Int {
         val version = DlcControlService.getVersion()
         sendSuccess(
@@ -61,7 +63,6 @@ object DlcServerCommandHandlers {
         return 1
     }
 
-    @JvmStatic
     fun handlePending(source: CommandSourceStack): Int {
         val pending = DlcControlService.listPending()
         if (pending.isEmpty()) {
@@ -85,7 +86,6 @@ object DlcServerCommandHandlers {
         return pending.size
     }
 
-    @JvmStatic
     fun handleList(source: CommandSourceStack, filter: String?): Int {
         val normalized = if (filter.isNullOrBlank()) "all" else filter.trim().lowercase(Locale.ROOT)
         val items: List<DlcItemView> = when (normalized) {
@@ -125,7 +125,6 @@ object DlcServerCommandHandlers {
         return items.size
     }
 
-    @JvmStatic
     fun handleInfo(source: CommandSourceStack, target: String): Int {
         val item = DlcControlService.get(target)
         if (item == null) {
@@ -158,7 +157,6 @@ object DlcServerCommandHandlers {
         return 1
     }
 
-    @JvmStatic
     fun handleCheck(source: CommandSourceStack, target: String): Int {
         val item = DlcControlService.get(target)
         if (item == null) {
@@ -176,49 +174,42 @@ object DlcServerCommandHandlers {
         return if (item.isEnabled()) 1 else 0
     }
 
-    @JvmStatic
     fun handleSetEnabledNow(source: CommandSourceStack, target: String, enabled: Boolean, mode: String): Int {
         val options = DlcApplyOptions.defaults("command").withMode(mode)
         val result = DlcControlService.setEnabledNow(listOf(target), enabled, options)
         return reportActionResult(source, result, true)
     }
 
-    @JvmStatic
     fun handleToggleNow(source: CommandSourceStack, target: String, mode: String): Int {
         val options = DlcApplyOptions.defaults("command").withMode(mode)
         val result = DlcControlService.toggleNow(target, options)
         return reportActionResult(source, result, true)
     }
 
-    @JvmStatic
     fun handleStageSetEnabled(source: CommandSourceStack, target: String, enabled: Boolean): Int {
         val options = DlcApplyOptions.defaults("command")
         val result = DlcControlService.setEnabled(listOf(target), enabled, options)
         return reportActionResult(source, result, false)
     }
 
-    @JvmStatic
     fun handleStageToggle(source: CommandSourceStack, target: String): Int {
         val options = DlcApplyOptions.defaults("command")
         val result = DlcControlService.toggle(target, options)
         return reportActionResult(source, result, false)
     }
 
-    @JvmStatic
     fun handleStageDiscard(source: CommandSourceStack): Int {
         val count = DlcControlService.discard("command")
         sendSuccess(source, DlcTextCompat.translatable("dlc_manager.command.stage.discarded", count))
         return 1
     }
 
-    @JvmStatic
     fun handleApply(source: CommandSourceStack, mode: String, prompt: String): Int {
         val options = DlcApplyOptions.defaults("command").withMode(mode).withPrompt(prompt)
         val report = DlcControlService.apply(options)
         return reportApplyReport(source, report)
     }
 
-    @JvmStatic
     fun handlePresetList(source: CommandSourceStack): Int {
         if (!DlcConfig.isPresetFuncOn()) {
             sendFailure(source, DlcTextCompat.translatable("dlc_manager.command.preset.disabled"))
@@ -245,7 +236,6 @@ object DlcServerCommandHandlers {
         return presets.size
     }
 
-    @JvmStatic
     fun handlePresetInfo(source: CommandSourceStack, ref: String): Int {
         if (!DlcConfig.isPresetFuncOn()) {
             sendFailure(source, DlcTextCompat.translatable("dlc_manager.command.preset.disabled"))
@@ -270,7 +260,6 @@ object DlcServerCommandHandlers {
         return 1
     }
 
-    @JvmStatic
     fun handlePresetCheck(source: CommandSourceStack, ref: String): Int {
         if (!DlcConfig.isPresetFuncOn()) {
             sendFailure(source, DlcTextCompat.translatable("dlc_manager.command.preset.disabled"))
@@ -293,21 +282,18 @@ object DlcServerCommandHandlers {
         return if (preset.isEnabled()) 1 else 0
     }
 
-    @JvmStatic
     fun handlePresetSetEnabledNow(source: CommandSourceStack, ref: String, enabled: Boolean, mode: String): Int {
         val options = DlcApplyOptions.defaults("command").withMode(mode)
         val result = DlcControlService.applyPreset(ref, enabled, options)
         return reportActionResult(source, result, true)
     }
 
-    @JvmStatic
     fun handlePresetToggleNow(source: CommandSourceStack, ref: String, mode: String): Int {
         val current = DlcControlService.getPreset(ref)
         val next = current == null || !current.isEnabled()
         return handlePresetSetEnabledNow(source, ref, next, mode)
     }
 
-    @JvmStatic
     fun handleReload(source: CommandSourceStack, kind: String?): Int {
         val normalized = if (kind.isNullOrBlank()) "all" else kind.trim().lowercase(Locale.ROOT)
         if (normalized != "all" && normalized != "both" &&
@@ -326,14 +312,12 @@ object DlcServerCommandHandlers {
         return 0
     }
 
-    @JvmStatic
     fun handleRefresh(source: CommandSourceStack): Int {
         val items = DlcControlService.refresh()
         sendSuccess(source, DlcTextCompat.translatable("dlc_manager.command.refresh.done", items.size))
         return 1
     }
 
-    @JvmStatic
     fun handleNotify(source: CommandSourceStack, targetKind: String, style: String?, message: String?): Int {
         val normalizedStyle = DlcApplyOptions.normalizePrompt(style)
         if (normalizedStyle != "auto" && normalizedStyle != "toast" &&
@@ -355,7 +339,6 @@ object DlcServerCommandHandlers {
         return 0
     }
 
-    @JvmStatic
     fun handleServerManager(source: CommandSourceStack): Int {
         if (!isDedicatedServer(source)) {
             sendFailure(source, DlcTextCompat.translatable("dlc_manager.server.command_dedicated_only"))
@@ -368,7 +351,6 @@ object DlcServerCommandHandlers {
         return 1
     }
 
-    @JvmStatic
     fun handleServerUpdate(source: CommandSourceStack): Int {
         if (!isDedicatedServer(source)) {
             sendFailure(source, DlcTextCompat.translatable("dlc_manager.server.command_dedicated_only"))
@@ -378,19 +360,19 @@ object DlcServerCommandHandlers {
             return 0
         }
         sendSuccess(source, DlcTextCompat.translatable("dlc_manager.update.applying"))
-        CompletableFuture.runAsync {
+        commandScope.launch {
             val check = DlcUpdateService.checkForUpdates()
             if (!check.hasUpdates()) {
                 execute(source) { sendSuccess(source, DlcTextCompat.translatable("dlc_manager.update.no_updates")) }
-                return@runAsync
+                return@launch
             }
             val result = DlcUpdateService.applyUpdates(check.updates, false)
-            if (result?.isSuccess == true) {
+            if (result.isSuccess) {
                 execute(source) {
                     sendSuccess(source, DlcTextCompat.translatable("dlc_manager.update.success"))
                     sendSuccess(source, DlcTextCompat.translatable("dlc_manager.update.restart"))
                 }
-            } else if (result?.isMissing == true) {
+            } else if (result.isMissing) {
                 execute(source) { sendFailure(source, DlcTextCompat.translatable("dlc_manager.update.missing_title")) }
             } else {
                 execute(source) { sendFailure(source, DlcTextCompat.translatable("dlc_manager.update.failed")) }
@@ -399,7 +381,6 @@ object DlcServerCommandHandlers {
         return 1
     }
 
-    @JvmStatic
     fun handleServerUpdateManager(source: CommandSourceStack): Int {
         if (!isDedicatedServer(source)) {
             sendFailure(source, DlcTextCompat.translatable("dlc_manager.server.command_dedicated_only"))
@@ -422,7 +403,6 @@ object DlcServerCommandHandlers {
         return 1
     }
 
-    @JvmStatic
     fun handleServerSelfUpdate(source: CommandSourceStack): Int {
         if (!isDedicatedServer(source)) {
             sendFailure(source, DlcTextCompat.translatable("dlc_manager.server.command_dedicated_only"))
@@ -432,11 +412,11 @@ object DlcServerCommandHandlers {
             return 0
         }
         sendSuccess(source, DlcTextCompat.translatable("dlc_manager.self_update.checking"))
-        CompletableFuture.runAsync {
+        commandScope.launch {
             val result = DlcSelfUpdateService.checkForUpdate()
             if (!result.hasUpdate) {
                 execute(source) { sendSuccess(source, DlcTextCompat.translatable("dlc_manager.self_update.none")) }
-                return@runAsync
+                return@launch
             }
             val download = DlcSelfUpdateService.downloadUpdate(result)
             if (download.success) {
@@ -448,7 +428,6 @@ object DlcServerCommandHandlers {
         return 1
     }
 
-    @JvmStatic
     fun handleServerPush(source: CommandSourceStack): Int {
         if (!isDedicatedServer(source)) {
             sendFailure(source, DlcTextCompat.translatable("dlc_manager.server.command_dedicated_only"))
@@ -568,7 +547,7 @@ object DlcServerCommandHandlers {
         return true
     }
 
-    private fun execute(source: CommandSourceStack, runnable: Runnable) {
+    private fun execute(source: CommandSourceStack, action: () -> Unit) {
         //? if >=26.1 {
         /*val server = try {
             source.server
@@ -576,16 +555,16 @@ object DlcServerCommandHandlers {
             null
         }
         if (server != null) {
-            server.execute(runnable)
+            server.execute(action)
         } else {
-            runnable.run()
+            action()
         }
         *///?} else {
         val server = source.server
         if (server != null) {
-            server.execute(runnable)
+            server.execute(action)
         } else {
-            runnable.run()
+            action()
         }
         //?}
     }

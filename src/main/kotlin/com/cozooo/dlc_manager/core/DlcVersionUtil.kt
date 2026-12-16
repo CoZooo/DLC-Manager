@@ -195,14 +195,9 @@ object DlcVersionUtil {
                             break
                         }
                         if (rest.isNotBlank()) {
-                            val digits = StringBuilder()
-                            var index = 0
-                            while (index < rest.length && rest[index].isDigit()) {
-                                digits.append(rest[index])
-                                index++
-                            }
+                            val digits = rest.takeWhile(Char::isDigit)
                             if (digits.isNotEmpty()) {
-                                number = digits.toString().toIntOrNull() ?: 0
+                                number = digits.toIntOrNull() ?: 0
                             }
                         }
                     }

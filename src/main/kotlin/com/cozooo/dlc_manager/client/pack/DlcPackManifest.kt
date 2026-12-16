@@ -1,10 +1,14 @@
 package com.cozooo.dlc_manager.client.pack
 
-import com.google.gson.JsonObject
-import com.google.gson.JsonParser
+import com.cozooo.dlc_manager.core.arrOrNull
+import com.cozooo.dlc_manager.core.decodeJsonObject
+import com.cozooo.dlc_manager.core.nonBlankString
+import com.cozooo.dlc_manager.core.toKxJsonObject
+import kotlinx.serialization.json.JsonObject
 import java.io.IOException
-import java.nio.file.Files
 import java.nio.file.Path
+import kotlin.io.path.inputStream
+import kotlin.io.path.isRegularFile
 
 class DlcPackManifest private constructor(
     @JvmField val files: List<FileRef>,
@@ -16,24 +20,15 @@ class DlcPackManifest private constructor(
 
     companion object {
         @JvmStatic
-        fun empty(): DlcPackManifest {
-            return DlcPackManifest(emptyList())
-        }
+        fun empty(): DlcPackManifest = DlcPackManifest(emptyList())
 
         @JvmStatic
         fun read(path: Path?): DlcPackManifest {
-            if (path == null || !Files.isRegularFile(path)) {
+            if (path == null || !path.isRegularFile()) {
                 return empty()
             }
             return try {
-                Files.newBufferedReader(path).use { reader ->
-                    val parsed = JsonParser.parseReader(reader)
-                    if (parsed == null || !parsed.isJsonObject) {
-                        empty()
-                    } else {
-                        read(parsed.asJsonObject)
-                    }
-                }
+                path.inputStream().use { read(it.decodeJsonObject()) }
             } catch (_: IOException) {
                 empty()
             } catch (_: RuntimeException) {
@@ -41,35 +36,19 @@ class DlcPackManifest private constructor(
             }
         }
 
-        @JvmStatic
         fun read(obj: JsonObject?): DlcPackManifest {
-            if (obj == null || !obj.has("files") || !obj.get("files").isJsonArray) {
-                return empty()
-            }
-            val out = ArrayList<FileRef>()
-            for (element in obj.getAsJsonArray("files")) {
-                if (element == null || !element.isJsonObject) {
-                    continue
-                }
-                val file = element.asJsonObject
-                val projectId = readId(file, "projectID")
-                val fileId = readId(file, "fileID")
-                if (projectId != null && fileId != null) {
-                    out.add(FileRef(projectId, fileId))
-                }
+            val files = obj?.arrOrNull("files") ?: return empty()
+            val out = files.mapNotNull { element ->
+                val file = element as? JsonObject ?: return@mapNotNull null
+                val projectId = file.nonBlankString("projectID") ?: return@mapNotNull null
+                val fileId = file.nonBlankString("fileID") ?: return@mapNotNull null
+                FileRef(projectId, fileId)
             }
             return DlcPackManifest(out)
         }
 
-        private fun readId(obj: JsonObject?, key: String): String? {
-            if (obj == null || !obj.has(key) || !obj.get(key).isJsonPrimitive) {
-                return null
-            }
-            return try {
-                obj.get(key).asString?.trim()?.takeIf { it.isNotBlank() }
-            } catch (_: RuntimeException) {
-                null
-            }
-        }
+        @JvmStatic
+        fun read(obj: com.google.gson.JsonObject?): DlcPackManifest =
+            read(obj?.toKxJsonObject())
     }
 }

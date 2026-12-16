@@ -1,7 +1,7 @@
 plugins { java }
 
 group = "com.cozooo"
-version = "0.1.1"
+version = "0.2.0"
 
 repositories { mavenCentral() }
 
@@ -15,8 +15,7 @@ tasks.withType<JavaCompile>().configureEach { options.release.set(21) }
 dependencies {
     if (providers.gradleProperty("dcLibraryJar").isPresent) {
         implementation(files(providers.gradleProperty("dcLibraryJar").get()))
-        implementation("com.google.code.gson:gson:2.10.1")
-    } else implementation("com.cozooo:dclanguage:0.1.1")
+    } else implementation("com.cozooo:dclanguage:0.2.0")
     compileOnly(mpsLibraries)
     testImplementation(mpsLibraries)
     testImplementation("org.junit.jupiter:junit-jupiter:5.10.3")
@@ -30,7 +29,7 @@ tasks.compileJava { dependsOn(verifyMpsSdk) }
 
 val prepareLibraries = tasks.register<Sync>("prepareLibraries") {
     from(configurations.runtimeClasspath) {
-        rename { if (it.startsWith("gson-")) "gson.jar" else "dclanguage.jar" }
+        rename { "dclanguage.jar" }
     }
     into("languages/dc/lib")
 }
@@ -70,7 +69,11 @@ val pluginZip = tasks.register<Zip>("pluginZip") {
         from("../THIRD_PARTY_NOTICES.md")
         from("../licenses") { into("licenses") }
     }
-    into("dclanguage/lib") { from(tasks.jar); from(configurations.runtimeClasspath) }
+    into("dclanguage/lib") {
+        from(tasks.jar)
+        from(configurations.runtimeClasspath)
+        from(configurations[definitionGenerator.runtimeClasspathConfigurationName].filter { it.name.startsWith("gson-") })
+    }
     into("dclanguage/languages") {
         from("languages") {
             exclude("**/classes_gen/**", "**/lib/**")

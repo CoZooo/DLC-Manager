@@ -1,6 +1,6 @@
 package com.cozooo.dlc_manager.core;
 
-import com.google.gson.JsonObject;
+import com.cozooo.dclanguage.DcObject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -20,32 +20,32 @@ class DlcDcConfigIOTest {
     void writeAppendsDcExtensionAndRemovesOriginal() throws Exception {
         Path original = tempDir.resolve("entry.json");
         Files.writeString(original, "{}");
-        JsonObject object = new JsonObject();
-        object.addProperty("name", "Entry");
+        DcObject object = new DcObject();
+        object.put("name", "Entry");
 
         assertTrue(DlcDcConfigIO.write(original, object, DlcDcConfigIO.Layout.GENERIC));
 
         Path target = tempDir.resolve("entry.json.dc");
         assertTrue(Files.exists(target));
         assertFalse(Files.exists(original));
-        JsonObject read = DlcDcConfigIO.read(target, DlcDcConfigIO.Layout.GENERIC);
+        DcObject read = DlcDcConfigIO.read(target, DlcDcConfigIO.Layout.GENERIC);
         assertNotNull(read);
-        assertEquals("Entry", read.get("name").getAsString());
+        assertEquals("Entry", read.get("name").asString());
     }
 
     @Test
     void structuredInfoWriteStripsDownloadKeys() {
         Path target = tempDir.resolve("info").resolve("entry.dc");
-        JsonObject object = new JsonObject();
-        object.addProperty("name", "Entry");
-        object.addProperty("priority", "modrinth");
-        object.addProperty("directUrl", "https://example.com/file.jar");
+        DcObject object = new DcObject();
+        object.put("name", "Entry");
+        object.put("priority", "modrinth");
+        object.put("directUrl", "https://example.com/file.jar");
 
         assertTrue(DlcDcConfigIO.write(target, object, DlcDcConfigIO.Layout.DLC_STRUCTURED));
 
-        JsonObject read = DlcDcConfigIO.read(target, DlcDcConfigIO.Layout.DLC_STRUCTURED);
+        DcObject read = DlcDcConfigIO.read(target, DlcDcConfigIO.Layout.DLC_STRUCTURED);
         assertNotNull(read);
-        assertEquals("Entry", read.get("name").getAsString());
+        assertEquals("Entry", read.get("name").asString());
         assertFalse(read.has("priority"));
         assertFalse(read.has("directUrl"));
     }

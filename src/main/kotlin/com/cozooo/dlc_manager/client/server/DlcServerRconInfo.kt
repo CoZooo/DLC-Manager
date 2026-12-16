@@ -1,7 +1,7 @@
 package com.cozooo.dlc_manager.client.server
 
-class DlcServerRconInfo {
-    @JvmField var enabled: Boolean = false
-    @JvmField var port: Int = 0
-    @JvmField var passwordSet: Boolean = false
-}
+data class DlcServerRconInfo @JvmOverloads constructor(
+    @JvmField val enabled: Boolean = false,
+    @JvmField val port: Int = 0,
+    @JvmField val passwordSet: Boolean = false,
+)

@@ -1,17 +1,18 @@
 package com.cozooo.dlc_manager.client.notice
 
+import com.cozooo.dclanguage.DcArray
+import com.cozooo.dclanguage.DcObject
 import com.cozooo.dlc_manager.core.DlcConfig
 import com.cozooo.dlc_manager.core.DlcDcConfigIO
 import com.cozooo.dlc_manager.core.DlcDcFormatUtil
 import com.cozooo.dlc_manager.core.DlcPaths
 import com.cozooo.dlc_manager.core.DlcUserPaths
-import com.google.gson.JsonArray
-import com.google.gson.JsonObject
 import java.io.IOException
-import java.nio.file.Files
 import java.nio.file.Path
 import java.util.logging.Level
 import java.util.logging.Logger
+import kotlin.io.path.createDirectories
+import kotlin.io.path.exists
 
 object DlcNoticeStateStore {
     private val logger: Logger = Logger.getLogger(DlcNoticeStateStore::class.java.name)
@@ -47,10 +48,10 @@ object DlcNoticeStateStore {
         synchronized(lock) {
             val key = keyFor(dlcRoot)
             if (key.isBlank()) return false
-            val readable = !Files.exists(storePath) || DlcDcConfigIO.read(storePath, DlcDcConfigIO.Layout.GENERIC) != null
+            val readable = !storePath.exists() || DlcDcConfigIO.read(storePath, DlcDcConfigIO.Layout.GENERIC) != null
             val keys = readKeys(storePath)
             val changed = if (neverShow) keys.add(key) else keys.remove(key)
-            if (!changed && readable && (!neverShow || Files.exists(storePath))) return true
+            if (!changed && readable && (!neverShow || storePath.exists())) return true
             return writeKeys(storePath, keys)
         }
     }
@@ -62,7 +63,7 @@ object DlcNoticeStateStore {
     fun clearNeverShow(dlcRoot: Path?, storePath: Path?): Boolean {
         if (dlcRoot == null || storePath == null) return false
         synchronized(lock) {
-            val readable = !Files.exists(storePath) || DlcDcConfigIO.read(storePath, DlcDcConfigIO.Layout.GENERIC) != null
+            val readable = !storePath.exists() || DlcDcConfigIO.read(storePath, DlcDcConfigIO.Layout.GENERIC) != null
             val keys = readKeys(storePath)
             var changed = false
             val exactKey = keyFor(dlcRoot)
@@ -110,8 +111,8 @@ object DlcNoticeStateStore {
         val objectValue = DlcDcConfigIO.read(storePath, DlcDcConfigIO.Layout.GENERIC)
         val shown = DlcDcConfigIO.getArrayIgnoreCase(objectValue, SHOWN_KEY) ?: return keys
         for (element in shown) {
-            if (element != null && element.isJsonPrimitive) {
-                val value = element.asString
+            if (element != null && element.isScalar) {
+                val value = element.asString()
                 if (value.isNotBlank()) keys.add(value)
             }
         }
@@ -119,18 +120,18 @@ object DlcNoticeStateStore {
     }
 
     private fun writeKeys(storePath: Path, keys: Set<String>): Boolean {
-        val objectValue = JsonObject()
-        val shown = JsonArray()
+        val objectValue = DcObject()
+        val shown = DcArray()
         for (existing in keys) {
             shown.add(existing)
         }
-        objectValue.add(SHOWN_KEY, shown)
+        objectValue.put(SHOWN_KEY, shown)
         return try {
-            storePath.parent?.let { Files.createDirectories(it) }
+            storePath.parent?.createDirectories()
             if (DlcDcConfigIO.write(storePath, objectValue, DlcDcConfigIO.Layout.GENERIC)) {
                 return true
             }
-            if (Files.exists(storePath) &&
+            if (storePath.exists() &&
                 DlcDcConfigIO.read(storePath, DlcDcConfigIO.Layout.GENERIC) == null &&
                 DlcDcFormatUtil.writeGenericFresh(storePath, objectValue)
             ) {

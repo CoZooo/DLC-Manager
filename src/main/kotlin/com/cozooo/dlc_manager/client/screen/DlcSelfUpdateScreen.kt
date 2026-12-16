@@ -1,109 +1,101 @@
 package com.cozooo.dlc_manager.client.screen
 
-import com.cozooo.dlc_manager.client.screen.DlcScreenCompat
-
-import com.cozooo.dlc_manager.platform.DlcTextCompat
-
+import com.cozooo.dlc_manager.client.DlcClientRuntime
 import com.cozooo.dlc_manager.client.selfupdate.DlcSelfUpdateService
 import com.cozooo.dlc_manager.client.selfupdate.DlcSelfUpdateService.SelfUpdateResult
+import com.cozooo.dlc_manager.platform.DlcTextCompat
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import net.minecraft.client.Minecraft
-import net.minecraft.client.gui.components.Button
 import net.minecraft.client.gui.screens.Screen
-import net.minecraft.network.chat.Component
 
-class DlcSelfUpdateScreen @JvmOverloads constructor(
-    private val parent: Screen?,
+class DlcSelfUpdateScreen(
+    parent: Screen?,
     preset: SelfUpdateResult?,
     private val showSkipThisUpdateButton: Boolean = false,
 ) : DlcPageScreen(DlcUiPage.SELF_UPDATE, parent, DlcTextCompat.translatable("dlc_manager.self_update.title")) {
-    private var result: SelfUpdateResult? = preset
-    private var downloadButton: Button? = null
-    private var skipThisUpdateButton: Button? = null
-    private var backButton: Button? = null
-    private var checking = false
-    private var downloading = false
-    private var statusText: String? = null
-    private var errorText: String? = null
+    private sealed class State(val result: SelfUpdateResult?) {
+        data object Checking : State(null)
+        class Ready(result: SelfUpdateResult, val failed: Boolean = false) : State(result)
+        class Downloading(result: SelfUpdateResult) : State(result)
+    }
 
-    private fun initControls() {
-        val buttonWidth = if (showSkipThisUpdateButton) 110 else 140
-        val buttonHeight = 20
-        val gap = 6
-        val y = height - 40
-        val buttonCount = if (showSkipThisUpdateButton) 3 else 2
-        val totalWidth = buttonWidth * buttonCount + gap * (buttonCount - 1)
-        val startX = width / 2 - totalWidth / 2
+    private var state: State = preset?.let { State.Ready(it) } ?: State.Checking
+    private var check: Job? = null
 
-        downloadButton = DlcScreenCompat.buttonBuilder(DlcTextCompat.translatable("dlc_manager.self_update.download")) {
-            startDownload()
-        }
-            .bounds(startX, y, buttonWidth, buttonHeight)
-            .build()
-
-        skipThisUpdateButton = if (showSkipThisUpdateButton) {
-            DlcScreenCompat.buttonBuilder(DlcTextCompat.translatable("dlc_manager.self_update.skip_this_update")) {
-                skipThisUpdate()
+    override fun buildPage() {
+        if (state === State.Checking && check == null) startCheck()
+        val current = state
+        val result = current.result
+        val available = result?.takeIf { it.hasUpdate }
+        val body = node(content, "div", "page-dialog")
+        text(body, result?.currentVersion?.let { tr("dlc_manager.self_update.current", it) }, "page-description")
+        text(body, available?.latestVersion?.let { tr("dlc_manager.self_update.latest", it) }, "section-title")
+        val message = when (current) {
+            State.Checking -> tr("dlc_manager.self_update.checking")
+            is State.Downloading -> tr("dlc_manager.self_update.downloading")
+            is State.Ready -> when {
+                current.failed -> tr("dlc_manager.self_update.failed")
+                available == null -> tr("dlc_manager.self_update.none")
+                else -> ""
             }
-                .bounds(startX + buttonWidth + gap, y, buttonWidth, buttonHeight)
-                .build()
-        } else {
-            null
         }
-
-        backButton = DlcScreenCompat.buttonBuilder(DlcTextCompat.translatable("dlc_manager.self_update.skip")) {
-            Minecraft.getInstance().setScreen(parent)
+        text(body, message, "page-message")
+        val ready = current is State.Ready
+        action(footer, tr("dlc_manager.self_update.skip"), ::onClose).setEnabled(ready)
+        if (showSkipThisUpdateButton) {
+            action(footer, tr("dlc_manager.self_update.skip_this_update")) {
+                if (available != null && state === current) {
+                    DlcSelfUpdateService.skipPromptForUpdate(available)
+                    onClose()
+                }
+            }.setEnabled(ready && available != null)
         }
-            .bounds(startX + (buttonWidth + gap) * (buttonCount - 1), y, buttonWidth, buttonHeight)
-            .build()
-
-        downloadButton?.let { addRenderableWidget(it) }
-        skipThisUpdateButton?.let { addRenderableWidget(it) }
-        backButton?.let { addRenderableWidget(it) }
-        updateButtons()
-        if (result == null) {
-            startCheck()
+        action(footer, tr("dlc_manager.self_update.download")) {
+            if (available != null && state === current) startDownload(available)
+        }.apply {
+            getElement().setAttribute("class", "button primary")
+            setEnabled(ready && available != null)
         }
     }
 
     private fun startCheck() {
-        if (checking) {
-            return
-        }
-        checking = true
-        errorText = null
-        statusText = null
-        updateButtons()
-        Thread({
-            val check = DlcSelfUpdateService.checkForUpdate()
-            Minecraft.getInstance().execute {
-                checking = false
-                result = check
-                updateButtons()
+        check = DlcClientRuntime.clientTasks.launch {
+            state = try {
+                State.Ready(withContext(Dispatchers.IO) { DlcSelfUpdateService.checkForUpdate() })
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                State.Ready(SelfUpdateResult.failed(null), failed = true)
             }
-        }, "dlc-self-update-check").start()
+            check = null
+            refreshPage()
+        }
     }
 
-    private fun startDownload() {
-        val current = result
-        if (downloading || checking || current == null || !current.hasUpdate) {
-            return
-        }
-        downloading = true
-        errorText = null
-        statusText = DlcTextCompat.translatable("dlc_manager.self_update.downloading").string
-        updateButtons()
-        Thread({
-            val download = DlcSelfUpdateService.downloadUpdate(current)
-            Minecraft.getInstance().execute {
-                downloading = false
-                if (download.success) {
-                    showRestartPrompt()
-                } else {
-                    errorText = DlcTextCompat.translatable("dlc_manager.self_update.failed").string
-                }
-                updateButtons()
+    private fun startDownload(result: SelfUpdateResult) {
+        state = State.Downloading(result)
+        refreshPage()
+        DlcClientRuntime.clientTasks.launch {
+            val success = try {
+                withContext(Dispatchers.IO) { DlcSelfUpdateService.downloadUpdate(result).success }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                false
             }
-        }, "dlc-self-update-download").start()
+            state = State.Ready(result, failed = !success)
+            if (success) showRestartPrompt() else refreshPage()
+        }
+    }
+
+    override fun removed() {
+        check?.cancel()
+        check = null
+        super.removed()
     }
 
     private fun showRestartPrompt() {
@@ -113,7 +105,7 @@ class DlcSelfUpdateScreen @JvmOverloads constructor(
                     if (choice) {
                         Minecraft.getInstance().stop()
                     } else {
-                        Minecraft.getInstance().setScreen(parent)
+                        Minecraft.getInstance().setScreen(pageParent)
                     }
                 },
                 DlcTextCompat.translatable("dlc_manager.self_update.title"),
@@ -123,37 +115,4 @@ class DlcSelfUpdateScreen @JvmOverloads constructor(
             )
         )
     }
-
-    private fun skipThisUpdate() {
-        val current = result
-        if (current != null && current.hasUpdate) {
-            DlcSelfUpdateService.skipPromptForUpdate(current)
-        }
-        Minecraft.getInstance().setScreen(parent)
-    }
-
-    private fun updateButtons() {
-        downloadButton?.let {
-            it.active = !checking && !downloading && result != null && result!!.hasUpdate
-            it.visible = true
-        }
-        skipThisUpdateButton?.let {
-            it.active = !downloading && !checking && result != null && result!!.hasUpdate
-            it.visible = true
-        }
-        backButton?.active = !downloading && !checking
-    }
-
-    override fun buildPage() {
-        initControls()
-        val body = node(content, "div", "page-dialog")
-        live(body, { result?.currentVersion?.let { tr("dlc_manager.self_update.current", it) }.orEmpty() }, "page-description")
-        live(body, { result?.takeIf { it.hasUpdate }?.latestVersion?.let { tr("dlc_manager.self_update.latest", it) }.orEmpty() }, "section-title")
-        live(body, { when { checking -> tr("dlc_manager.self_update.checking"); downloading -> statusText; errorText != null -> errorText; result?.hasUpdate == false -> tr("dlc_manager.self_update.none"); else -> "" } }, "page-message")
-        backButton?.let { mount(footer, it) }
-        skipThisUpdateButton?.let { mount(footer, it) }
-        downloadButton?.let { mount(footer, it).getElement().setAttribute("class", "button primary") }
-    }
-    override fun updatePage() { updateButtons() }
-
 }

@@ -5,7 +5,6 @@ import com.cozooo.dlc_manager.core.DlcRuntimeState
 import com.cozooo.dlc_manager.platform.DlcPlatformServices
 
 object DlcDisplayNameUtil {
-    @JvmStatic
     fun resolveDisplayName(item: DlcItem?): String {
         if (item == null) {
             return ""
@@ -13,7 +12,6 @@ object DlcDisplayNameUtil {
         return resolveDisplayName(item, item.getName())
     }
 
-    @JvmStatic
     fun resolveDisplayName(identifier: String?): String {
         if (identifier.isNullOrBlank()) {
             return ""

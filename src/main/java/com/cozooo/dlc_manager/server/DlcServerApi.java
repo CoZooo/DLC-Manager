@@ -9,7 +9,6 @@ import com.cozooo.dlc_manager.client.update.DlcUpdateMeta;
 import com.cozooo.dlc_manager.client.update.DlcUpdatePackage;
 import com.cozooo.dlc_manager.client.update.DlcUpdateService;
 import com.cozooo.dlc_manager.client.download.DlcDownloadService;
-import com.cozooo.dlc_manager.core.DlcDcConfigIO;
 import com.cozooo.dlc_manager.core.DlcConfig;
 import com.cozooo.dlc_manager.core.DlcPathUtil;
 import com.cozooo.dlc_manager.core.DlcPaths;
@@ -788,10 +787,7 @@ public final class DlcServerApi {
     }
 
     private static boolean getBoolean(JsonObject obj, String key) {
-        if (obj == null) {
-            return false;
-        }
-        JsonElement element = DlcDcConfigIO.getIgnoreCase(obj, key);
+        JsonElement element = getJsonIgnoreCase(obj, key);
         if (element == null || element.isJsonNull()) {
             return false;
         }
@@ -803,14 +799,15 @@ public final class DlcServerApi {
     }
 
     private static List<String> readStringArray(JsonObject obj, String key) {
-        JsonArray array = obj == null ? null : DlcDcConfigIO.getArrayIgnoreCase(obj, key);
+        JsonElement element = getJsonIgnoreCase(obj, key);
+        JsonArray array = element != null && element.isJsonArray() ? element.getAsJsonArray() : null;
         List<String> values = new ArrayList<>();
         if (array == null) {
             return values;
         }
-        for (JsonElement element : array) {
-            if (element != null && element.isJsonPrimitive()) {
-                String value = blank(element.getAsString());
+        for (JsonElement item : array) {
+            if (item != null && item.isJsonPrimitive()) {
+                String value = blank(item.getAsString());
                 if (!value.isBlank()) {
                     values.add(value);
                 }
@@ -820,7 +817,26 @@ public final class DlcServerApi {
     }
 
     private static String getString(JsonObject obj, String key) {
-        return obj == null ? "" : blank(DlcDcConfigIO.getStringIgnoreCase(obj, key));
+        JsonElement element = getJsonIgnoreCase(obj, key);
+        if (element == null || !element.isJsonPrimitive()) {
+            return "";
+        }
+        return blank(element.getAsString());
+    }
+
+    private static JsonElement getJsonIgnoreCase(JsonObject obj, String key) {
+        if (obj == null || key == null) {
+            return null;
+        }
+        if (obj.has(key)) {
+            return obj.get(key);
+        }
+        for (var entry : obj.entrySet()) {
+            if (key.equalsIgnoreCase(entry.getKey())) {
+                return entry.getValue();
+            }
+        }
+        return null;
     }
 
     private static JsonObject readJsonBody(HttpExchange exchange) throws IOException {

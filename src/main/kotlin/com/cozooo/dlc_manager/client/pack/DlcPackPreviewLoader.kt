@@ -1,61 +1,75 @@
 package com.cozooo.dlc_manager.client.pack
 
-import java.nio.file.Files
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.nio.file.Path
-import java.util.Locale
 import java.util.concurrent.Executor
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
-import java.util.concurrent.Future
-import java.util.concurrent.atomic.AtomicLong
 import java.util.function.Consumer
+import kotlin.io.path.isDirectory
+import kotlin.io.path.readBytes
+import kotlin.io.path.useDirectoryEntries
 
-class DlcPackPreviewLoader @JvmOverloads constructor(private val worker: ExecutorService = WORKER) {
-    private val generation = AtomicLong()
-    private var pending: Future<*>? = null
+class DlcPackPreviewLoader @JvmOverloads constructor(worker: Executor? = null) {
+    private val dispatcher = worker?.asCoroutineDispatcher() ?: defaultDispatcher
+    private var pending: Job? = null
 
-    fun load(gameDir: Path, dlcRoot: Path, orderPath: Path, owner: Executor, apply: Consumer<Snapshot>, failed: Consumer<Exception>) {
+    fun load(
+        gameDir: Path,
+        dlcRoot: Path,
+        orderPath: Path,
+        owner: Executor,
+        apply: Consumer<Snapshot>,
+        failed: Consumer<Exception>,
+    ) {
         cancel()
-        val request = generation.get()
-        pending = worker.submit {
-            try {
-                if (generation.get() != request) return@submit
-                var uninstalled = 0
-                var compatibilityError: Exception? = null
-                try {
-                    uninstalled = DlcPackUpdateCoordinator(gameDir, dlcRoot).uninstallIncompatibleForCurrentVersion().size
-                } catch (error: Exception) {
-                    compatibilityError = error
-                }
-                if (generation.get() != request) return@submit
-                val installed = HashMap<String, DlcPackMeta>()
-                val installedRoot = dlcRoot.resolve("tmp/pack")
-                if (Files.isDirectory(installedRoot)) {
-                    Files.list(installedRoot).use { directories ->
-                        directories.filter(Files::isDirectory).forEach { dir ->
-                            DlcPackMeta.load(dir.resolve("meta.dc"))?.let { installed[it.identifier] = it }
-                        }
-                    }
-                }
-                val previews = ArrayList<Preview>()
-                val archives = DlcPackArchive.findArchives(dlcRoot)
-                    .filter { DlcPackArchive.isArchiveFileName(it.fileName.toString()) }
-                    .sortedBy { it.fileName.toString().lowercase(Locale.ROOT) }
-                for (archive in archives) {
-                    if (generation.get() != request) return@submit
-                    readPreview(archive, dlcRoot)?.let(previews::add)
-                }
-                val snapshot = Snapshot(previews.toList(), installed.toMap(), DlcPackOrder.load(orderPath).toList(), uninstalled, compatibilityError)
-                owner.execute { if (generation.get() == request) apply.accept(snapshot) }
+        val delivery = owner.asCoroutineDispatcher()
+        pending = CoroutineScope(dispatcher).launch {
+            val snapshot = try {
+                scan(gameDir, dlcRoot, orderPath)
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: Exception) {
-                owner.execute { if (generation.get() == request) failed.accept(error) }
+                withContext(delivery) { failed.accept(error) }
+                return@launch
             }
+            withContext(delivery) { apply.accept(snapshot) }
         }
     }
 
+    private suspend fun scan(gameDir: Path, dlcRoot: Path, orderPath: Path): Snapshot {
+        val context = currentCoroutineContext()
+        var compatibilityError: Exception? = null
+        val uninstalled = try {
+            DlcPackUpdateCoordinator(gameDir, dlcRoot).uninstallIncompatibleForCurrentVersion().size
+        } catch (error: Exception) {
+            compatibilityError = error
+            0
+        }
+        context.ensureActive()
+        val installedRoot = dlcRoot.resolve("tmp/pack")
+        val installed = if (!installedRoot.isDirectory()) emptyMap() else installedRoot.useDirectoryEntries { paths ->
+            paths.filter { it.isDirectory() }.mapNotNull { DlcPackMeta.load(it.resolve("meta.dc")) }.associateBy { it.identifier }
+        }
+        val previews = DlcPackArchive.findArchives(dlcRoot)
+            .filter { DlcPackArchive.isArchiveFileName(it.fileName.toString()) }
+            .sortedBy { it.fileName.toString().lowercase() }
+            .mapNotNull {
+                context.ensureActive()
+                readPreview(it, dlcRoot)
+            }
+        return Snapshot(previews, installed, DlcPackOrder.load(orderPath), uninstalled, compatibilityError)
+    }
+
     fun cancel() {
-        generation.incrementAndGet()
-        pending?.cancel(false)
+        pending?.cancel()
         pending = null
     }
 
@@ -74,9 +88,8 @@ class DlcPackPreviewLoader @JvmOverloads constructor(private val worker: Executo
     )
 
     companion object {
-        private val WORKER = Executors.newSingleThreadExecutor { task ->
-            Thread(task, "dlc-pack-preview").apply { isDaemon = true }
-        }
+        @OptIn(ExperimentalCoroutinesApi::class)
+        private val defaultDispatcher = Dispatchers.IO.limitedParallelism(1)
 
         private fun readPreview(archive: Path, dlcRoot: Path): Preview? {
             var staging: Path? = null
@@ -86,7 +99,7 @@ class DlcPackPreviewLoader @JvmOverloads constructor(private val worker: Executo
                 val result = DlcPackPackage.inspectPreview(extracted)
                 val pack = result.pack
                 if (!result.valid || pack == null) return null
-                val icon = try { pack.iconFile?.let(Files::readAllBytes) } catch (_: Exception) { null }
+                val icon = try { pack.iconFile?.readBytes() } catch (_: Exception) { null }
                 Preview(archive.toAbsolutePath().normalize(), pack.metadata, icon)
             } catch (_: Exception) {
                 null

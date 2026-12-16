@@ -22,6 +22,8 @@ import com.cozooo.dlc_manager.core.DlcPaths
 import com.cozooo.dlc_manager.core.DlcRuntimeState
 import com.cozooo.dlc_manager.core.DlcScanner
 import com.cozooo.dlc_manager.core.DlcType
+import com.cozooo.dlc_manager.core.copyTreeTo
+import com.cozooo.dlc_manager.core.ensureParentDirectories
 import com.cozooo.dlc_manager.platform.DlcPlatformServices
 import net.minecraft.ChatFormatting
 import net.minecraft.client.Minecraft
@@ -38,15 +40,12 @@ import net.minecraft.client.gui.screens.Screen
 import net.minecraft.client.gui.screens.TitleScreen
 import net.minecraft.network.chat.Component
 import net.minecraft.server.packs.repository.PackRepository
-import java.nio.file.FileVisitResult
-import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.SimpleFileVisitor
-import java.nio.file.StandardCopyOption
-import java.nio.file.attribute.BasicFileAttributes
 import java.util.concurrent.CompletableFuture
 import com.sighs.apricityui.init.Document
 import com.sighs.apricityui.init.Element
+import kotlin.io.path.copyTo
+import kotlin.io.path.isDirectory
 
 class DlcManagerScreen(private val parent: Screen?) : DlcManagerPageScreen(DlcUiPage.MANAGER), DlcReturnPositionHost {
     private val rows: MutableList<DlcListRow> = ArrayList()
@@ -73,6 +72,7 @@ class DlcManagerScreen(private val parent: Screen?) : DlcManagerPageScreen(DlcUi
     private fun canShowServerButton(): Boolean = DlcConfig.isServerSupportOn()
 
     private fun rebuildRows() {
+        invalidateSearchEntries()
         rows.clear()
         items.clear()
         allItems.clear()
@@ -116,7 +116,7 @@ class DlcManagerScreen(private val parent: Screen?) : DlcManagerPageScreen(DlcUi
                 continue
             }
             if (activeFilter == null) {
-                rows.add(DlcListRow.groupHeader(type))
+                rows.add(DlcListRow.GroupHeader(type))
             }
             val byPath = folders.group(visibleItems, DlcPlatformServices.languageCode())
             val hasSubDir = byPath.any { !it.isRoot() }
@@ -124,7 +124,7 @@ class DlcManagerScreen(private val parent: Screen?) : DlcManagerPageScreen(DlcUi
             for (group in byPath) {
                 if (!group.isRoot() || hasSubDir) {
                     val label = if (group.isRoot()) translate("dlc_manager.group.root") else group.label
-                    rows.add(DlcListRow.pathHeader(label, group.items, group.isRoot(), firstPathHeader, group.key))
+                    rows.add(DlcListRow.PathHeader(label, group.items, group.isRoot(), firstPathHeader, group.key))
                     firstPathHeader = false
                 }
                 for (item in group.items) {
@@ -132,7 +132,7 @@ class DlcManagerScreen(private val parent: Screen?) : DlcManagerPageScreen(DlcUi
                     DlcRuntimeState.ensureBaseline(item.getId(), enabled)
                     DlcRuntimeState.getOverride(item.getId())?.let { item.setEnabled(it) }
                     item.setDirty(isItemModified(item))
-                    rows.add(DlcListRow.item(item))
+                    rows.add(DlcListRow.Item(item))
                     items.add(item)
                 }
             }
@@ -156,9 +156,9 @@ class DlcManagerScreen(private val parent: Screen?) : DlcManagerPageScreen(DlcUi
         if (visible.isEmpty()) {
             return
         }
-        rows.add(DlcListRow.redirectHeader(translate("dlc_manager.redirect.header")))
+        rows.add(DlcListRow.RedirectHeader(translate("dlc_manager.redirect.header")))
         for (entry in visible) {
-            rows.add(DlcListRow.redirectItem(entry))
+            rows.add(DlcListRow.RedirectItem(entry))
         }
     }
 
@@ -487,37 +487,23 @@ class DlcManagerScreen(private val parent: Screen?) : DlcManagerPageScreen(DlcUi
     }
 
     private fun copyRecursive(source: Path, target: Path) {
-        if (Files.isDirectory(source)) {
-            Files.walkFileTree(
-                source,
-                object : SimpleFileVisitor<Path>() {
-                    override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
-                        val relative = source.relativize(dir)
-                        Files.createDirectories(target.resolve(relative))
-                        return FileVisitResult.CONTINUE
-                    }
-
-                    override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
-                        val relative = source.relativize(file)
-                        Files.copy(file, target.resolve(relative), StandardCopyOption.REPLACE_EXISTING)
-                        return FileVisitResult.CONTINUE
-                    }
-                },
-            )
+        if (source.isDirectory()) {
+            source.copyTreeTo(target, replaceExisting = true)
         } else {
-            Files.createDirectories(target.parent)
-            Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING)
+            target.ensureParentDirectories()
+            source.copyTo(target, overwrite = true)
         }
     }
 
     private fun updateHeaderButtonsState() {
         val disableButton = disableAllButton ?: return
-        val actionItems = getActionItems()
-        val any = actionItems.isNotEmpty()
+        var any = false
         var anyEligible = false
         var allEligibleEnabled = true
         var allDisabled = true
-        for (item in actionItems) {
+        for (item in allItems) {
+            if (!isActionItem(item)) continue
+            any = true
             if (item.isEnabled()) {
                 allDisabled = false
             }
@@ -561,10 +547,9 @@ class DlcManagerScreen(private val parent: Screen?) : DlcManagerPageScreen(DlcUi
         }
     }
 
-    private fun getActionItems(): List<DlcItem> = allItems.filter {
-        (activeFilter == null || it.getType() == activeFilter) &&
-            (searchQuery.isBlank() || (!it.isHidden() && !it.isIncludedHidden() && matchesItem(it)))
-    }
+    private fun isActionItem(item: DlcItem) =
+        (activeFilter == null || item.getType() == activeFilter) &&
+            (searchQuery.isBlank() || (!item.isHidden() && !item.isIncludedHidden() && matchesItem(item)))
 
     private fun handleBatchEnable(targets: List<DlcItem>, scopeLabel: Component) {
         val conflicts = DlcRuntimeState.collectConflicts(targets)
@@ -803,7 +788,6 @@ class DlcManagerScreen(private val parent: Screen?) : DlcManagerPageScreen(DlcUi
         private fun translate(key: String, vararg args: Any): String = plain(DlcTextCompat.translatable(key, *args).string)
         private fun plain(value: String?): String = value?.let { DlcTextFormatter.parse(it).string } ?: ""
 
-        @JvmStatic
         fun refreshCurrentOpenScreen() {
             val minecraft = Minecraft.getInstance()
             val screen = minecraft.screen
@@ -812,7 +796,6 @@ class DlcManagerScreen(private val parent: Screen?) : DlcManagerPageScreen(DlcUi
             }
         }
 
-        @JvmStatic
         fun getPendingSuffix(item: DlcItem): String {
             if (!DlcRuntimeState.isBaselineDifferent(item.getId(), item.isEnabled())) {
                 return ""
@@ -836,7 +819,7 @@ class DlcManagerScreen(private val parent: Screen?) : DlcManagerPageScreen(DlcUi
                     if (!accepted) {
                         return@DlcConfirmScreen
                     }
-                    val actionItems = getActionItems()
+                    val actionItems = allItems.filter(::isActionItem)
                     if (enable) {
                         val targets = actionItems.filter {
                             it.AllowEnableByAll() && !DlcRuntimeState.hasMissingDependencies(it) && !it.isEnabled()
@@ -933,7 +916,7 @@ class DlcManagerScreen(private val parent: Screen?) : DlcManagerPageScreen(DlcUi
         val list = document.getElementById("manager-list")
         list.setScrollTop(0.0); list.getStyle().setProperty("pointer-events", "none"); list.setAttribute("aria-busy", "true")
         searchClearButton?.setEnabled(searchQuery.isNotBlank())
-        val apply = java.util.function.Consumer<Set<String>> { matches ->
+        val apply: (Set<String>) -> Unit = { matches ->
             searchMatches = matches; list.getStyle().removeProperty("pointer-events"); list.removeAttribute("aria-busy")
             renderRows(document); updateHeaderButtonsState()
         }
@@ -941,11 +924,18 @@ class DlcManagerScreen(private val parent: Screen?) : DlcManagerPageScreen(DlcUi
             filterAsync("", emptyList(), apply)
             return
         }
-        val entries = allItems.mapTo(ArrayList<DlcUiAsyncSearch.Entry<String>>()) {
-            DlcUiAsyncSearch.Entry("item:" + it.getId(), plain(DlcDisplayNameUtil.resolveDisplayName(it)), it.getIdentifier(), it.getSourcePath()?.toString())
-        }
-        for (row in rows) row.getRedirectEntry()?.let {
-            entries.add(DlcUiAsyncSearch.Entry(redirectSearchKey(it), plain(it.resolveDisplayName(DlcPlatformServices.languageCode())), it.getRedirectUrl()))
+        val language = DlcPlatformServices.languageCode()
+        val entries = searchEntries(language) {
+            buildList {
+                for (item in allItems) {
+                    add(DlcUiAsyncSearch.Entry("item:" + item.getId(), plain(DlcDisplayNameUtil.resolveDisplayName(item)), item.getIdentifier(), item.getSourcePath()?.toString()))
+                }
+                for (row in rows.filterIsInstance<DlcListRow.RedirectItem>()) row.entry?.let { redirect ->
+                    val label = plain(redirect.resolveDisplayName(language))
+                    val url = redirect.getRedirectUrl()
+                    add(DlcUiAsyncSearch.Entry("redirect:$label\n$url", label, url))
+                }
+            }
         }
         updateHeaderButtonsState()
         filterAsync(searchQuery, entries, apply)
@@ -954,12 +944,12 @@ class DlcManagerScreen(private val parent: Screen?) : DlcManagerPageScreen(DlcUi
     private fun matchesItem(item: DlcItem): Boolean = searchQuery.isBlank() || "item:" + item.getId() in searchMatches
     private fun matchesRedirect(redirect: DlcRedirectEntry?): Boolean = redirect != null && (searchQuery.isBlank() || redirectSearchKey(redirect) in searchMatches)
 
-    private fun matchesRow(row: DlcListRow): Boolean = when (row.getType()) {
-        DlcListRow.RowType.ITEM -> row.getItem()?.let { matchesItem(it) } ?: false
-        DlcListRow.RowType.PATH_HEADER -> row.getItems().orEmpty().any { matchesItem(it) }
-        DlcListRow.RowType.GROUP_HEADER -> items.any { it.getType() == row.getGroupType() && matchesItem(it) }
-        DlcListRow.RowType.REDIRECT_ITEM -> matchesRedirect(row.getRedirectEntry())
-        DlcListRow.RowType.REDIRECT_HEADER -> rows.any { it.getType() == DlcListRow.RowType.REDIRECT_ITEM && matchesRedirect(it.getRedirectEntry()) }
+    private fun matchesRow(row: DlcListRow): Boolean = when (row) {
+        is DlcListRow.Item -> row.item?.let { matchesItem(it) } ?: false
+        is DlcListRow.PathHeader -> row.items.orEmpty().any { matchesItem(it) }
+        is DlcListRow.GroupHeader -> items.any { it.getType() == row.groupType && matchesItem(it) }
+        is DlcListRow.RedirectItem -> matchesRedirect(row.entry)
+        is DlcListRow.RedirectHeader -> rows.filterIsInstance<DlcListRow.RedirectItem>().any { matchesRedirect(it.entry) }
     }
 
     private fun updatePendingStatus(document: Document) {
@@ -970,9 +960,9 @@ class DlcManagerScreen(private val parent: Screen?) : DlcManagerPageScreen(DlcUi
         status.setAttribute("class", if (count > 0 || other) "pending" else "")
     }
 
-    private fun open(action: Runnable) {
+    private inline fun open(action: () -> Unit) {
         rememberListScroll()
-        action.run()
+        action()
     }
 
     private fun renderFilters(document: Document) {
@@ -1030,36 +1020,40 @@ class DlcManagerScreen(private val parent: Screen?) : DlcManagerPageScreen(DlcUi
         for (row in rows) {
             if (!matchesRow(row)) continue
             renderedRows++
-            if (row.getType() != DlcListRow.RowType.ITEM) rowParent = list
+            if (row !is DlcListRow.Item) rowParent = list
             val entry = rowParent.appendChild(document.createElement("div"))
-            when (row.getType()) {
-                DlcListRow.RowType.GROUP_HEADER, DlcListRow.RowType.REDIRECT_HEADER -> {
+            when (row) {
+                is DlcListRow.GroupHeader -> {
                     entry.setAttribute("class", "group-heading")
-                    entry.setTextContent(row.getGroupType()?.let { translate(it.getDisplayKey()) } ?: plain(row.getLabel()))
+                    entry.setTextContent(row.groupType?.let { translate(it.getDisplayKey()) } ?: "")
                 }
-                DlcListRow.RowType.PATH_HEADER -> {
+                is DlcListRow.RedirectHeader -> {
+                    entry.setAttribute("class", "group-heading")
+                    entry.setTextContent(plain(row.label))
+                }
+                is DlcListRow.PathHeader -> {
                     entry.setAttribute("class", "path-heading")
-                    managerText(document, entry, "span", row.getLabel(), "path-label")
-                    val groupItems = row.getItems().orEmpty().filter { matchesItem(it) }
-                    if (!row.isRootPath() && DlcItemActions.canToggleGroup(groupItems))
+                    managerText(document, entry, "span", row.label, "path-label")
+                    val groupItems = row.items.orEmpty().filter { matchesItem(it) }
+                    if (!row.isRootPath && DlcItemActions.canToggleGroup(groupItems))
                         button(document, entry, DlcItemActions.groupToggleLabel(groupItems)) {
                             rememberListScroll()
                             DlcItemActions.toggleGroup(groupItems)
                             refreshAfterStateChange()
                         }
-                    val key = (groupItems.first().getType()?.name ?: "") + ":" + row.getPathKey()
+                    val key = (groupItems.first().getType()?.name ?: "") + ":" + row.pathKey
                     rowParent = addManagerGroup(document, list, entry, key, groupItems.size)
                 }
-                DlcListRow.RowType.REDIRECT_ITEM -> {
-                    val redirect = row.getRedirectEntry() ?: continue
+                is DlcListRow.RedirectItem -> {
+                    val redirect = row.entry ?: continue
                     entry.setAttribute("class", "dlc-row redirect-row")
                     managerText(document, entry, "span", redirect.resolveDisplayName(DlcPlatformServices.languageCode()), "item-name")
                     button(document, entry, translate("dlc_manager.redirect.open")) { open {
                         Minecraft.getInstance().setScreen(DlcRedirectConfirmScreen(this, redirect.getRedirectUrl(), redirect.resolveNotice(DlcPlatformServices.languageCode())))
                     } }
                 }
-                DlcListRow.RowType.ITEM -> {
-                    val item = row.getItem() ?: continue
+                is DlcListRow.Item -> {
+                    val item = row.item ?: continue
                     renderedDlcCount++
                     if (item.isEnabled()) enabledDlcCount++
                     val dirty = DlcRuntimeState.isBaselineDifferent(item.getId(), item.isEnabled())

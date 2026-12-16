@@ -1,8 +1,13 @@
 package com.cozooo.dlc_manager.client.remote
 
+import com.cozooo.dlc_manager.core.ensureParentDirectories
 import java.io.IOException
-import java.nio.file.Files
 import java.nio.file.Path
+import kotlin.io.path.createDirectories
+import kotlin.io.path.deleteIfExists
+import kotlin.io.path.exists
+import kotlin.io.path.readLines
+import kotlin.io.path.writeLines
 
 object DlcRemoteMarker {
     const val SKIP_MARKER: String = "SKIP"
@@ -20,7 +25,7 @@ object DlcRemoteMarker {
             return false
         }
         val marker = resolveRemoteRoot(dlcRoot).resolve(SKIP_MARKER)
-        if (!Files.exists(marker)) {
+        if (!marker.exists()) {
             return false
         }
         val normalized = normalizeKey(key) ?: return false
@@ -40,7 +45,7 @@ object DlcRemoteMarker {
         val normalized = normalizeKey(key) ?: return
         val remoteRoot = resolveRemoteRoot(dlcRoot)
         try {
-            Files.createDirectories(remoteRoot)
+            remoteRoot.createDirectories()
             val marker = remoteRoot.resolve(SKIP_MARKER)
             val keys = readPartKeys(marker)
             keys.add(normalized)
@@ -56,7 +61,7 @@ object DlcRemoteMarker {
         }
         val marker = resolveRemoteRoot(dlcRoot).resolve(SKIP_MARKER)
         try {
-            Files.deleteIfExists(marker)
+            marker.deleteIfExists()
         } catch (_: IOException) {
         }
     }
@@ -72,7 +77,7 @@ object DlcRemoteMarker {
             val keys = readPartKeys(marker)
             keys.remove(normalized)
             if (keys.isEmpty()) {
-                Files.deleteIfExists(marker)
+                marker.deleteIfExists()
             } else {
                 writePartKeys(marker, keys)
             }
@@ -94,11 +99,11 @@ object DlcRemoteMarker {
     }
 
     private fun readPartKeys(marker: Path): MutableSet<String> {
-        if (!Files.exists(marker)) {
+        if (!marker.exists()) {
             return LinkedHashSet()
         }
         return try {
-            val lines = Files.readAllLines(marker)
+            val lines = marker.readLines()
             val keys = LinkedHashSet<String>()
             for (line in lines) {
                 val normalized = normalizeKey(line)
@@ -114,7 +119,7 @@ object DlcRemoteMarker {
 
     @Throws(IOException::class)
     private fun writePartKeys(marker: Path, keys: Set<String>) {
-        Files.createDirectories(marker.parent)
-        Files.write(marker, keys.sorted().map { it })
+        marker.ensureParentDirectories()
+        marker.writeLines(keys.sorted())
     }
 }

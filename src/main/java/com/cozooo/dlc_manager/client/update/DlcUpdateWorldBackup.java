@@ -1,9 +1,13 @@
 package com.cozooo.dlc_manager.client.update;
 
+import com.cozooo.dclanguage.DcArray;
+import com.cozooo.dclanguage.DcBoolean;
 import com.cozooo.dclanguage.DcDocuments;
+import com.cozooo.dclanguage.DcNumber;
+import com.cozooo.dclanguage.DcObject;
+import com.cozooo.dclanguage.DcString;
+import com.cozooo.dclanguage.DcValue;
 import com.cozooo.dlc_manager.core.DlcDcFormatUtil;
-import com.google.gson.JsonArray;
-import com.google.gson.JsonObject;
 import java.io.IOException;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
@@ -44,11 +48,11 @@ public final class DlcUpdateWorldBackup {
         try (var paths = Files.list(sets)) {
             for (Path file : paths.filter(p -> p.toString().endsWith(".dc")).toList()) {
                 safe(file);
-                JsonObject data = DcDocuments.read(file).toJson();
+                DcObject data = DcDocuments.read(file).toObject();
                 List<String> names = new ArrayList<>();
-                for (var value : data.getAsJsonArray("worlds")) names.add(validName(value.getAsJsonObject().get("name").getAsString()));
+                for (var value : data.getArray("worlds")) names.add(validName(value.asObject().getString("name")));
                 if (names.isEmpty()) continue;
-                result.add(new Snapshot(data.get("id").getAsString(), data.get("kind").getAsString(), data.get("timestamp").getAsLong(), List.copyOf(names)));
+                result.add(new Snapshot(data.getString("id"), data.getString("kind"), readLong(data, "timestamp"), List.copyOf(names)));
             }
         }
         result.sort(Comparator.comparingLong(Snapshot::timestamp).reversed().thenComparing(Snapshot::id));
@@ -60,22 +64,22 @@ public final class DlcUpdateWorldBackup {
         Path file = root.resolve("worlds/" + kind + ".dc");
         if (!Files.exists(file)) return null;
         safe(file);
-        String id = DcDocuments.read(file).toJson().get("id").getAsString();
+        String id = DcDocuments.read(file).toObject().getString("id");
         validName(id);
         return available(root, id) ? id : null;
     }
 
     public static List<String> worldNames(Path root, String id) throws IOException {
-        JsonObject data = read(canonical(root), id);
+        DcObject data = read(canonical(root), id);
         List<String> names = new ArrayList<>();
-        for (var value : data.getAsJsonArray("worlds")) names.add(validName(value.getAsJsonObject().get("name").getAsString()));
+        for (var value : data.getArray("worlds")) names.add(validName(value.asObject().getString("name")));
         return List.copyOf(names);
     }
 
     public static void point(Path root, String kind, String id) throws IOException {
         root = canonical(root);
-        JsonObject data = new JsonObject();
-        data.addProperty("id", validName(id));
+        DcObject data = new DcObject();
+        data.put("id", validName(id));
         Path file = root.resolve("worlds/" + kind + ".dc");
         safe(file);
         DlcUpdateJournal.beforeWriteCanonical(file);
@@ -88,26 +92,26 @@ public final class DlcUpdateWorldBackup {
         String id = UUID.randomUUID().toString();
         Path directory = root.resolve("worlds/data/" + id);
         safe(directory);
-        JsonObject data = new JsonObject();
-        data.addProperty("id", id);
-        data.addProperty("kind", kind);
-        data.addProperty("timestamp", System.currentTimeMillis());
-        JsonArray worlds = new JsonArray();
+        DcObject data = new DcObject();
+        data.put("id", id);
+        data.put("kind", kind);
+        data.put("timestamp", System.currentTimeMillis());
+        DcArray worlds = new DcArray();
         for (String raw : new LinkedHashSet<>(names)) {
             String name = validName(raw);
             Path source = game.resolve("saves").resolve(name);
             safe(source);
             if (directory.startsWith(source) || source.startsWith(directory)) throw new IOException("World backup overlaps source world: " + name);
             boolean exists = Files.exists(source);
-            JsonObject entry = new JsonObject();
-            entry.addProperty("name", name);
-            entry.addProperty("exists", exists);
+            DcObject entry = new DcObject();
+            entry.put("name", name);
+            entry.put("exists", exists);
             if (exists) {
                 try (WorldLock ignored = lock(source)) { copy(source, directory.resolve(name)); }
             }
             worlds.add(entry);
         }
-        data.add("worlds", worlds);
+        data.put("worlds", worlds);
         Path manifest = root.resolve("worlds/sets/" + id + ".dc");
         safe(manifest);
         write(manifest, data);
@@ -121,10 +125,10 @@ public final class DlcUpdateWorldBackup {
     }
 
     private static String restoreWithRecovery(Path game, Path root, String id, Collection<String> selection, String kind) throws IOException {
-        JsonObject data = read(root, id);
+        DcObject data = read(root, id);
         List<String> names = new ArrayList<>();
-        for (var value : data.getAsJsonArray("worlds")) {
-            String name = validName(value.getAsJsonObject().get("name").getAsString());
+        for (var value : data.getArray("worlds")) {
+            String name = validName(value.asObject().getString("name"));
             if (selection == null || selection.contains(name)) names.add(name);
         }
         if (names.isEmpty()) return null;
@@ -160,11 +164,11 @@ public final class DlcUpdateWorldBackup {
         safe(file);
         Map<String, String> result = new LinkedHashMap<>();
         if (!Files.exists(file)) return result;
-        JsonObject data = DcDocuments.read(file).toJson();
+        DcObject data = DcDocuments.read(file).toObject();
         if (!data.has("worlds")) return result;
-        for (var entry : data.getAsJsonObject("worlds").entrySet()) {
+        for (var entry : data.getObject("worlds").entrySet()) {
             String name = validName(entry.getKey());
-            String id = validName(entry.getValue().getAsString());
+            String id = validName(entry.getValue().asString());
             if (available(root, id) && worldNames(root, id).contains(name)) result.put(name, id);
         }
         return result;
@@ -180,18 +184,18 @@ public final class DlcUpdateWorldBackup {
         String temporary = restoreWithRecovery(game, root, id, List.of(name), "return");
         targets.remove(name);
         saveReturns(root, targets);
-        if (!read(root, id).get("kind").getAsString().equals("update")) delete(root, id, List.of(name));
+        if (!"update".equals(read(root, id).getString("kind"))) delete(root, id, List.of(name));
         if (temporary != null) delete(root, temporary, null);
     }
 
     public static void delete(Path root, String id, Collection<String> selection) throws IOException {
         root = canonical(root);
-        JsonObject data = read(root, id);
-        JsonArray remaining = new JsonArray();
+        DcObject data = read(root, id);
+        DcArray remaining = new DcArray();
         List<String> removed = new ArrayList<>();
-        for (var value : data.getAsJsonArray("worlds")) {
-            String name = validName(value.getAsJsonObject().get("name").getAsString());
-            if (selection == null || selection.contains(name)) removed.add(name); else remaining.add(value);
+        for (var value : data.getArray("worlds")) {
+            String name = validName(value.asObject().getString("name"));
+            if (selection == null || selection.contains(name)) removed.add(name); else remaining.add(value.deepCopy());
         }
         if (removed.isEmpty() && selection != null) return;
         Path manifest = root.resolve("worlds/sets/" + validName(id) + ".dc");
@@ -211,7 +215,7 @@ public final class DlcUpdateWorldBackup {
             }
             if (remaining.isEmpty()) Files.move(manifest, trash.resolve("meta.dc"));
             else {
-                data.add("worlds", remaining);
+                data.put("worlds", remaining);
                 write(manifest, data);
             }
         } catch (IOException | RuntimeException failure) {
@@ -225,7 +229,7 @@ public final class DlcUpdateWorldBackup {
             for (String kind : List.of("before", "after")) {
                 Path file = root.resolve("worlds/" + kind + ".dc");
                 safe(file);
-                if (Files.exists(file) && id.equals(DcDocuments.read(file).toJson().get("id").getAsString())) Files.delete(file);
+                if (Files.exists(file) && id.equals(DcDocuments.read(file).toObject().getString("id"))) Files.delete(file);
             }
         }
         saveReturns(root, returnTargets(root));
@@ -242,10 +246,10 @@ public final class DlcUpdateWorldBackup {
     }
 
     private static void saveReturns(Path root, Map<String, String> targets) throws IOException {
-        JsonObject worlds = new JsonObject();
-        for (var entry : targets.entrySet()) worlds.addProperty(validName(entry.getKey()), validName(entry.getValue()));
-        JsonObject data = new JsonObject();
-        data.add("worlds", worlds);
+        DcObject worlds = new DcObject();
+        for (var entry : targets.entrySet()) worlds.put(validName(entry.getKey()), validName(entry.getValue()));
+        DcObject data = new DcObject();
+        data.put("worlds", worlds);
         Path file = root.resolve("worlds/returns.dc");
         safe(file);
         DlcUpdateJournal.beforeWriteCanonical(file);
@@ -281,33 +285,33 @@ public final class DlcUpdateWorldBackup {
         });
     }
 
-    private static void write(Path file, JsonObject data) throws IOException {
+    private static void write(Path file, DcObject data) throws IOException {
         Files.createDirectories(file.getParent());
         var document = Files.exists(file) ? DcDocuments.read(file) : DcDocuments.create();
-        JsonObject current = document.root();
-        for (var entry : data.entrySet()) current.add(entry.getKey(), entry.getValue());
+        DcObject current = document.root();
+        for (var entry : data.entrySet()) current.put(entry.getKey(), entry.getValue().deepCopy());
         DlcDcFormatUtil.writeDocument(file, document);
     }
 
-    private static JsonObject read(Path root, String id) throws IOException {
+    private static DcObject read(Path root, String id) throws IOException {
         Path file = root.resolve("worlds/sets/" + validName(id) + ".dc");
         safe(file);
-        JsonObject data = DcDocuments.read(file).toJson();
-        if (!id.equals(data.get("id").getAsString())) throw new IOException("Invalid world backup");
+        DcObject data = DcDocuments.read(file).toObject();
+        if (!id.equals(data.getString("id"))) throw new IOException("Invalid world backup");
         return data;
     }
 
     private static void restoreRaw(Path game, Path root, String id, Collection<String> names) throws IOException {
-        JsonObject data = read(root, id);
-        for (var value : data.getAsJsonArray("worlds")) {
-            JsonObject entry = value.getAsJsonObject();
-            String name = validName(entry.get("name").getAsString());
+        DcObject data = read(root, id);
+        for (var value : data.getArray("worlds")) {
+            DcObject entry = value.asObject();
+            String name = validName(entry.getString("name"));
             if (!names.contains(name)) continue;
             Path target = game.resolve("saves").resolve(name);
             Path source = root.resolve("worlds/data/" + validName(id)).resolve(name);
             safe(target);
             safe(source);
-            boolean exists = entry.get("exists").getAsBoolean();
+            boolean exists = readBoolean(entry, "exists");
             if (exists && !Files.isDirectory(source, LinkOption.NOFOLLOW_LINKS)) throw new IOException("Missing world backup: " + name);
             DlcUpdateJournal.beforeWriteCanonical(target);
             try (WorldLock ignored = lock(target)) {
@@ -387,6 +391,22 @@ public final class DlcUpdateWorldBackup {
             channel.close();
             throw new IOException("World is open or locked: " + world.getFileName(), failure);
         }
+    }
+
+    private static long readLong(DcObject obj, String key) {
+        if (obj == null) return 0L;
+        DcValue value = obj.get(key);
+        if (value instanceof DcNumber n) return n.asLong();
+        if (value instanceof DcString s) return Long.parseLong(s.value().trim());
+        throw new IllegalStateException("Missing or invalid long field: " + key);
+    }
+
+    private static boolean readBoolean(DcObject obj, String key) {
+        if (obj == null) return false;
+        DcValue value = obj.get(key);
+        if (value instanceof DcBoolean b) return b.value();
+        if (value instanceof DcString s) return Boolean.parseBoolean(s.value());
+        return false;
     }
 
     private record WorldLock(FileChannel channel, FileLock lock) implements AutoCloseable {

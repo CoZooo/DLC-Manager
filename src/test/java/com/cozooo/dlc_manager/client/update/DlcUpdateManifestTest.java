@@ -1,6 +1,8 @@
 package com.cozooo.dlc_manager.client.update;
 
-import com.google.gson.JsonObject;
+import com.cozooo.dclanguage.DcArray;
+import com.cozooo.dclanguage.DcObject;
+import com.cozooo.dclanguage.DcString;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -12,25 +14,20 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class DlcUpdateManifestTest {
     @Test
     void parsesVersionChangelogAndUpdateDLCMConfig() {
-        JsonObject object = com.google.gson.JsonParser.parseString("""
-            {
-              "version": {
-                "platform": "client",
-                "base": "1.0.0",
-                "base_new": "1.1.0",
-                "dlc_old": "1.0.0",
-                "dlc_new": "1.0.1"
-              },
-              "isHidden": true,
-              "UpdateDLCM": "3.9.4",
-              "changelog": {
-                "ZH_CN": "中文日志",
-                "en_us": "English log"
-              }
-            }
-            """).getAsJsonObject();
+        DcObject object = new DcObject()
+            .put("version", new DcObject()
+                .put("platform", "client")
+                .put("base", "1.0.0")
+                .put("base_new", "1.1.0")
+                .put("dlc_old", "1.0.0")
+                .put("dlc_new", "1.0.1"))
+            .put("isHidden", true)
+            .put("UpdateDLCM", "3.9.4")
+            .put("changelog", new DcObject()
+                .put("ZH_CN", "中文日志")
+                .put("en_us", "English log"));
 
-        DlcUpdateManifest manifest = DlcUpdateManifest.fromJsonObject(object);
+        DlcUpdateManifest manifest = DlcUpdateManifest.fromDcObject(object);
 
         assertEquals("client", manifest.getVersion().getPlatform());
         assertEquals("1.0.0", manifest.getVersion().getBase());
@@ -46,17 +43,13 @@ class DlcUpdateManifestTest {
 
     @Test
     void parsesCanonicalVersionKeysAndKeepsLegacyAliasesReadable() {
-        JsonObject object = com.google.gson.JsonParser.parseString("""
-            {
-              "version": {
-                "platform": "universal",
-                "version": "2.0.0",
-                "version_new": "2.1.0"
-              }
-            }
-            """).getAsJsonObject();
+        DcObject object = new DcObject()
+            .put("version", new DcObject()
+                .put("platform", "universal")
+                .put("version", "2.0.0")
+                .put("version_new", "2.1.0"));
 
-        DlcUpdateManifest.VersionInfo info = DlcUpdateManifest.fromJsonObject(object).getVersion();
+        DlcUpdateManifest.VersionInfo info = DlcUpdateManifest.fromDcObject(object).getVersion();
 
         assertEquals("2.0.0", info.getVersion());
         assertEquals("2.1.0", info.getVersionNew());
@@ -66,35 +59,25 @@ class DlcUpdateManifestTest {
 
     @Test
     void parsesFileOperations() {
-        JsonObject object = com.google.gson.JsonParser.parseString("""
-            {
-              "file": {
-                "del": ["mods/old.jar"],
-                "add": {
-                  "mods/new.jar": {
-                    "appliedTarget": "mods/new.jar",
-                    "override": "all"
-                  },
-                  "config/dir/": {
-                    "appliedTarget": "config/dir",
-                    "override": false
-                  }
-                },
-                "move": {
-                  "mods/a.jar": "mods/b.jar"
-                },
-                "modify": {
-                  "config/test.json": {
-                    "find": "{\\"a\\":\\"b\\", \\"target\\":\\"old\\"}",
-                    "replace": "\\"target\\":\\"new\\"",
-                    "which": -1
-                  }
-                }
-              }
-            }
-            """).getAsJsonObject();
+        DcObject object = new DcObject()
+            .put("file", new DcObject()
+                .put("del", DcArray.ofStrings(List.of("mods/old.jar")))
+                .put("add", new DcObject()
+                    .put("mods/new.jar", new DcObject()
+                        .put("appliedTarget", "mods/new.jar")
+                        .put("override", "all"))
+                    .put("config/dir/", new DcObject()
+                        .put("appliedTarget", "config/dir")
+                        .put("override", false)))
+                .put("move", new DcObject()
+                    .put("mods/a.jar", "mods/b.jar"))
+                .put("modify", new DcObject()
+                    .put("config/test.json", new DcObject()
+                        .put("find", "{\"a\":\"b\", \"target\":\"old\"}")
+                        .put("replace", "\"target\":\"new\"")
+                        .put("which", -1))));
 
-        DlcUpdateManifest.FileOps ops = DlcUpdateManifest.fromJsonObject(object).getFileOps();
+        DlcUpdateManifest.FileOps ops = DlcUpdateManifest.fromDcObject(object).getFileOps();
 
         assertEquals(List.of("mods/old.jar"), ops.getDel());
         assertEquals("mods/new.jar", ops.getAdd().get("mods/new.jar").getAppliedTarget());
@@ -109,46 +92,37 @@ class DlcUpdateManifestTest {
 
     @Test
     void parsesUpdateOpsIncludingPresetAndFlattensExtraFields() {
-        JsonObject object = com.google.gson.JsonParser.parseString("""
-            {
-              "update": {
-                "remote": {
-                  "remote.dc": {
-                    "curseforge": "123",
-                    "download": {
-                      "priority": ["modrinth", "curseforge"]
-                    },
-                    "directUrl": ["https://example.com/file.jar"]
-                  }
-                },
-                "preset": {
-                  "preset.dc": {
-                    "enable": ["mods/a.jar"],
-                    "conflicts": ["mods/b.jar"]
-                  }
-                }
-              }
-            }
-            """).getAsJsonObject();
+        DcObject object = new DcObject()
+            .put("update", new DcObject()
+                .put("remote", new DcObject()
+                    .put("remote.dc", new DcObject()
+                        .put("curseforge", "123")
+                        .put("download", new DcObject()
+                            .put("priority", DcArray.ofStrings(List.of("modrinth", "curseforge"))))
+                        .put("directUrl", DcArray.ofStrings(List.of("https://example.com/file.jar")))))
+                .put("preset", new DcObject()
+                    .put("preset.dc", new DcObject()
+                        .put("enable", DcArray.ofStrings(List.of("mods/a.jar")))
+                        .put("conflicts", DcArray.ofStrings(List.of("mods/b.jar"))))));
 
-        DlcUpdateManifest.UpdateOps ops = DlcUpdateManifest.fromJsonObject(object).getUpdateOps();
+        DlcUpdateManifest.UpdateOps ops = DlcUpdateManifest.fromDcObject(object).getUpdateOps();
 
         DlcUpdateManifest.UpdateEntry remote = ops.getRemote().get("remote.dc");
         assertEquals("123", remote.getCurseforge());
-        assertEquals("[\"modrinth\",\"curseforge\"]", remote.getFields().get("download.priority").toString());
-        assertEquals("[\"https://example.com/file.jar\"]", remote.getFields().get("download.directUrl").toString());
+        assertEquals(DcArray.of(DcString.of("modrinth"), DcString.of("curseforge")), remote.getFields().get("download.priority"));
+        assertEquals(DcArray.of(DcString.of("https://example.com/file.jar")), remote.getFields().get("download.directUrl"));
 
         DlcUpdateManifest.UpdateEntry preset = ops.getPreset().get("preset.dc");
-        assertEquals("[\"mods/a.jar\"]", preset.getFields().get("enable").toString());
-        assertEquals("[\"mods/b.jar\"]", preset.getFields().get("conflicts").toString());
+        assertEquals(DcArray.of(DcString.of("mods/a.jar")), preset.getFields().get("enable"));
+        assertEquals(DcArray.of(DcString.of("mods/b.jar")), preset.getFields().get("conflicts"));
     }
 
     @Test
     void updateDLCMFalseOrBlankDoesNotEnableManagerUpdate() {
-        JsonObject object = new JsonObject();
-        object.addProperty("UpdateDLCM", false);
+        DcObject object = new DcObject();
+        object.put("UpdateDLCM", false);
 
-        DlcUpdateManifest manifest = DlcUpdateManifest.fromJsonObject(object);
+        DlcUpdateManifest manifest = DlcUpdateManifest.fromDcObject(object);
 
         assertFalse(manifest.isUpdateDLCM());
         assertEquals(null, manifest.getUpdateDLCMVersion());
@@ -158,6 +132,36 @@ class DlcUpdateManifestTest {
         java.nio.file.Path file = directory.resolve("update.dc");
         java.nio.file.Files.writeString(file, "[update]\nname = \"unterminated\n");
         org.junit.jupiter.api.Assertions.assertNull(DlcUpdateManifest.load(file));
+    }
+
+    @Test
+    void loadsValidUpdateDcFileAndRejectsJsonObjectInDcFile(@org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) throws Exception {
+        java.nio.file.Path validDc = directory.resolve("valid-update.dc");
+        java.nio.file.Files.writeString(validDc, """
+            [version]
+            base = "1.0.0"
+            dlc_new = "1.0.1"
+
+            [file]
+              [del]
+                "mods/old.jar"
+            """);
+        DlcUpdateManifest manifest = DlcUpdateManifest.load(validDc);
+        org.junit.jupiter.api.Assertions.assertNotNull(manifest);
+        assertEquals("1.0.0", manifest.getVersion().getBase());
+        assertEquals("1.0.1", manifest.getVersion().getDlcNew());
+        assertEquals(List.of("mods/old.jar"), manifest.getFileOps().getDel());
+
+        java.nio.file.Path jsonInDc = directory.resolve("json-update.dc");
+        java.nio.file.Files.writeString(jsonInDc, """
+            {
+              "version": {
+                "base": "1.0.0",
+                "dlc_new": "1.0.1"
+              }
+            }
+            """);
+        org.junit.jupiter.api.Assertions.assertNull(DlcUpdateManifest.load(jsonInDc));
     }
     @Test
     void deleteRulesAllowOptionalHashesAlongsideLegacyPaths() throws Exception {
@@ -169,7 +173,7 @@ class DlcUpdateManifestTest {
                 "config/legacy.txt"
                 "mods/plain.jar"
             """);
-        var ops = DlcUpdateManifest.fromJsonObject(document).getFileOps();
+        var ops = DlcUpdateManifest.fromDcObject(document).getFileOps();
         assertEquals(java.util.List.of("mods/a.jar", "config/legacy.txt", "mods/plain.jar"), ops.getDel());
         assertEquals(java.util.Map.of("mods/a.jar", "abc"), ops.getDeleteHashes());
     }

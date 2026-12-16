@@ -1,35 +1,40 @@
 package com.cozooo.dlc_manager.client.update
 
 import com.cozooo.dlc_manager.client.download.DlcDownloadService
-import com.cozooo.dlc_manager.core.DlcConfig
-import com.cozooo.dlc_manager.core.DlcVersionUtil
 import com.cozooo.dlc_manager.client.update.DlcUpdateService.DlcUpdateMessage
-import com.google.gson.JsonArray
-import com.google.gson.JsonElement
-import com.google.gson.JsonObject
+import com.cozooo.dlc_manager.core.DlcConfig
+import com.cozooo.dlc_manager.core.DlcJson
+import com.cozooo.dlc_manager.core.DlcVersionUtil
+import com.cozooo.dlc_manager.core.toKxJson
 import com.google.gson.JsonParser
 import com.google.gson.stream.JsonReader
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import java.io.IOException
-import java.io.InputStreamReader
 import java.io.InterruptedIOException
 import java.io.StringReader
 import java.net.ConnectException
 import java.net.HttpURLConnection
 import java.net.URI
-import java.net.SocketTimeoutException
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
-import java.nio.file.Files
-import java.nio.file.Path
-import java.time.Instant
-import java.util.Locale
-import java.util.concurrent.CompletableFuture
-import java.util.regex.Pattern
-import kotlin.math.max
-import kotlin.math.min
+import kotlin.io.path.isRegularFile
 
 object DlcPackReleaseUpdateService {
-    private val SSH_REPO_PATTERN = Pattern.compile("^git@([^:]+):(.+?)(?:\\.git)?/?$", Pattern.CASE_INSENSITIVE)
+    private val SSH_REPO_PATTERN = Regex("^git@([^:]+):(.+?)(?:\\.git)?/?$", RegexOption.IGNORE_CASE)
     private const val DEFAULT_VERSION = "1.0.0"
     private const val UNIVERSAL_PREFIX = "Universal_"
     private val VERSION_PAIR_DELIMITERS = arrayOf("_", "+", "@", "~", " ")
@@ -55,688 +60,315 @@ object DlcPackReleaseUpdateService {
     private const val GITCODE_TOKEN_PART2_SEED = 0x6D
     private var gitcodeTokenCache: String? = null
 
-    enum class Side(private val assetPrefix: String) {
+    enum class Side(val assetPrefix: String) {
         CLIENT("Client_"),
-        SERVER("Server_");
-
-        fun assetPrefix(): String = assetPrefix
+        SERVER("Server_"),
     }
 
-    fun interface ProgressListener {
-        fun onProgress(stepIndex: Int, stepCount: Int, fileName: String?, downloaded: Long, total: Long, overallProgress: Float)
-    }
-
-    fun interface CancelChecker {
-        fun isCanceled(): Boolean
-    }
-
-    fun interface ServerPackageImporter {
-        @Throws(Exception::class)
-        fun importPackage(assetUrl: String?, assetName: String?): Boolean
-    }
-
-    class CheckResult {
-        @JvmField var modpackUrl: String? = null
-        @JvmField var repoUrl: String? = null
-        @JvmField var currentBase: String? = null
-        @JvmField var currentDlc: String? = null
-        @JvmField var currentDlcPresent: Boolean = false
-        @JvmField var targetBase: String? = null
-        @JvmField var targetDlc: String? = null
-        @JvmField var downloadBase: String? = null
-        @JvmField var downloadDlc: String? = null
-        @JvmField var fullSteps: List<ReleaseStep> = listOf()
-        @JvmField var steps: List<ReleaseStep> = listOf()
-        @JvmField var error: String? = null
-
-        fun hasUpdate(): Boolean {
-            return compareState(currentBase, currentDlc, targetBase, targetDlc) < 0
-        }
-
-        fun canDownload(): Boolean {
-            if (compareState(currentBase, currentDlc, downloadBase, downloadDlc) >= 0) return false
-            for (step in steps) {
-                if (step.assetUrl.isNullOrBlank()) return false
-            }
-            return true
-        }
-
-        fun hasPartialDownload(): Boolean {
-            return hasUpdate() &&
-                compareState(currentBase, currentDlc, downloadBase, downloadDlc) < 0 &&
-                compareState(downloadBase, downloadDlc, targetBase, targetDlc) < 0
-        }
-
-        fun hasLatestGap(): Boolean {
-            return hasUpdate() && compareState(downloadBase, downloadDlc, targetBase, targetDlc) < 0
-        }
-
-        fun isLatestFullyDownloadable(): Boolean {
-            return hasUpdate() && compareState(downloadBase, downloadDlc, targetBase, targetDlc) == 0
-        }
-
-        fun resolveCombinedChangelog(lang: String?): String {
-            if (steps.isEmpty()) return ""
-            val builder = StringBuilder()
-            for (step in steps) {
-                val line = step.resolveChangelog(lang)
-                if (line.isBlank()) continue
-                if (builder.isNotEmpty()) builder.append("\n\n")
-                builder
-                    .append(formatCompactTransition(step.oldBase, step.oldDlc, step.newBase, step.newDlc))
-                    .append("\n")
-                    .append(line.trim())
-            }
-            return builder.toString()
-        }
-    }
-
-    private class RepoQueryResult(
-        val error: String?,
-        val validRepo: Boolean,
-        fullTransitions: Map<String, List<ReleaseStep>>?,
-        downloadableTransitions: Map<String, List<ReleaseStep>>?,
+    class CheckResult(
+        val modpackUrl: String,
+        val repoUrl: String,
+        val currentBase: String,
+        val currentDlc: String,
+        val currentDlcPresent: Boolean,
+        val fullSteps: List<ReleaseStep> = emptyList(),
+        val steps: List<ReleaseStep> = emptyList(),
+        val error: String? = null,
     ) {
-        val fullTransitions: Map<String, List<ReleaseStep>> = fullTransitions ?: mapOf()
-        val downloadableTransitions: Map<String, List<ReleaseStep>> = downloadableTransitions ?: mapOf()
+        val targetBase = fullSteps.lastOrNull()?.newBase ?: currentBase
+        val targetDlc = fullSteps.lastOrNull()?.let { safeVersion(it.newDlc) } ?: currentDlc
+        val downloadBase = steps.lastOrNull()?.newBase ?: currentBase
+        val downloadDlc = steps.lastOrNull()?.let { safeVersion(it.newDlc) } ?: currentDlc
+        val hasUpdate = compareState(currentBase, currentDlc, targetBase, targetDlc) < 0
+        val canDownload = compareState(currentBase, currentDlc, downloadBase, downloadDlc) < 0 && steps.all { it.assets.isNotEmpty() }
+        val hasLatestGap = hasUpdate && compareState(downloadBase, downloadDlc, targetBase, targetDlc) < 0
     }
 
-    class ReleaseStep {
-        @JvmField var tag: String? = null
-        @JvmField var oldBase: String? = null
-        @JvmField var oldDlc: String? = null
-        @JvmField var newBase: String? = null
-        @JvmField var newDlc: String? = null
-        @JvmField var assetName: String? = null
-        @JvmField var assetUrl: String? = null
-        @JvmField var repoIndex: Int = Int.MAX_VALUE
-        @JvmField var repoUrl: String = ""
-        @JvmField var assetCandidates: List<AssetCandidate?> = listOf()
-        @JvmField var rawChangelog: String = ""
-        @JvmField var changelog: Map<String, String> = mapOf()
-
-        fun resolveChangelog(lang: String?): String {
-            if (rawChangelog.isNotBlank()) return rawChangelog
-            if (changelog.isEmpty()) return ""
-            val key = normalizeLangKey(lang)
-            if (changelog.containsKey(key)) return changelog[key] ?: ""
-            if (changelog.containsKey("en_us")) return changelog["en_us"] ?: ""
-            return changelog.values.firstOrNull() ?: ""
-        }
+    private sealed interface RepoResult {
+        class Success(val releases: List<ReleaseStep>) : RepoResult
+        class Failure(val error: String) : RepoResult
     }
 
-    class AssetCandidate(repoIndex: Int, repoUrl: String?, assetName: String?, assetUrl: String?) {
-        val repoIndex: Int = repoIndex
-        val repoUrl: String = normalizeString(repoUrl)
-        val assetName: String = normalizeString(assetName)
-        val assetUrl: String = normalizeString(assetUrl)
+    data class ReleaseStep(
+        val oldBase: String,
+        val oldDlc: String?,
+        val newBase: String,
+        val newDlc: String?,
+        val repoIndex: Int,
+        val assetName: String,
+        val assets: List<AssetCandidate>,
+        val changelog: String,
+    )
+
+    class AssetCandidate(val repoIndex: Int, val name: String, val url: String)
+
+    sealed interface DownloadResult {
+        data object Success : DownloadResult
+        data object Canceled : DownloadResult
+        class Failed(val message: String) : DownloadResult
     }
 
-    class DownloadResult {
-        @JvmField var success: Boolean = false
-        @JvmField var canceled: Boolean = false
-        @JvmField var message: String? = null
-        @JvmField var files: List<Path> = listOf()
-
-        companion object {
-            @JvmStatic
-            fun success(files: List<Path>?): DownloadResult {
-                val result = DownloadResult()
-                result.success = true
-                result.files = files ?: listOf()
-                return result
-            }
-
-            @JvmStatic
-            fun canceled(): DownloadResult {
-                val result = DownloadResult()
-                result.canceled = true
-                result.message = "canceled"
-                return result
-            }
-
-            @JvmStatic
-            fun failed(message: String?): DownloadResult {
-                val result = DownloadResult()
-                result.message = if (message.isNullOrBlank()) "failed" else message
-                return result
-            }
-        }
-    }
-
-    @JvmStatic
-    fun toCheckFailureMessage(error: String?): String {
-        return toCheckFailureUpdateMessage(error).asPlainString()
-    }
-
-    @JvmStatic
-    fun toCheckFailureUpdateMessage(error: String?): DlcUpdateMessage {
-        if (isTimeoutFailureMessage(error)) {
-            return DlcUpdateMessage.translatable(
-                "dlc_manager.pack_update.check_failed",
-                DlcUpdateMessage.translatable("dlc_manager.pack_update.check_timeout"),
-            )
-        }
-        val safeError = if (error.isNullOrBlank()) "failed" else error
-        return DlcUpdateMessage.translatable("dlc_manager.pack_update.check_failed", safeError)
-    }
-
-    @JvmStatic
-    fun toDownloadFailureMessage(error: String?): String {
-        return toDownloadFailureUpdateMessage(error).asPlainString()
-    }
-
-    @JvmStatic
-    fun toDownloadFailureUpdateMessage(error: String?): DlcUpdateMessage {
-        if (isTimeoutFailureMessage(error)) {
-            return DlcUpdateMessage.translatable(
-                "dlc_manager.pack_update.download_failed",
-                DlcUpdateMessage.translatable("dlc_manager.pack_update.download_timeout"),
-            )
-        }
-        val safeError = if (error.isNullOrBlank()) "failed" else error
-        return DlcUpdateMessage.translatable("dlc_manager.pack_update.download_failed", safeError)
-    }
-
-    @JvmStatic
-    fun checkForUpdates(modpackUrl: String?, githubRepoUrl: String?, currentBase: String?, currentDlc: String?, side: Side?): CheckResult {
-        val result = CheckResult()
-        result.modpackUrl = normalizeString(modpackUrl)
-        result.repoUrl = normalizeString(githubRepoUrl)
-        result.currentBase = safeVersion(currentBase)
-        result.currentDlcPresent = !currentDlc.isNullOrBlank()
-        result.currentDlc = safeVersion(currentDlc)
-        result.targetBase = result.currentBase
-        result.targetDlc = result.currentDlc
-        result.downloadBase = result.currentBase
-        result.downloadDlc = result.currentDlc
-        if (side == null || result.repoUrl!!.isBlank()) return result
-        val repoUrls = splitRepoUrls(result.repoUrl)
-        if (repoUrls.isEmpty()) return result
-        val futures = ArrayList<CompletableFuture<RepoQueryResult?>>()
-        for (i in repoUrls.indices) {
-            val repoUrl = repoUrls[i]
-            val repoIndex = i
-            futures.add(CompletableFuture.supplyAsync { querySingleRepo(result, repoUrl, repoIndex, side) })
-        }
-        CompletableFuture.allOf(*futures.toTypedArray()).join()
-        var lastError: String? = null
-        var hasValidRepo = false
-        val fullTransitions = HashMap<String, MutableList<ReleaseStep>>()
-        val downloadableTransitions = HashMap<String, MutableList<ReleaseStep>>()
-        for (future in futures) {
-            val single = future.join() ?: continue
-            if (!single.error.isNullOrBlank()) {
-                lastError = single.error
-                continue
-            }
-            if (!single.validRepo) continue
-            hasValidRepo = true
-            mergeTransitions(fullTransitions, single.fullTransitions, false)
-            mergeTransitions(downloadableTransitions, single.downloadableTransitions, true)
-        }
-        if (hasValidRepo) {
-            val fullChain = buildUpdateChain(result.currentBase, result.currentDlc, fullTransitions)
-            val downloadableChain = buildUpdateChain(result.currentBase, result.currentDlc, downloadableTransitions)
-            result.fullSteps = fullChain
-            result.steps = downloadableChain
-            if (fullChain.isNotEmpty()) {
-                val tail = fullChain[fullChain.size - 1]
-                result.targetBase = safeVersion(tail.newBase)
-                result.targetDlc = safeVersion(tail.newDlc)
-            }
-            if (downloadableChain.isNotEmpty()) {
-                val tail = downloadableChain[downloadableChain.size - 1]
-                result.downloadBase = safeVersion(tail.newBase)
-                result.downloadDlc = safeVersion(tail.newDlc)
-            }
-            return result
-        }
-        result.error = if (lastError.isNullOrBlank()) "invalid_repo_url" else lastError
-        return result
-    }
-
-    private fun querySingleRepo(base: CheckResult?, repoUrl: String?, repoIndex: Int, side: Side): RepoQueryResult? {
-        if (base == null || repoUrl.isNullOrBlank()) return null
-        val normalizedRepoUrl = normalizeString(repoUrl)
-        val repo = parseRepoCoordinates(repoUrl)
-            ?: return RepoQueryResult("invalid_repo_url", false, mapOf(), mapOf())
-        val releases = try {
-            fetchReleases(repo, safeVersion(base.currentBase), safeVersion(base.currentDlc))
-        } catch (ex: Exception) {
-            return RepoQueryResult(ex.message ?: "release_fetch_failed", true, mapOf(), mapOf())
-        }
-        if (releases.isEmpty) return RepoQueryResult(null, true, mapOf(), mapOf())
-        val packFilter = DlcVersionUtil.parseFilter(DlcConfig.getPackUpdateChannel())
-        val fullTransitions = HashMap<String, MutableList<ReleaseStep>>()
-        val downloadableTransitions = HashMap<String, MutableList<ReleaseStep>>()
-        for (element in releases) {
-            if (element == null || !element.isJsonObject) continue
-            val release = element.asJsonObject
-            if (release.has("draft") && release["draft"].isJsonPrimitive && release["draft"].asBoolean) continue
-            var tag = getString(release, "tag_name")
-            if (tag.isBlank()) tag = getString(release, "name")
-            val parsed = parseTag(tag) ?: continue
-            if (!isWithinPackUpdateFilter(parsed, packFilter)) continue
-            val candidate = ReleaseStep()
-            candidate.tag = tag
-            candidate.oldBase = parsed.oldBase
-            candidate.oldDlc = parsed.oldDlc
-            candidate.newBase = parsed.newBase
-            candidate.newDlc = parsed.newDlc
-            candidate.repoIndex = repoIndex
-            candidate.repoUrl = normalizedRepoUrl
-            val asset = resolvePreferredAsset(release, side, parsed.newBase, parsed.newDlc)
-            candidate.assetName = asset.name
-            candidate.assetUrl = asset.url
-            candidate.assetCandidates = if (!candidate.assetUrl.isNullOrBlank()) {
-                arrayListOf(AssetCandidate(repoIndex, normalizedRepoUrl, candidate.assetName, candidate.assetUrl))
-            } else {
-                arrayListOf()
-            }
-            candidate.rawChangelog = resolveReleaseChangelog(release)
-            addTransition(fullTransitions, candidate, false)
-            addTransition(downloadableTransitions, candidate, true)
-        }
-        return RepoQueryResult(null, true, fullTransitions, downloadableTransitions)
-    }
-
-    private fun isWithinPackUpdateFilter(parsed: ParsedTag, filter: DlcVersionUtil.Channel): Boolean {
-        val newBase = parsed.newBase
-        if (!newBase.isNullOrBlank() && !DlcVersionUtil.isWithinFilter(newBase, filter)) return false
-        val newDlc = parsed.newDlc
-        return newDlc.isNullOrBlank() || DlcVersionUtil.isWithinFilter(newDlc, filter)
-    }
-
-    private fun mergeTransitions(merged: MutableMap<String, MutableList<ReleaseStep>>, incoming: Map<String, List<ReleaseStep>>, requireDownloadable: Boolean) {
-        if (incoming.isEmpty()) return
-        for ((_, candidates) in incoming) {
-            if (candidates.isEmpty()) continue
-            for (candidate in candidates) addTransition(merged, candidate, requireDownloadable)
-        }
-    }
-
-    private fun addTransition(transitions: MutableMap<String, MutableList<ReleaseStep>>, candidate: ReleaseStep?, requireDownloadable: Boolean) {
-        if (candidate == null) return
-        if (requireDownloadable && candidate.assetUrl.isNullOrBlank()) return
-        val key = if (candidate.oldDlc.isNullOrBlank()) {
-            wildcardStateKey(candidate.oldBase)
+    private fun failureMessage(action: String, error: String?): DlcUpdateMessage {
+        val detail = if (isTimeoutFailureMessage(error)) {
+            DlcUpdateMessage.translatable("dlc_manager.pack_update.${action}_timeout")
         } else {
-            stateKey(candidate.oldBase, candidate.oldDlc)
+            error?.takeIf(String::isNotBlank) ?: "failed"
         }
-        val candidates = transitions.computeIfAbsent(key) { ArrayList() }
-        for (existing in candidates) {
-            if (sameTransition(existing, candidate)) {
-                mergeAssetCandidates(existing, candidate)
-                if (shouldReplace(existing, candidate)) copyTransitionMetadata(existing, candidate)
-                return
+        return DlcUpdateMessage.translatable("dlc_manager.pack_update.${action}_failed", detail)
+    }
+
+    fun toCheckFailureUpdateMessage(error: String?) = failureMessage("check", error)
+    fun toDownloadFailureUpdateMessage(error: String?) = failureMessage("download", error)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val releaseDispatcher by lazy { Dispatchers.IO.limitedParallelism(8) }
+
+    suspend fun checkForUpdates(
+        modpackUrl: String?, githubRepoUrl: String?, currentBase: String?, currentDlc: String?, side: Side,
+    ): CheckResult = withContext(Dispatchers.Default) {
+        val base = safeVersion(currentBase)
+        val dlc = safeVersion(currentDlc)
+        val repos = githubRepoUrl.orEmpty().trim()
+        val urls = repos.split(',').map(String::trim).filter(String::isNotEmpty)
+        val filter = DlcVersionUtil.parseFilter(DlcConfig.getPackUpdateChannel())
+        val results = urls.mapIndexed { index, url ->
+            async(releaseDispatcher) {
+                val repo = parseRepoCoordinates(url) ?: return@async RepoResult.Failure("invalid_repo_url")
+                try {
+                    RepoResult.Success(fetchReleases(repo, base, dlc, side, index, filter))
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    RepoResult.Failure(error.message ?: "release_fetch_failed")
+                }
+            }
+        }.awaitAll()
+        val releases = results.filterIsInstance<RepoResult.Success>()
+        val error = if (releases.isEmpty()) results.filterIsInstance<RepoResult.Failure>().lastOrNull()?.error else null
+        val graph = ReleaseGraph()
+        val complete = releases.all { repo -> repo.releases.all { it.assets.isNotEmpty() } }
+        val downloads = if (complete) null else ReleaseGraph()
+        for (repo in releases) {
+            ensureActive()
+            for (step in repo.releases) {
+                graph.add(step)
+                if (step.assets.isNotEmpty()) downloads?.add(step)
             }
         }
-        candidates.add(candidate)
+        val start = Version(base, dlc)
+        val fullSteps = graph.bestChain(start)
+        CheckResult(
+            modpackUrl.orEmpty().trim(), repos, base, dlc, !currentDlc.isNullOrBlank(),
+            fullSteps, downloads?.bestChain(start) ?: fullSteps, error,
+        )
     }
 
-    private fun buildUpdateChain(currentBase: String?, currentDlc: String?, transitions: Map<String, List<ReleaseStep>>?): List<ReleaseStep> {
-        if (transitions.isNullOrEmpty()) return listOf()
-        val currentKey = stateKey(currentBase, currentDlc)
-        val visited = HashSet<String>()
-        visited.add(currentKey)
-        return buildBestUpdateChain(currentKey, transitions, visited)
-    }
+    private data class Version(val base: String, val dlc: String?)
 
-    private fun buildBestUpdateChain(currentKey: String, transitions: Map<String, List<ReleaseStep>>, visited: MutableSet<String>): List<ReleaseStep> {
-        val base = currentKey.substringBefore('|')
-        val candidates = ArrayList<ReleaseStep>()
-        transitions[currentKey]?.let { candidates.addAll(it) }
-        transitions[wildcardStateKey(base)]?.let { candidates.addAll(it) }
-        if (candidates.isEmpty()) return listOf()
-        var best: List<ReleaseStep> = listOf()
-        for (candidate in candidates) {
-            val nextKey = stateKey(candidate.newBase, candidate.newDlc)
-            if (nextKey == currentKey || visited.contains(nextKey)) continue
-            visited.add(nextKey)
-            val tail = buildBestUpdateChain(nextKey, transitions, visited)
-            visited.remove(nextKey)
-            val chain = ArrayList<ReleaseStep>()
-            chain.add(candidate)
-            chain.addAll(tail)
-            if (isBetterChain(chain, best)) best = chain
-        }
-        return best
-    }
+    private class Chain(val step: ReleaseStep, val next: Chain?) {
+        val size: Int = 1 + (next?.size ?: 0)
+        val last: ReleaseStep = next?.last ?: step
 
-    private fun isBetterChain(candidate: List<ReleaseStep>?, current: List<ReleaseStep>?): Boolean {
-        if (candidate.isNullOrEmpty()) return false
-        if (current.isNullOrEmpty()) return true
-        val candidateTail = candidate[candidate.size - 1]
-        val currentTail = current[current.size - 1]
-        val compare = compareState(candidateTail.newBase, candidateTail.newDlc, currentTail.newBase, currentTail.newDlc)
-        if (compare != 0) return compare > 0
-        val lengthCompare = candidate.size.compareTo(current.size)
-        if (lengthCompare != 0) return lengthCompare > 0
-        val count = min(candidate.size, current.size)
-        for (i in 0 until count) {
-            val left = candidate[i]
-            val right = current[i]
-            val targetCompare = compareState(left.newBase, left.newDlc, right.newBase, right.newDlc)
-            if (targetCompare != 0) return targetCompare > 0
-            val repoCompare = left.repoIndex.compareTo(right.repoIndex)
-            if (repoCompare != 0) return repoCompare < 0
-        }
-        return false
-    }
-
-    private fun splitRepoUrls(raw: String?): List<String> {
-        if (raw.isNullOrBlank()) return listOf()
-        val urls = ArrayList<String>()
-        for (part in raw.split(',')) {
-            val trimmed = part.trim()
-            if (trimmed.isNotBlank()) urls.add(trimmed)
-        }
-        return urls
-    }
-
-    @JvmStatic
-    fun skipPromptForUpdate(result: CheckResult?, side: Side?) {
-        val span = resolvePromptSpan(result, side) ?: return
-        try {
-            var root = DlcUpdateSkipStore.readSection(DlcUpdateSkipStore.SECTION_PACK_UPDATE)
-            if (root == null) root = JsonObject()
-            val section = JsonObject()
-            section.addProperty("repoUrl", span.repoUrl)
-            section.addProperty("fromBase", span.fromBase)
-            section.addProperty("fromDlc", span.fromDlc)
-            section.addProperty("toBase", span.toBase)
-            section.addProperty("toDlc", span.toDlc)
-            section.addProperty("skippedAt", Instant.now().toString())
-            root.add(span.sideKey, section)
-            DlcUpdateSkipStore.writeSection(DlcUpdateSkipStore.SECTION_PACK_UPDATE, root)
-        } catch (_: Exception) {
+        fun beats(other: Chain?): Boolean {
+            if (other == null) return true
+            val target = compareState(last.newBase, last.newDlc, other.last.newBase, other.last.newDlc)
+            if (target != 0) return target > 0
+            if (size != other.size) return size > other.size
+            var left: Chain? = this
+            var right: Chain? = other
+            while (left != null && right != null && left !== right) {
+                val a = left.step
+                val b = right.step
+                val version = compareState(a.newBase, a.newDlc, b.newBase, b.newDlc)
+                if (version != 0) return version > 0
+                if (a.repoIndex != b.repoIndex) return a.repoIndex < b.repoIndex
+                left = left.next
+                right = right.next
+            }
+            return false
         }
     }
 
-    @JvmStatic
-    fun isPromptSkippedForUpdate(result: CheckResult?, side: Side?): Boolean {
-        val span = resolvePromptSpan(result, side) ?: return false
-        val root = DlcUpdateSkipStore.readSection(DlcUpdateSkipStore.SECTION_PACK_UPDATE)
-        if (root == null || !root.has(span.sideKey) || !root[span.sideKey].isJsonObject) return false
-        val section = root.getAsJsonObject(span.sideKey)
-        val repoUrl = normalizeString(getString(section, "repoUrl"))
-        val fromBase = safeVersion(getString(section, "fromBase"))
-        val fromDlc = safeVersion(getString(section, "fromDlc"))
-        val toBase = safeVersion(getString(section, "toBase"))
-        val toDlc = safeVersion(getString(section, "toDlc"))
-        return span.repoUrl == repoUrl && span.fromBase == fromBase && span.fromDlc == fromDlc && span.toBase == toBase && span.toDlc == toDlc
-    }
+    private class ReleaseGraph {
+        private val edges = mutableMapOf<Version, MutableMap<Version, ReleaseStep>>()
 
-    @JvmStatic
-    fun downloadClientPackages(result: CheckResult?, progress: ProgressListener?, cancelChecker: CancelChecker?): DownloadResult {
-        return downloadLocalPackages(result, Side.CLIENT, progress, cancelChecker)
-    }
-
-    @JvmStatic
-    fun downloadLocalPackages(result: CheckResult?, side: Side?, progress: ProgressListener?, cancelChecker: CancelChecker?): DownloadResult {
-        if (result == null || !result.hasUpdate()) return DownloadResult.failed("no_update")
-        if (!result.canDownload()) return DownloadResult.failed("missing_release_asset")
-        val updateDir = DlcUpdateService.updateDir ?: return DownloadResult.failed("missing_dlc_root")
-        val downloaded = ArrayList<Path>()
-        val totalSteps = result.steps.size
-        for (i in 0 until totalSteps) {
-            if (cancelChecker?.isCanceled() == true) return DownloadResult.canceled()
-            val step = result.steps[i]
-            val stepIndex = i
-            try {
-                val path = downloadClientStepWithFallback(step, updateDir, stepIndex, totalSteps, progress, cancelChecker)
-                downloaded.add(path)
-                if (!DlcUpdateService.importUpdatePackage(path)) return DownloadResult.failed("import_failed")
-                notifyProgress(progress, stepIndex, totalSteps, step.assetName, 1L, 1L)
-            } catch (_: DlcDownloadService.DownloadCanceledException) {
-                return DownloadResult.canceled()
-            } catch (ex: Exception) {
-                return DownloadResult.failed(ex.message ?: "download_failed")
+        fun add(step: ReleaseStep) {
+            val from = Version(step.oldBase, step.oldDlc)
+            val to = Version(step.newBase, safeVersion(step.newDlc))
+            val targets = edges.getOrPut(from) { mutableMapOf() }
+            val existing = targets[to]
+            when {
+                existing == null || existing.assets.isEmpty() && step.assets.isNotEmpty() -> targets[to] = step
+                step.assets.isNotEmpty() -> {
+                    val merged = (existing.assets + step.assets).distinctBy { it.repoIndex to it.url }
+                    if (merged.size != existing.assets.size) targets[to] = existing.copy(assets = merged)
+                }
             }
         }
-        if (side != null) clearSkipPromptMarker(side)
-        return DownloadResult.success(downloaded)
+
+        private inner class Search(val version: Version, val incoming: ReleaseStep?) {
+            val choices = (edges[version].orEmpty().asSequence() + edges[Version(version.base, null)].orEmpty().asSequence()).iterator()
+            var best: Chain? = null
+            var cyclic = false
+
+            fun consider(step: ReleaseStep, tail: Chain?) {
+                val chain = Chain(step, tail)
+                if (chain.beats(best)) best = chain
+            }
+        }
+
+        suspend fun bestChain(start: Version): List<ReleaseStep> {
+            val context = currentCoroutineContext()
+            val cache = mutableMapOf<Version, Chain?>()
+            val active = mutableSetOf(start)
+            val stack = ArrayDeque<Search>()
+            stack.addLast(Search(start, null))
+            while (true) {
+                context.ensureActive()
+                val search = stack.last()
+                if (search.choices.hasNext()) {
+                    val (target, step) = search.choices.next()
+                    when {
+                        target in cache -> search.consider(step, cache[target])
+                        active.add(target) -> stack.addLast(Search(target, step))
+                        else -> search.cyclic = true
+                    }
+                } else {
+                    stack.removeLast()
+                    active.remove(search.version)
+                    if (!search.cyclic) cache[search.version] = search.best
+                    val step = search.incoming ?: return generateSequence(search.best) { it.next }.map { it.step }.toList()
+                    val parent = stack.last()
+                    if (search.cyclic) parent.cyclic = true
+                    parent.consider(step, search.best)
+                }
+            }
+        }
     }
 
-    @JvmStatic
-    fun hasDownloadedClientPackages(result: CheckResult?): Boolean {
-        if (result == null || !result.hasUpdate() || result.steps.isEmpty()) return false
+    private fun CheckResult.span() = DlcUpdateSkipStore.Span(currentBase, currentDlc, targetBase, targetDlc)
+
+    fun skipPromptForUpdate(result: CheckResult, side: Side) {
+        if (result.hasUpdate) DlcUpdateSkipStore.savePack(side, result.repoUrl, result.span())
+    }
+
+    fun isPromptSkippedForUpdate(result: CheckResult, side: Side): Boolean =
+        result.hasUpdate && DlcUpdateSkipStore.matchesPack(side, result.repoUrl, result.span())
+
+    private fun safeVersion(value: String?) = value?.trim()?.takeIf(String::isNotBlank) ?: DEFAULT_VERSION
+
+    fun hasDownloadedClientPackages(result: CheckResult): Boolean {
+        if (!result.hasUpdate || result.steps.isEmpty()) return false
         val updateDir = DlcUpdateService.updateDir ?: return false
-        for (step in result.steps) {
-            val assetName = normalizeString(step.assetName)
-            if (assetName.isBlank()) return false
-            val target = updateDir.resolve(assetName)
-            if (!Files.isRegularFile(target)) return false
-        }
-        return true
+        return result.steps.all { it.assetName.isNotBlank() && updateDir.resolve(it.assetName).isRegularFile() }
     }
 
-    @JvmStatic
-    fun downloadServerPackages(result: CheckResult?, progress: ProgressListener?, cancelChecker: CancelChecker?, importer: ServerPackageImporter?): DownloadResult {
-        if (result == null || !result.hasUpdate()) return DownloadResult.failed("no_update")
-        if (!result.canDownload()) return DownloadResult.failed("missing_release_asset")
-        if (importer == null) return DownloadResult.failed("missing_server_importer")
-        val totalSteps = result.steps.size
-        for (i in 0 until totalSteps) {
-            if (cancelChecker?.isCanceled() == true) return DownloadResult.canceled()
-            val step = result.steps[i]
-            val stepIndex = i
+    fun downloadPackages(
+        result: CheckResult,
+        side: Side,
+        progress: ((Int, Int, String, Float) -> Unit)? = null,
+        canceled: () -> Boolean = { false },
+        importRemote: ((String, String) -> Boolean)? = null,
+    ): DownloadResult {
+        if (!result.hasUpdate) return DownloadResult.Failed("no_update")
+        if (!result.canDownload) return DownloadResult.Failed("missing_release_asset")
+        val directory = if (importRemote == null) {
+            DlcUpdateService.updateDir ?: return DownloadResult.Failed("missing_dlc_root")
+        } else null
+        val count = result.steps.size
+        for ((index, step) in result.steps.withIndex()) {
+            if (canceled()) return DownloadResult.Canceled
+            fun report(name: String, fraction: Float) {
+                progress?.invoke(index, count, name, (index + fraction.coerceIn(0f, 1f)) / count)
+            }
             try {
-                val imported = downloadServerStepWithFallback(step, importer, stepIndex, totalSteps, progress, cancelChecker)
-                if (!imported) return DownloadResult.failed("server_import_failed")
-                notifyProgress(progress, stepIndex, totalSteps, step.assetName, 1L, 1L)
-            } catch (ex: Exception) {
-                return DownloadResult.failed(ex.message ?: "download_failed")
+                if (importRemote == null) {
+                    val path = step.withFallback(local = true) { asset ->
+                        DlcDownloadService.download(
+                            asset.url, directory, asset.name,
+                            { done, total -> report(asset.name, if (total > 0) done / total.toFloat() else 0f) },
+                            { canceled() },
+                        )
+                    }
+                    if (!DlcUpdateService.importUpdatePackage(path)) return DownloadResult.Failed("import_failed")
+                } else {
+                    val imported = step.withFallback { asset ->
+                        if (canceled()) return DownloadResult.Canceled
+                        report(asset.name, 0f)
+                        importRemote(asset.url, asset.name)
+                    }
+                    if (!imported) return DownloadResult.Failed("server_import_failed")
+                }
+                report(step.assetName, 1f)
+            } catch (_: DlcDownloadService.DownloadCanceledException) {
+                return DownloadResult.Canceled
+            } catch (error: Exception) {
+                return DownloadResult.Failed((error.message ?: "download_failed").ifBlank { "failed" })
             }
         }
-        clearSkipPromptMarker(Side.SERVER)
-        return DownloadResult.success(listOf())
+        DlcUpdateSkipStore.clearPack(side)
+        return DownloadResult.Success
     }
 
-    @Throws(IOException::class)
-    private fun downloadClientStepWithFallback(step: ReleaseStep?, updateDir: Path, stepIndex: Int, totalSteps: Int, progress: ProgressListener?, cancelChecker: CancelChecker?): Path {
-        var lastError: IOException? = null
-        for (candidate in resolveAssetCandidates(step)) {
+    private inline fun <T> ReleaseStep.withFallback(local: Boolean = false, attempt: (AssetCandidate) -> T): T {
+        for ((index, asset) in assets.withIndex()) {
             try {
-                return DlcDownloadService.download(
-                    candidate.assetUrl,
-                    updateDir,
-                    candidate.assetName,
-                    { done, total -> notifyProgress(progress, stepIndex, totalSteps, candidate.assetName, done, total) },
-                    { cancelChecker?.isCanceled() == true },
-                )
-            } catch (ex: DlcDownloadService.DownloadCanceledException) {
-                throw ex
-            } catch (ex: IOException) {
-                lastError = ex
-                if (!isRetryableDownloadFailure(ex)) throw ex
+                return attempt(asset)
+            } catch (error: Exception) {
+                if (index == assets.lastIndex || local && error !is IOException || error is DlcDownloadService.DownloadCanceledException ||
+                    generateSequence<Throwable>(error) { it.cause }.none { it is ConnectException || it is InterruptedIOException }
+                ) throw error
             }
         }
-        throw lastError ?: IOException("download_failed")
+        throw IOException("download_failed")
     }
 
-    @Throws(Exception::class)
-    private fun downloadServerStepWithFallback(step: ReleaseStep?, importer: ServerPackageImporter, stepIndex: Int, totalSteps: Int, progress: ProgressListener?, cancelChecker: CancelChecker?): Boolean {
-        var lastError: Exception? = null
-        for (candidate in resolveAssetCandidates(step)) {
-            if (cancelChecker?.isCanceled() == true) throw DlcDownloadService.DownloadCanceledException("canceled")
-            try {
-                notifyProgress(progress, stepIndex, totalSteps, candidate.assetName, 0L, 1L)
-                return importer.importPackage(candidate.assetUrl, candidate.assetName)
-            } catch (ex: Exception) {
-                lastError = ex
-                if (!isRetryableDownloadFailure(ex)) throw ex
-            }
+    private fun isTimeoutFailureMessage(message: String?): Boolean =
+        message != null && (message.contains("timed out", true) || message.contains("timeout", true))
+
+    private fun JsonObject.releaseStep(tag: ParsedTag, side: Side, repoIndex: Int): ReleaseStep {
+        val universal = buildAssetNameCandidates(UNIVERSAL_PREFIX, tag.newBase, tag.newDlc)
+        val specific = buildAssetNameCandidates(side.assetPrefix, tag.newBase, tag.newDlc)
+        val names = universal + specific
+        val assets = this["assets"]
+        val links = when (assets) {
+            is JsonArray -> assets
+            is JsonObject -> assets["links"] as? JsonArray
+            else -> null
         }
-        if (lastError != null) throw lastError
-        return false
-    }
-
-    private fun resolveAssetCandidates(step: ReleaseStep?): List<AssetCandidate> {
-        if (step == null) return listOf()
-        if (step.assetCandidates.isNotEmpty()) return step.assetCandidates.filterNotNull()
-        if (step.assetUrl.isNullOrBlank()) return listOf()
-        return listOf(AssetCandidate(step.repoIndex, step.repoUrl, step.assetName, step.assetUrl))
-    }
-
-    private fun isRetryableDownloadFailure(throwable: Throwable?): Boolean {
-        var current = throwable
-        while (current != null) {
-            if (current is SocketTimeoutException || current is ConnectException || current is InterruptedIOException) return true
-            current = current.cause
-        }
-        return false
-    }
-
-    private fun isTimeoutFailureMessage(message: String?): Boolean {
-        if (message.isNullOrBlank()) return false
-        val normalized = message.trim().lowercase(Locale.ROOT)
-        return normalized.contains("timed out") || normalized.contains("timeout") || normalized.contains("connect timed out") || normalized.contains("read timed out")
-    }
-
-    private fun notifyProgress(progress: ProgressListener?, stepIndex: Int, stepCount: Int, fileName: String?, downloaded: Long, total: Long) {
-        if (progress == null || stepCount <= 0) return
-        var stepProgress = if (total > 0) downloaded / total.toFloat() else 0f
-        if (stepProgress < 0f) stepProgress = 0f
-        if (stepProgress > 1f) stepProgress = 1f
-        var overall = (stepIndex + stepProgress) / stepCount.toFloat()
-        if (overall < 0f) overall = 0f
-        if (overall > 1f) overall = 1f
-        progress.onProgress(stepIndex, stepCount, fileName, downloaded, total, overall)
-    }
-
-    private fun shouldReplace(current: ReleaseStep?, candidate: ReleaseStep?): Boolean {
-        if (candidate == null) return false
-        if (current == null) return true
-        val compareBase = DlcUpdateService.compareVersions(safeVersion(candidate.newBase), safeVersion(current.newBase))
-        if (compareBase != 0) return compareBase > 0
-        val compareDlc = DlcUpdateService.compareVersions(safeVersion(candidate.newDlc), safeVersion(current.newDlc))
-        if (compareDlc != 0) return compareDlc > 0
-        val currentHasAsset = !current.assetUrl.isNullOrBlank()
-        val candidateHasAsset = !candidate.assetUrl.isNullOrBlank()
-        return candidateHasAsset && !currentHasAsset
-    }
-
-    private fun copyTransitionMetadata(target: ReleaseStep?, source: ReleaseStep?) {
-        if (target == null || source == null) return
-        val mergedCandidates = target.assetCandidates
-        target.tag = source.tag
-        target.oldBase = source.oldBase
-        target.oldDlc = source.oldDlc
-        target.newBase = source.newBase
-        target.newDlc = source.newDlc
-        target.assetName = source.assetName
-        target.assetUrl = source.assetUrl
-        target.repoIndex = source.repoIndex
-        target.repoUrl = source.repoUrl
-        target.rawChangelog = source.rawChangelog
-        target.changelog = source.changelog
-        target.assetCandidates = mergedCandidates
-    }
-
-    private fun sameTransition(left: ReleaseStep?, right: ReleaseStep?): Boolean {
-        if (left == null || right == null) return false
-        return safeVersion(left.oldBase) == safeVersion(right.oldBase) &&
-            safeVersion(left.oldDlc) == safeVersion(right.oldDlc) &&
-            safeVersion(left.newBase) == safeVersion(right.newBase) &&
-            safeVersion(left.newDlc) == safeVersion(right.newDlc)
-    }
-
-    private fun mergeAssetCandidates(target: ReleaseStep?, candidate: ReleaseStep?) {
-        if (target == null || candidate == null) return
-        val merged = ArrayList<AssetCandidate?>()
-        appendAssetCandidates(merged, target.assetCandidates)
-        appendAssetCandidates(merged, candidate.assetCandidates)
-        target.assetCandidates = merged
-    }
-
-    private fun appendAssetCandidates(merged: MutableList<AssetCandidate?>?, candidates: List<AssetCandidate?>?) {
-        if (merged == null || candidates.isNullOrEmpty()) return
-        for (candidate in candidates) {
-            if (candidate == null || candidate.assetUrl.isBlank()) continue
-            var exists = false
-            for (existing in merged) {
-                if (existing == null) continue
-                if (existing.repoIndex == candidate.repoIndex && existing.assetUrl == candidate.assetUrl) {
-                    exists = true
+        val key = if (assets is JsonArray) "browser_download_url" else "direct_asset_url"
+        var best = names.size
+        var choice: AssetCandidate? = null
+        for (link in links.orEmpty()) {
+            if (link !is JsonObject) continue
+            val direct = link.text(key)
+            val alternate = link.text("url")
+            val url = direct.ifBlank { alternate }
+            if (url.isBlank()) continue
+            val name = link.text("name")
+            val primary = extractFileNameFromUrl(direct)
+            val secondary = extractFileNameFromUrl(alternate)
+            for (i in 0 until best) {
+                val expected = names[i]
+                if (name.equals(expected, true) || primary.equals(expected, true) || secondary.equals(expected, true)) {
+                    best = i
+                    choice = AssetCandidate(repoIndex, expected, url)
                     break
                 }
             }
-            if (!exists) merged.add(candidate)
+            if (best == 0) break
         }
+        val changelog = changelogKeys.firstNotNullOfOrNull { text(it).takeIf(String::isNotBlank) }.orEmpty()
+        return ReleaseStep(
+            tag.oldBase, tag.oldDlc, tag.newBase, tag.newDlc, repoIndex,
+            choice?.name ?: specific.first(), listOfNotNull(choice), changelog,
+        )
     }
 
-    private fun resolvePreferredAsset(release: JsonObject?, side: Side?, base: String?, dlc: String?): AssetChoice {
-        val universalNames = buildAssetNameCandidates(UNIVERSAL_PREFIX, base, dlc)
-        val sidePrefix = side?.assetPrefix() ?: ""
-        val sideNames = buildAssetNameCandidates(sidePrefix, base, dlc)
-        for (name in universalNames) {
-            val url = findAssetUrl(release, name)
-            if (url.isNotBlank()) return AssetChoice(name, url)
-        }
-        for (name in sideNames) {
-            val url = findAssetUrl(release, name)
-            if (url.isNotBlank()) return AssetChoice(name, url)
-        }
-        val fallbackName = if (sideNames.isNotEmpty()) sideNames[0] else if (universalNames.isEmpty()) "" else universalNames[0]
-        return AssetChoice(fallbackName, "")
-    }
-
-    private fun buildAssetNameCandidates(prefix: String?, base: String?, dlc: String?): List<String> {
-        val namePrefix = prefix ?: ""
-        val safeBase = safeVersion(base)
-        val names = LinkedHashSet<String>()
-        if (dlc.isNullOrBlank()) {
-            names.add("$namePrefix$safeBase.zip")
-            return ArrayList(names)
-        }
-        val safeDlc = safeVersion(dlc)
-        for (delimiter in VERSION_PAIR_DELIMITERS) names.add("$namePrefix$safeBase$delimiter$safeDlc.zip")
-        return ArrayList(names)
-    }
-
-    private fun findAssetUrl(release: JsonObject?, expectedName: String?): String {
-        if (release == null || expectedName.isNullOrBlank()) return ""
-        if (!release.has("assets") || release["assets"].isJsonNull) return ""
-        val assetsElement = release["assets"]
-        if (assetsElement.isJsonArray) {
-            for (element in assetsElement.asJsonArray) {
-                if (element == null || !element.isJsonObject) continue
-                val asset = element.asJsonObject
-                val name = getString(asset, "name")
-                val download = getString(asset, "browser_download_url")
-                val altDownload = getString(asset, "url")
-                if (!assetMatchesExpected(name, download, altDownload, expectedName)) continue
-                if (download.isNotBlank()) return download
-                if (altDownload.isNotBlank()) return altDownload
-            }
-            return ""
-        }
-        if (assetsElement.isJsonObject) {
-            val assetsObj = assetsElement.asJsonObject
-            if (!assetsObj.has("links") || !assetsObj["links"].isJsonArray) return ""
-            for (element in assetsObj.getAsJsonArray("links")) {
-                if (element == null || !element.isJsonObject) continue
-                val link = element.asJsonObject
-                val name = getString(link, "name")
-                val direct = getString(link, "direct_asset_url")
-                val url = getString(link, "url")
-                if (!assetMatchesExpected(name, direct, url, expectedName)) continue
-                if (direct.isNotBlank()) return direct
-                if (url.isNotBlank()) return url
-            }
-        }
-        return ""
-    }
-
-    private fun assetMatchesExpected(name: String?, primaryUrl: String?, secondaryUrl: String?, expectedName: String?): Boolean {
-        if (expectedName.isNullOrBlank()) return false
-        if (name != null && name.equals(expectedName, ignoreCase = true)) return true
-        val fromPrimary = extractFileNameFromUrl(primaryUrl)
-        if (fromPrimary.isNotBlank() && fromPrimary.equals(expectedName, ignoreCase = true)) return true
-        val fromSecondary = extractFileNameFromUrl(secondaryUrl)
-        return fromSecondary.isNotBlank() && fromSecondary.equals(expectedName, ignoreCase = true)
+    private fun buildAssetNameCandidates(prefix: String, base: String, dlc: String?): List<String> {
+        val stem = prefix + safeVersion(base)
+        if (dlc.isNullOrBlank()) return listOf("$stem.zip")
+        return VERSION_PAIR_DELIMITERS.map { "$stem$it${safeVersion(dlc)}.zip" }
     }
 
     private fun extractFileNameFromUrl(url: String?): String {
@@ -754,208 +386,145 @@ object DlcPackReleaseUpdateService {
         }
     }
 
-    private fun parseTag(tag: String?): ParsedTag? {
-        if (tag.isNullOrBlank()) return null
-        val parts = parseTagParts(tag.trim()) ?: return null
-        val parsed = ParsedTag()
-        parsed.oldBase = parts.oldPair?.base
-        parsed.oldDlc = parts.oldPair?.dlc
-        parsed.newBase = parts.newPair?.base
-        parsed.newDlc = parts.newPair?.dlc
-        return parsed
-    }
+    private data class ParsedTag(val oldBase: String, val oldDlc: String?, val newBase: String, val newDlc: String?)
+    private val whitespace = Regex("\\s+")
 
-    private fun parseTagParts(tag: String?): ParsedTagParts? {
-        if (tag.isNullOrBlank()) return null
-        val slashParts = tag.split("/", limit = 2)
-        if (slashParts.size == 2) {
-            val parsed = parseTagParts(slashParts[0], slashParts[1])
-            if (parsed != null) return parsed
+    private fun parseTag(tag: String): ParsedTag? {
+        val text = tag.trim()
+        fun splitAt(index: Int, requireVersions: Boolean): ParsedTag? {
+            if (index <= 0 || index >= text.lastIndex) return null
+            val old = text.substring(0, index).trim()
+            val new = text.substring(index + 1).trim()
+            if (old.isEmpty() || new.isEmpty()) return null
+            if (requireVersions && !(VERSION_PATTERN.matches(old) && VERSION_PATTERN.matches(new))) return null
+            val from = parseVersionPart(old)
+            val to = parseVersionPart(new)
+            return ParsedTag(from.base, from.dlc, to.base, to.dlc)
         }
-        var index = -1
-        while (true) {
-            index = tag.indexOf('-', index + 1)
-            if (index < 0) break
-            if (index <= 0 || index >= tag.length - 1) continue
-            val oldRaw = tag.substring(0, index)
-            val newRaw = tag.substring(index + 1)
-            if (!looksLikeVersion(oldRaw) || !looksLikeVersion(newRaw)) continue
-            val parsed = parseTagParts(oldRaw, newRaw)
-            if (parsed != null) return parsed
+        splitAt(text.indexOf('/'), false)?.let { return it }
+        for (i in text.indices) {
+            if (text[i] == '-') splitAt(i, true)?.let { return it }
         }
-        val underscore = tag.indexOf('_')
-        if (underscore > 0 && underscore == tag.lastIndexOf('_') && underscore < tag.length - 1) {
-            val oldRaw = tag.substring(0, underscore)
-            val newRaw = tag.substring(underscore + 1)
-            if (!looksLikeVersion(oldRaw) || !looksLikeVersion(newRaw)) return null
-            val parsed = parseTagParts(oldRaw, newRaw)
-            if (parsed != null) return parsed
-        }
-        return null
+        val underscore = text.indexOf('_')
+        return if (underscore == text.lastIndexOf('_')) splitAt(underscore, true) else null
     }
 
-    private fun looksLikeVersion(value: String?): Boolean =
-        value != null && VERSION_PATTERN.matches(value.trim())
-
-    private fun parseTagParts(oldRaw: String?, newRaw: String?): ParsedTagParts? {
-        val oldPair = parseVersionPart(oldRaw) ?: return null
-        val newPair = parseVersionPart(newRaw) ?: return null
-        val parts = ParsedTagParts()
-        parts.oldPair = oldPair
-        parts.newPair = newPair
-        return parts
-    }
-
-    private fun parseVersionPair(value: String?): VersionPair? {
-        if (value == null) return null
-        val trimmed = value.trim()
-        if (trimmed.isBlank()) return null
-        val parts = splitVersionPair(trimmed)
-        if (parts.size != 2) return null
-        val base = safeVersion(parts[0])
-        val dlc = safeVersion(parts[1])
-        if (base.isBlank() || dlc.isBlank()) return null
-        val pair = VersionPair()
-        pair.base = base
-        pair.dlc = dlc
-        return pair
-    }
-
-    private fun parseVersionPart(value: String?): VersionPair? {
-        val pair = parseVersionPair(value)
-        if (pair != null) return pair
-        val scalar = value?.trim()
-        if (scalar.isNullOrBlank()) return null
-        val parsed = VersionPair()
-        parsed.base = scalar
-        parsed.dlc = null
-        return parsed
-    }
-
-    private fun splitVersionPair(value: String?): Array<String> {
-        if (value == null) return emptyArray()
+    private fun parseVersionPart(value: String): Version {
         for (delimiter in VERSION_PAIR_DELIMITERS) {
-            val idx = value.indexOf(delimiter)
-            if (idx <= 0 || idx >= value.length - 1) continue
-            val left = value.substring(0, idx).trim()
-            val right = value.substring(idx + delimiter.length).trim()
-            if (left.isNotBlank() && right.isNotBlank()) return arrayOf(left, right)
+            val index = value.indexOf(delimiter)
+            if (index <= 0 || index >= value.lastIndex) continue
+            val left = value.substring(0, index).trim()
+            val right = value.substring(index + delimiter.length).trim()
+            if (left.isNotEmpty() && right.isNotEmpty()) return Version(left, right)
         }
-        val whitespaceParts = value.trim().split(Regex("\\s+"))
-        if (whitespaceParts.size == 2) {
-            val left = whitespaceParts[0].trim()
-            val right = whitespaceParts[1].trim()
-            if (left.isNotBlank() && right.isNotBlank()) return arrayOf(left, right)
-        }
-        return emptyArray()
+        val parts = value.split(whitespace)
+        return if (parts.size == 2) Version(parts.first(), parts.last()) else Version(value, null)
     }
 
-    @Throws(IOException::class)
-    private fun fetchReleases(repo: RepoCoordinates, currentBase: String?, currentDlc: String?): JsonArray {
-        val endpoints = buildReleaseApiEndpoints(repo)
-        var lastException: IOException? = null
-        for (endpoint in endpoints) {
+    private suspend fun fetchReleases(
+        repo: RepoCoordinates, base: String, dlc: String, side: Side, repoIndex: Int, filter: DlcVersionUtil.Channel,
+    ): List<ReleaseStep> {
+        var failure: IOException? = null
+        for (endpoint in buildReleaseApiEndpoints(repo)) {
+            val releases = mutableListOf<ReleaseStep>()
+            var reachedCurrent = false
             try {
-                return fetchReleasesFromEndpoint(endpoint, currentBase, currentDlc)
-            } catch (ex: IOException) {
-                lastException = ex
-            }
-        }
-        if (lastException != null) throw lastException
-        throw IOException("release_fetch_failed")
-    }
-
-    @Throws(IOException::class)
-    private fun fetchReleasesFromEndpoint(endpoint: ApiEndpoint, currentBase: String?, currentDlc: String?): JsonArray {
-        val collected = JsonArray()
-        val safeCurrentBase = safeVersion(currentBase)
-        val safeCurrentDlc = safeVersion(currentDlc)
-        for (page in 1..RELEASES_MAX_PAGES) {
-            val pageReleases = fetchReleasePage(endpoint, page)
-            if (pageReleases.isEmpty) break
-            val shouldStop = appendReleasesUntilCurrentBoundary(collected, pageReleases, safeCurrentBase, safeCurrentDlc)
-            if (shouldStop || pageReleases.size() < RELEASES_PER_PAGE) break
-        }
-        return collected
-    }
-
-    @Throws(IOException::class)
-    private fun fetchReleasePage(endpoint: ApiEndpoint, page: Int): JsonArray {
-        val api = appendPageParameter(endpoint.url, page)
-        val connection = URI.create(api).toURL().openConnection() as HttpURLConnection
-        connection.connectTimeout = 5000
-        connection.readTimeout = 20000
-        connection.setRequestProperty("User-Agent", "DLC-Manager")
-        if (!endpoint.accept.isNullOrBlank()) connection.setRequestProperty("Accept", endpoint.accept)
-        if (!endpoint.authHeaderName.isNullOrBlank() && !endpoint.authHeaderValue.isNullOrBlank()) {
-            connection.setRequestProperty(endpoint.authHeaderName, endpoint.authHeaderValue)
-        }
-        connection.connect()
-        try {
-            val code = connection.responseCode
-            val payloadStream = if (code >= 400) connection.errorStream else connection.inputStream
-            var payload = ""
-            if (payloadStream != null) {
-                payloadStream.use { input ->
-                    InputStreamReader(input, StandardCharsets.UTF_8).use { reader ->
-                        val buffer = CharArray(2048)
-                        val sb = StringBuilder()
-                        while (true) {
-                            val read = reader.read(buffer)
-                            if (read == -1) break
-                            sb.append(buffer, 0, read)
+                for (page in 1..RELEASES_MAX_PAGES) {
+                    currentCoroutineContext().ensureActive()
+                    val items = runInterruptible { fetchReleasePage(endpoint, page) }
+                    for (item in items) {
+                        if (item !is JsonObject) continue
+                        val tag = parseTag(item.text("tag_name").ifBlank { item.text("name") }) ?: continue
+                        if (compareState(tag.oldBase, tag.oldDlc, base, dlc) < 0) {
+                            if (reachedCurrent) return releases
+                            continue
                         }
-                        payload = sb.toString()
+                        reachedCurrent = true
+                        if ((item["draft"] as? JsonPrimitive)?.content.toBoolean()) continue
+                        if (!DlcVersionUtil.isWithinFilter(tag.newBase, filter)) continue
+                        if (tag.newDlc != null && !DlcVersionUtil.isWithinFilter(tag.newDlc, filter)) continue
+                        releases.add(item.releaseStep(tag, side, repoIndex))
                     }
+                    if (items.size < RELEASES_PER_PAGE) break
                 }
+                return releases
+            } catch (error: IOException) {
+                failure = error
             }
-            if (code >= 400) throw IOException("http $code @ $api")
-            val releases = parseReleaseArray(payload, api)
-            if (releases != null) return releases
-            throw IOException("invalid_release_response @ $api")
+        }
+        throw failure ?: IOException("release_fetch_failed")
+    }
+
+    private fun fetchReleasePage(endpoint: ApiEndpoint, page: Int): List<JsonElement> {
+        val separator = if ('?' in endpoint.url) '&' else '?'
+        val api = "${endpoint.url}${separator}page=$page"
+        val connection = URI.create(api).toURL().openConnection() as HttpURLConnection
+        try {
+            connection.connectTimeout = 5000
+            connection.readTimeout = 20000
+            connection.setRequestProperty("User-Agent", "DLC-Manager")
+            connection.setRequestProperty("Accept", endpoint.accept)
+            if (!endpoint.authHeaderName.isNullOrBlank() && !endpoint.authHeaderValue.isNullOrBlank()) {
+                connection.setRequestProperty(endpoint.authHeaderName, endpoint.authHeaderValue)
+            }
+            val code = connection.responseCode
+            if (code >= 400) {
+                connection.errorStream?.close()
+                throw IOException("http $code @ $api")
+            }
+            val payload = connection.inputStream.bufferedReader().use { it.readText() }
+            return parseReleaseArray(payload, api)
         } finally {
             connection.disconnect()
         }
     }
 
-    private fun appendReleasesUntilCurrentBoundary(collected: JsonArray?, pageReleases: JsonArray?, currentBase: String?, currentDlc: String?): Boolean {
-        if (collected == null || pageReleases == null || pageReleases.isEmpty) return false
-        var hasRelevantRelease = hasRelevantRelease(collected, currentBase, currentDlc)
-        for (element in pageReleases) {
-            if (element == null || !element.isJsonObject) {
-                collected.add(element)
-                continue
-            }
-            val release = element.asJsonObject
-            var tag = getString(release, "tag_name")
-            if (tag.isBlank()) tag = getString(release, "name")
-            val parsed = parseTag(tag)
-            if (parsed == null) {
-                collected.add(release)
-                continue
-            }
-            val compare = compareState(parsed.oldBase, parsed.oldDlc, currentBase, currentDlc)
-            if (compare < 0) {
-                if (hasRelevantRelease) return true
-                continue
-            }
-            collected.add(release)
-            hasRelevantRelease = true
-        }
-        return false
+    private val wrapperKeys = listOf("data", "list", "items", "releases", "records")
+    private val changelogKeys = listOf("body", "description", "release_notes", "notes")
+
+    private fun JsonElement.releaseArray(): JsonArray? = when (this) {
+        is JsonArray -> this
+        is JsonObject -> wrapperKeys.firstNotNullOfOrNull { get(it)?.releaseArray() }
+        else -> null
     }
 
-    private fun hasRelevantRelease(releases: JsonArray?, currentBase: String?, currentDlc: String?): Boolean {
-        if (releases == null || releases.isEmpty) return false
-        for (element in releases) {
-            if (element == null || !element.isJsonObject) continue
-            val release = element.asJsonObject
-            var tag = getString(release, "tag_name")
-            if (tag.isBlank()) tag = getString(release, "name")
-            val parsed = parseTag(tag)
-            if (parsed != null && compareState(parsed.oldBase, parsed.oldDlc, currentBase, currentDlc) >= 0) return true
+    private fun JsonObject.text(key: String): String {
+        var value = get(key)
+        while (value is JsonArray) value = value.singleOrNull()
+        return (value as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun parseLenientJsonFallback(text: String): JsonElement? = try {
+        val reader = JsonReader(StringReader(text)).apply { isLenient = true }
+        JsonParser.parseReader(reader)?.toKxJson()
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun parseReleaseArray(payload: String?, api: String): List<JsonElement> {
+        if (payload == null) return emptyList()
+        val raw = payload.removePrefix("\uFEFF").trim()
+        val text = if (raw.startsWith(")]}'")) {
+            val newline = raw.indexOf('\n')
+            if (newline >= 0 && newline + 1 < raw.length) raw.substring(newline + 1).trim() else raw
+        } else {
+            raw
         }
-        return false
+        if (text.isBlank()) return emptyList()
+        val parsed = try {
+            DlcJson.parseToJsonElement(text)
+        } catch (error: Exception) {
+            parseLenientJsonFallback(text) ?: throw IOException("malformed_release_json @ $api", error)
+        }
+        if (parsed == JsonNull) return emptyList()
+        parsed.releaseArray()?.let { return it }
+        if ('\'' in text) {
+            val fallback = parseLenientJsonFallback(text) ?: throw IOException("invalid_release_response @ $api")
+            if (fallback == JsonNull) return emptyList()
+            fallback.releaseArray()?.let { return it }
+        }
+        throw IOException("invalid_release_response @ $api")
     }
 
     private fun compareState(baseA: String?, dlcA: String?, baseB: String?, dlcB: String?): Int {
@@ -964,92 +533,39 @@ object DlcPackReleaseUpdateService {
         return DlcUpdateService.compareVersions(safeVersion(dlcA), safeVersion(dlcB))
     }
 
-    private fun appendPageParameter(url: String?, page: Int): String {
-        if (url.isNullOrBlank()) return ""
-        val separator = if (url.contains("?")) "&" else "?"
-        return url + separator + "page=" + max(page, 1)
-    }
+    private class RepoCoordinates(
+        val host: String, val owner: String, val repo: String, val namespacePath: String, val provider: Provider,
+    )
 
-    @Throws(IOException::class)
-    @Suppress("DEPRECATION")
-    private fun parseReleaseArray(payload: String?, api: String): JsonArray? {
-        if (payload == null) return JsonArray()
-        val text = stripJsonPrefix(payload)
-        if (text.isBlank()) return JsonArray()
-        try {
-            val jsonReader = JsonReader(StringReader(text))
-            jsonReader.isLenient = true
-            val element = JsonParser.parseReader(jsonReader)
-            if (element == null || element.isJsonNull) return JsonArray()
-            if (element.isJsonArray) return element.asJsonArray
-            if (element.isJsonObject) {
-                val wrapped = unwrapReleaseArray(element.asJsonObject)
-                if (wrapped != null) return wrapped
-            }
-        } catch (ex: Exception) {
-            throw IOException("malformed_release_json @ $api", ex)
-        }
-        return null
-    }
-
-    private fun stripJsonPrefix(payload: String): String {
-        var text = payload
-        if (text.isNotEmpty() && text[0] == '\uFEFF') text = text.substring(1)
-        text = text.trim()
-        if (text.startsWith(")]}'")) {
-            val newline = text.indexOf('\n')
-            if (newline >= 0 && newline + 1 < text.length) text = text.substring(newline + 1).trim()
-        }
-        return text
-    }
-
-    private fun unwrapReleaseArray(obj: JsonObject?): JsonArray? {
-        if (obj == null) return null
-        val keys = arrayOf("data", "list", "items", "releases", "records")
-        for (key in keys) {
-            if (!obj.has(key) || obj[key].isJsonNull) continue
-            val candidate = obj[key]
-            if (candidate.isJsonArray) return candidate.asJsonArray
-            if (candidate.isJsonObject) {
-                val nested = unwrapReleaseArray(candidate.asJsonObject)
-                if (nested != null) return nested
-            }
-        }
-        return null
-    }
-
-    private fun parseRepoCoordinates(url: String?): RepoCoordinates? {
-        if (url.isNullOrBlank()) return null
+    private fun parseRepoCoordinates(url: String): RepoCoordinates? {
         val normalized = url.trim()
-        val sshMatcher = SSH_REPO_PATTERN.matcher(normalized)
-        if (sshMatcher.matches()) {
-            val host = normalizeHost(sshMatcher.group(1))
-            val provider = detectProvider(host)
-            val repoPath = parseRepoPathSegments(sshMatcher.group(2), provider)
-            if (host.isBlank() || repoPath == null) return null
-            val coordinates = RepoCoordinates()
-            coordinates.host = host
-            coordinates.owner = repoPath.owner
-            coordinates.repo = repoPath.repo
-            coordinates.namespacePath = repoPath.namespacePath
-            coordinates.provider = provider
-            return coordinates
+        val ssh = SSH_REPO_PATTERN.matchEntire(normalized)
+        val (host, path) = if (ssh != null) {
+            ssh.groupValues[1] to ssh.groupValues[2]
+        } else {
+            val uri = parseRepoUri(normalized) ?: return null
+            (uri.host ?: return null) to (uri.path ?: return null)
         }
-        val uri = parseRepoUri(normalized)
-        if (uri?.host.isNullOrBlank()) return null
-        val host = normalizeHost(uri.host)
-        val provider = detectProvider(host)
-        val rawPath = uri.path
-        if (rawPath.isNullOrBlank()) return null
-        val repoPath = parseRepoPathSegments(rawPath, provider) ?: return null
-        val coordinates = RepoCoordinates()
-        coordinates.host = host
-        coordinates.owner = repoPath.owner
-        coordinates.repo = repoPath.repo
-        coordinates.namespacePath = repoPath.namespacePath
-        coordinates.provider = provider
-        return coordinates
+        val domain = host.trim().lowercase().ifBlank { return null }
+        val provider = detectProvider(domain)
+        val parts = path.split('/').map { it.trim().removeSuffix(".git") }.filter(String::isNotEmpty)
+        if (parts.size < 2) return null
+        val end = when (provider) {
+            Provider.GITLAB, Provider.CNB, Provider.GENERIC -> {
+                val marker = parts.indexOf("-")
+                if (marker >= 2) marker else (parts.indexOfLast { it.lowercase() !in routes } + 1).coerceAtLeast(2)
+            }
+            else -> 2
+        }
+        val project = parts.subList(0, end)
+        val owner = project.first().removeSuffix(".git").ifBlank { return null }
+        val name = project.last().removeSuffix(".git").ifBlank { return null }
+        return RepoCoordinates(domain, owner, name, project.joinToString("/"), provider)
     }
+
+    private val routes = setOf(
+        "releases", "tags", "issues", "merge_requests", "wikis", "blob", "tree", "raw", "commit", "commits", "pipelines", "activity",
+    )
 
     private fun parseRepoUri(value: String): URI? {
         return try {
@@ -1057,10 +573,6 @@ object DlcPackReleaseUpdateService {
         } catch (_: Exception) {
             null
         }
-    }
-
-    private fun normalizeHost(host: String?): String {
-        return host?.trim()?.lowercase(Locale.ROOT) ?: ""
     }
 
     private fun detectProvider(host: String): Provider {
@@ -1072,14 +584,13 @@ object DlcPackReleaseUpdateService {
         return Provider.GENERIC
     }
 
-    private fun buildReleaseApiEndpoints(repo: RepoCoordinates?): List<ApiEndpoint> {
-        if (repo?.owner == null || repo.repo == null) return listOf()
-        val owner = repo.owner!!
-        val project = repo.repo!!
-        val host = repo.host ?: ""
-        val namespacePath = if (repo.namespacePath.isNullOrBlank()) "$owner/$project" else repo.namespacePath!!
+    private fun buildReleaseApiEndpoints(repo: RepoCoordinates): List<ApiEndpoint> {
+        val owner = repo.owner
+        val project = repo.repo
+        val host = repo.host
+        val namespacePath = repo.namespacePath
         val projectPath = urlEncode(namespacePath)
-        val endpoints = ArrayList<ApiEndpoint>()
+        val endpoints = mutableListOf<ApiEndpoint>()
         when (repo.provider) {
             Provider.GITHUB -> endpoints.add(ApiEndpoint("https://api.github.com/repos/$owner/$project/releases?per_page=$RELEASES_PER_PAGE", "application/vnd.github+json"))
             Provider.GITCODE -> endpoints.add(ApiEndpoint("https://api.gitcode.com/api/v5/repos/$owner/$project/releases?per_page=$RELEASES_PER_PAGE", "application/json", "PRIVATE-TOKEN", getGitCodeAccessToken()))
@@ -1094,7 +605,7 @@ object DlcPackReleaseUpdateService {
                 ))
             }
             Provider.GITLAB -> endpoints.add(ApiEndpoint("https://$host/api/v4/projects/$projectPath/releases?per_page=$RELEASES_PER_PAGE", "application/json"))
-            Provider.GENERIC, null -> {
+            Provider.GENERIC -> {
                 endpoints.add(ApiEndpoint("https://$host/api/v5/repos/$owner/$project/releases?per_page=$RELEASES_PER_PAGE", "application/json"))
                 endpoints.add(ApiEndpoint("https://api.$host/repos/$owner/$project/releases?per_page=$RELEASES_PER_PAGE", "application/json"))
                 endpoints.add(ApiEndpoint("https://$host/api/v4/projects/$projectPath/releases?per_page=$RELEASES_PER_PAGE", "application/json"))
@@ -1103,145 +614,11 @@ object DlcPackReleaseUpdateService {
         return endpoints
     }
 
-    private fun parseRepoPathSegments(rawPath: String?, provider: Provider): RepoPath? {
-        if (rawPath.isNullOrBlank()) return null
-        val parts = ArrayList<String>()
-        for (segment in rawPath.split('/')) {
-            val trimmed = normalizeRepoPart(segment)
-            if (trimmed.isNotBlank()) parts.add(trimmed)
-        }
-        if (parts.size < 2) return null
-        var repoParts = ArrayList(parts)
-        if (provider == Provider.GITLAB || provider == Provider.CNB || provider == Provider.GENERIC) {
-            val routeMarker = repoParts.indexOf("-")
-            if (routeMarker >= 2) {
-                repoParts = ArrayList(repoParts.subList(0, routeMarker))
-            } else {
-                while (repoParts.size > 2) {
-                    val tail = repoParts[repoParts.size - 1].lowercase(Locale.ROOT)
-                    if (isKnownRepoRouteSegment(tail)) {
-                        repoParts.removeAt(repoParts.size - 1)
-                        continue
-                    }
-                    break
-                }
-            }
-        } else {
-            repoParts = ArrayList(repoParts.subList(0, 2))
-        }
-        if (repoParts.size < 2) return null
-        val repoPath = RepoPath()
-        repoPath.owner = normalizeRepoPart(repoParts[0])
-        repoPath.repo = normalizeRepoPart(repoParts[repoParts.size - 1])
-        repoPath.namespacePath = repoParts.joinToString("/")
-        if (repoPath.owner.isNullOrBlank() || repoPath.repo.isNullOrBlank() || repoPath.namespacePath.isNullOrBlank()) return null
-        return repoPath
-    }
-
-    private fun isKnownRepoRouteSegment(tail: String): Boolean {
-        return tail == "releases" || tail == "tags" || tail == "issues" || tail == "merge_requests" || tail == "wikis" ||
-            tail == "blob" || tail == "tree" || tail == "raw" || tail == "commit" || tail == "commits" || tail == "pipelines" || tail == "activity"
-    }
-
     private fun urlEncode(value: String): String {
         return try {
             URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20")
         } catch (_: Exception) {
             value
-        }
-    }
-
-    private fun normalizeRepoPart(value: String?): String {
-        var normalized = value?.trim() ?: ""
-        if (normalized.endsWith(".git")) normalized = normalized.substring(0, normalized.length - 4)
-        return normalized
-    }
-
-    private fun resolvePromptSpan(result: CheckResult?, side: Side?): PromptSpan? {
-        if (result == null || !result.hasUpdate()) return null
-        val span = PromptSpan()
-        span.sideKey = normalizeSideKey(side)
-        span.repoUrl = normalizeString(result.repoUrl)
-        span.fromBase = safeVersion(result.currentBase)
-        span.fromDlc = safeVersion(result.currentDlc)
-        span.toBase = safeVersion(result.targetBase)
-        span.toDlc = safeVersion(result.targetDlc)
-        return span
-    }
-
-    private fun normalizeSideKey(side: Side?): String {
-        return if (side == Side.SERVER) "server" else "client"
-    }
-
-    private fun clearSkipPromptMarker(side: Side) {
-        try {
-            val root = DlcUpdateSkipStore.readSection(DlcUpdateSkipStore.SECTION_PACK_UPDATE) ?: return
-            root.remove(normalizeSideKey(side))
-            if (root.entrySet().isEmpty()) {
-                DlcUpdateSkipStore.removeSection(DlcUpdateSkipStore.SECTION_PACK_UPDATE)
-                return
-            }
-            DlcUpdateSkipStore.writeSection(DlcUpdateSkipStore.SECTION_PACK_UPDATE, root)
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun safeVersion(value: String?): String {
-        if (value == null) return DEFAULT_VERSION
-        val normalized = value.trim()
-        return if (normalized.isBlank()) DEFAULT_VERSION else normalized
-    }
-
-    private fun formatCompactTransition(oldBase: String?, oldDlc: String?, newBase: String?, newDlc: String?): String {
-        val sourceBase = safeVersion(oldBase)
-        if (oldDlc.isNullOrBlank() && newDlc.isNullOrBlank()) {
-            return "$sourceBase -> ${safeVersion(newBase)}"
-        }
-        val sourceDlc = safeVersion(oldDlc)
-        val targetBase = safeVersion(newBase)
-        val targetDlc = safeVersion(newDlc)
-        val baseChanged = sourceBase != targetBase
-        val dlcChanged = sourceDlc != targetDlc
-        if (baseChanged && dlcChanged) return "$sourceBase+$sourceDlc -> $targetBase+$targetDlc"
-        if (baseChanged) return "$sourceBase -> $targetBase"
-        if (dlcChanged) return "$sourceDlc -> $targetDlc"
-        return "$sourceBase+$sourceDlc -> $targetBase+$targetDlc"
-    }
-
-    private fun stateKey(base: String?, dlc: String?): String {
-        return safeVersion(base) + "|" + safeVersion(dlc)
-    }
-
-    private fun wildcardStateKey(base: String?): String {
-        return safeVersion(base) + "|*"
-    }
-
-    private fun normalizeString(value: String?): String {
-        return value?.trim() ?: ""
-    }
-
-    private fun normalizeLangKey(lang: String?): String {
-        if (lang.isNullOrBlank()) return "en_us"
-        return lang.trim().lowercase(Locale.ROOT).replace('-', '_')
-    }
-
-    private fun resolveReleaseChangelog(release: JsonObject?): String {
-        if (release == null) return ""
-        val keys = arrayOf("body", "description", "release_notes", "notes")
-        for (key in keys) {
-            val value = getString(release, key)
-            if (value.isNotBlank()) return value
-        }
-        return ""
-    }
-
-    private fun getString(obj: JsonObject?, key: String?): String {
-        if (obj == null || key.isNullOrBlank()) return ""
-        if (!obj.has(key) || obj[key].isJsonNull) return ""
-        return try {
-            obj[key].asString.trim()
-        } catch (_: Exception) {
-            ""
         }
     }
 
@@ -1299,14 +676,6 @@ object DlcPackReleaseUpdateService {
         return bytes
     }
 
-    private class RepoCoordinates {
-        var host: String? = null
-        var owner: String? = null
-        var repo: String? = null
-        var namespacePath: String? = null
-        var provider: Provider? = null
-    }
-
     private enum class Provider {
         GITHUB,
         GITCODE,
@@ -1316,47 +685,10 @@ object DlcPackReleaseUpdateService {
         GENERIC,
     }
 
-    private class ApiEndpoint @JvmOverloads constructor(
+    private class ApiEndpoint(
         val url: String,
-        val accept: String?,
+        val accept: String,
         val authHeaderName: String? = null,
         val authHeaderValue: String? = null,
     )
-
-    private class RepoPath {
-        var owner: String? = null
-        var repo: String? = null
-        var namespacePath: String? = null
-    }
-
-    private class ParsedTag {
-        var oldBase: String? = null
-        var oldDlc: String? = null
-        var newBase: String? = null
-        var newDlc: String? = null
-    }
-
-    private class ParsedTagParts {
-        var oldPair: VersionPair? = null
-        var newPair: VersionPair? = null
-    }
-
-    private class VersionPair {
-        var base: String? = null
-        var dlc: String? = null
-    }
-
-    private class AssetChoice(name: String?, url: String?) {
-        val name: String = name ?: ""
-        val url: String = url ?: ""
-    }
-
-    private class PromptSpan {
-        var sideKey: String = ""
-        var repoUrl: String = ""
-        var fromBase: String = ""
-        var fromDlc: String = ""
-        var toBase: String = ""
-        var toDlc: String = ""
-    }
 }

@@ -1,33 +1,34 @@
 package com.cozooo.dlc_manager.client.remote
 
+import com.cozooo.dclanguage.DcObject
 import com.cozooo.dlc_manager.core.DlcDcConfigIO
-import com.google.gson.JsonElement
-import com.google.gson.JsonObject
 import java.io.IOException
-import java.nio.file.Files
 import java.nio.file.Path
+import kotlin.io.path.ExperimentalPathApi
+import kotlin.io.path.isDirectory
+import kotlin.io.path.walk
 
 object DlcRedirectLoader {
+    @OptIn(ExperimentalPathApi::class)
     @JvmStatic
     fun load(dlcRoot: Path?): List<DlcRedirectEntry> {
         if (dlcRoot == null) {
             return emptyList()
         }
         val redirectRoot = dlcRoot.resolve("remote").resolve("redirect")
-        if (!Files.isDirectory(redirectRoot)) {
+        if (!redirectRoot.isDirectory()) {
             return emptyList()
         }
         val entries = ArrayList<DlcRedirectEntry>()
         try {
-            Files.walk(redirectRoot).use { stream ->
-                stream.filter { path -> path.fileName != null && DlcDcConfigIO.isDc(path) }
-                    .forEach { path ->
-                        val entry = readEntry(path)
-                        if (entry != null) {
-                            entries.add(entry)
-                        }
+            redirectRoot.walk()
+                .filter { path -> path.fileName != null && DlcDcConfigIO.isDc(path) }
+                .forEach { path ->
+                    val entry = readEntry(path)
+                    if (entry != null) {
+                        entries.add(entry)
                     }
-            }
+                }
         } catch (_: IOException) {
         }
         return entries
@@ -53,16 +54,16 @@ object DlcRedirectLoader {
         return entry
     }
 
-    private fun readLocalized(obj: JsonObject?): Map<String, String> {
+    private fun readLocalized(obj: DcObject?): Map<String, String> {
         val values = HashMap<String, String>()
         if (obj == null) {
             return values
         }
         for ((key, value) in obj.entrySet()) {
-            if (value.isJsonPrimitive) {
+            if (value.isScalar) {
                 val normalized = DlcDcConfigIO.normalizeLangKey(key)
                 if (normalized != null) {
-                    values[normalized] = value.asString
+                    values[normalized] = value.asString()
                 }
             }
         }

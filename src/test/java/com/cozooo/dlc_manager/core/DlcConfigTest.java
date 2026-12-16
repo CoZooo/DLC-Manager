@@ -1,8 +1,8 @@
 package com.cozooo.dlc_manager.core;
 
+import com.cozooo.dclanguage.DcObject;
 import com.cozooo.dlc_manager.platform.PlatformServices;
 import com.cozooo.dlc_manager.test.TestPlatformProvider;
-import com.google.gson.JsonObject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -72,8 +72,8 @@ class DlcConfigTest {
     @Test
     void dependencyReminderDefaultsOffAndPersistsInUiSection() throws IOException {
         assertFalse(DlcConfig.isShowDependencyReminder());
-        assertFalse(DlcConfig.buildSharedConfigJson().getAsJsonObject("ui")
-            .get("showDependencyReminder").getAsBoolean());
+        assertFalse(DlcConfig.buildSharedConfig().getObject("ui")
+            .get("showDependencyReminder").asBoolean());
 
         DlcConfig.setShowDependencyReminder(true);
         DlcConfig.saveClient();
@@ -158,14 +158,14 @@ class DlcConfigTest {
         DlcConfig.setDownloadMirrorMode("mirror_only");
 
         assertEquals(DlcConfig.DOWNLOAD_MIRROR_MIRROR_ONLY, DlcConfig.getDownloadMirrorMode());
-        JsonObject downloads = DlcConfig.buildSharedConfigJson().getAsJsonObject("downloads");
-        assertEquals(DlcConfig.DOWNLOAD_MIRROR_MIRROR_ONLY, downloads.get("downloadMirrorMode").getAsString());
+        DcObject downloads = DlcConfig.buildSharedConfig().getObject("downloads");
+        assertEquals(DlcConfig.DOWNLOAD_MIRROR_MIRROR_ONLY, downloads.getString("downloadMirrorMode"));
         assertFalse(downloads.has("downloadMirrorProbeCount"));
         assertFalse(downloads.has("downloadMirrorProbeStrategy"));
     }
 
     @Test
-    void serverConfigJsonRoundTripsServerAndDownloadSettings() {
+    void serverConfigRoundTripsServerAndDownloadSettings() {
         DlcConfig.setServerSupportOnServer(false);
         DlcConfig.setApiEnabled(true);
         DlcConfig.setApiPort(10087);
@@ -173,12 +173,12 @@ class DlcConfigTest {
         DlcConfig.setServerRconPort(25576);
         DlcConfig.setMaxRetryCount(3);
 
-        var json = DlcConfig.buildServerConfigJson();
-        assertFalse(json.getAsJsonObject("server").has("serverSupport"));
-        assertFalse(json.getAsJsonObject("ui").has("serverSupport"));
+        var config = DlcConfig.buildServerConfig();
+        assertFalse(config.getObject("server").has("serverSupport"));
+        assertFalse(config.getObject("ui").has("serverSupport"));
         DlcConfig.loadClient();
-        DlcConfig.applySharedConfigJson(json);
-        DlcConfig.applyServerConfigJson(json);
+        DlcConfig.applySharedConfig(config);
+        DlcConfig.applyServerConfig(config);
 
         assertTrue(DlcConfig.isServerSupportOn());
         assertTrue(DlcConfig.isServerSupportOnServer());
@@ -194,10 +194,10 @@ class DlcConfigTest {
         DlcConfig.setModpackAutoUpdateOn(true);
         DlcConfig.setModpackForceUpdateOn(true);
 
-        var json = DlcConfig.buildServerConfigJson();
-        var modpack = json.getAsJsonObject("modpack");
-        assertTrue(modpack.get("autoUpdate").getAsBoolean());
-        assertTrue(modpack.get("forceUpdate").getAsBoolean());
+        var config = DlcConfig.buildServerConfig();
+        var modpack = config.getObject("modpack");
+        assertTrue(modpack.get("autoUpdate").asBoolean());
+        assertTrue(modpack.get("forceUpdate").asBoolean());
 
         DlcConfig.saveShared();
         DlcConfig.setModpackAutoUpdateOn(false);

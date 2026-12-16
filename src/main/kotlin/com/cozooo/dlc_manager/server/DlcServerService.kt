@@ -1,7 +1,5 @@
 package com.cozooo.dlc_manager.server
 
-import com.cozooo.dlc_manager.platform.DlcTextCompat
-
 import com.cozooo.dlc_manager.client.download.DlcDownloadService
 import com.cozooo.dlc_manager.client.pack.DlcPackArchive
 import com.cozooo.dlc_manager.client.pack.DlcPackInstaller
@@ -17,30 +15,57 @@ import com.cozooo.dlc_manager.client.server.DlcServerPackInfo
 import com.cozooo.dlc_manager.client.server.DlcServerPresetItem
 import com.cozooo.dlc_manager.client.server.DlcServerRedirectItem
 import com.cozooo.dlc_manager.client.server.DlcServerRemoteStatus
-import com.cozooo.dlc_manager.client.server.DlcServerRequiredItem
 import com.cozooo.dlc_manager.client.server.DlcServerRequiredStatus
 import com.cozooo.dlc_manager.client.server.DlcServerUpdateInfo
-import com.cozooo.dlc_manager.client.update.DlcUpdateManifest
+import com.cozooo.dlc_manager.client.server.toHistoryJson
+import com.cozooo.dlc_manager.client.server.toJson
 import com.cozooo.dlc_manager.client.update.DlcUpdateMeta
 import com.cozooo.dlc_manager.client.update.DlcUpdatePackage
 import com.cozooo.dlc_manager.client.update.DlcUpdateService
 import com.cozooo.dlc_manager.client.update.DlcUpdateVersion
-import com.cozooo.dlc_manager.core.DlcApplyMode
 import com.cozooo.dlc_manager.core.DlcApplier
-import com.cozooo.dlc_manager.core.DlcItem
+import com.cozooo.dlc_manager.core.DlcApplyMode
 import com.cozooo.dlc_manager.core.DlcConfig
+import com.cozooo.dlc_manager.core.DlcItem
 import com.cozooo.dlc_manager.core.DlcPaths
 import com.cozooo.dlc_manager.core.DlcRuntimeState
 import com.cozooo.dlc_manager.core.DlcScanner
 import com.cozooo.dlc_manager.core.DlcTmpPaths
 import com.cozooo.dlc_manager.core.DlcType
+import com.cozooo.dlc_manager.core.bool
+import com.cozooo.dlc_manager.core.deleteTreeQuietly
+import com.cozooo.dlc_manager.core.ensureParentDirectories
+import com.cozooo.dlc_manager.core.intOrNull
+import com.cozooo.dlc_manager.core.listDirectoryEntriesOrEmpty
+import com.cozooo.dlc_manager.core.objOrNull
+import com.cozooo.dlc_manager.core.parseJsonObjectOrNull
+import com.cozooo.dlc_manager.core.putIfNotNull
+import com.cozooo.dlc_manager.core.putStrings
+import com.cozooo.dlc_manager.core.rawStringList
+import com.cozooo.dlc_manager.core.stringOrNull
+import com.cozooo.dlc_manager.core.toDcObject
+import com.cozooo.dlc_manager.core.toGsonJsonObject
+import com.cozooo.dlc_manager.core.toJsonString
+import com.cozooo.dlc_manager.core.toKxJsonObject
 import com.cozooo.dlc_manager.platform.DlcPlatformServices
-import com.google.gson.Gson
-import com.google.gson.GsonBuilder
-import com.google.gson.JsonArray
-import com.google.gson.JsonObject
+import com.cozooo.dlc_manager.platform.DlcTextCompat
 import com.mojang.logging.LogUtils
-import net.minecraft.network.chat.Component
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import net.minecraft.server.MinecraftServer
 import net.minecraft.server.level.ServerPlayer
 import java.io.BufferedReader
@@ -51,187 +76,179 @@ import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.Socket
 import java.nio.charset.StandardCharsets
-import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
-import java.util.Arrays
 import java.util.Base64
-import java.util.Comparator
-import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.locks.ReentrantLock
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+import kotlin.io.path.ExperimentalPathApi
+import kotlin.io.path.createDirectories
+import kotlin.io.path.deleteIfExists
+import kotlin.io.path.exists
+import kotlin.io.path.fileSize
+import kotlin.io.path.getLastModifiedTime
+import kotlin.io.path.inputStream
+import kotlin.io.path.invariantSeparatorsPathString
+import kotlin.io.path.isDirectory
+import kotlin.io.path.isRegularFile
+import kotlin.io.path.moveTo
+import kotlin.io.path.name
+import kotlin.io.path.outputStream
+import kotlin.io.path.readBytes
+import kotlin.io.path.useDirectoryEntries
+import kotlin.io.path.walk
 
 object DlcServerService {
     private val LOGGER = LogUtils.getLogger()
-    private val GSON: Gson = GsonBuilder().create()
     private const val FILE_CHUNK_SIZE = 64 * 1024
+    private val HEARTBEAT_SYNC_ACTIONS = setOf(
+        "prepare", "read", "read_end", "write_end", "apply", "rollback", "recover", "recover_operation",
+    )
     private val LOGGED_CONNECTION_KEYS = ConcurrentHashMap.newKeySet<String>()
-    private val PACK_APPLY_LOCK = Any()
-    @Volatile
+    private val packOperations = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val packApplyLock = Any()
     private var packApplyJob: PackApplyJob? = null
     @Volatile
     private var currentServer: MinecraftServer? = null
 
-    @JvmStatic
     fun updateServerStatus(server: MinecraftServer?) {
-        if (!DlcConfig.isServerSupportOnServer()) {
-            return
-        }
+        if (!DlcConfig.isServerSupportOnServer()) return
         currentServer = server
-        if (server == null) {
-            return
-        }
+        if (server == null) return
         val label = getServerVersionLabel()
-        if (label.isBlank()) {
-            return
-        }
+        if (label.isBlank()) return
         val motd = server.motd
-        val combined = if (motd.isNullOrBlank()) {
-            label
-        } else if (motd.contains(label)) {
-            motd
-        } else {
-            "$motd\n$label"
+        val combined = when {
+            motd.isNullOrBlank() -> label
+            label in motd -> motd
+            else -> "$motd\n$label"
         }
         DlcServerCompat.setStatusDescription(server, DlcTextCompat.literal(combined))
     }
 
-    @JvmStatic
     fun getServerVersionLabel(): String {
-        if (!DlcConfig.isServerSupportOnServer()) {
-            return ""
-        }
-        val dlcRoot = DlcConfig.getDlcRoot()
-        val version = DlcUpdateVersion.load(dlcRoot)
-        val base = version.getBase()
-        val dlc = version.getDlc()
-        if (base.isNullOrBlank() || dlc.isNullOrBlank()) {
-            return ""
-        }
+        if (!DlcConfig.isServerSupportOnServer()) return ""
+        val version = DlcUpdateVersion.load(DlcConfig.getDlcRoot())
+        val base = version.base
+        val dlc = version.dlc
+        if (base.isNullOrBlank() || dlc.isNullOrBlank()) return ""
         return "$base+$dlc"
     }
-
-    private val SYNC_HEARTBEATS = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { task -> Thread(task, "dlc-sync-heartbeat").also { it.isDaemon = true } }
 
     @JvmStatic
     fun handleClient(socket: Socket) {
         try {
             com.cozooo.dlc_manager.sync.DlcSyncEndpoint(com.cozooo.dlc_manager.client.sync.DlcSyncAdapter { canceled ->
-                DlcServerDownloadService.cancelRemoteDownload(); DlcServerDownloadService.cancelRequiredDownload()
-                val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(30)
-                while (DlcServerDownloadService.getRemoteDownloadStatus().running || DlcServerDownloadService.getRequiredDownloadStatus().running) {
-                    if (canceled.asBoolean || System.nanoTime() > deadline) throw com.cozooo.dlc_manager.sync.DlcSyncFailure("server_downloads_stop")
-                    Thread.sleep(50)
+                DlcServerDownloadService.cancelRemoteDownload()
+                DlcServerDownloadService.cancelRequiredDownload()
+                if (!DlcServerDownloadService.awaitAllStopped(30_000L) { canceled.asBoolean }) {
+                    throw com.cozooo.dlc_manager.sync.DlcSyncFailure("server_downloads_stop")
                 }
             }).use { sync ->
-            socket.use { client ->
-                BufferedReader(InputStreamReader(client.getInputStream(), StandardCharsets.UTF_8)).use { reader ->
-                    BufferedWriter(OutputStreamWriter(client.getOutputStream(), StandardCharsets.UTF_8)).use { writer ->
-                        var authed = false
-                        var clientLang: String? = null
-                        val overrides = HashMap<String, Boolean>()
-                        var pushState: PushState? = null
-                        var uploadState: UploadState? = null
-                        while (true) {
-                            val line = reader.readLine() ?: break
-                            if (line.isBlank()) {
-                                continue
-                            }
-                            val request = GSON.fromJson(line, JsonObject::class.java)
-                            if (request == null || !request.has("type")) {
-                                writeError(writer, "invalid request")
-                                continue
-                            }
-                            val type = request.get("type").asString
-                            if (request.has("lang") && request.get("lang").isJsonPrimitive) {
-                                clientLang = request.get("lang").asString
-                            }
-                            if (type == "hello") {
-                                authed = handleHello(request, writer, client.inetAddress?.hostAddress ?: "")
-                                if (!authed) {
-                                    break
+                socket.use { client ->
+                    BufferedReader(InputStreamReader(client.getInputStream(), StandardCharsets.UTF_8)).use { reader ->
+                        BufferedWriter(OutputStreamWriter(client.getOutputStream(), StandardCharsets.UTF_8)).use { writer ->
+                            var authed = false
+                            var clientLang: String? = null
+                            val overrides = mutableMapOf<String, Boolean>()
+                            var pushState: PushState? = null
+                            var uploadState: UploadState? = null
+                            while (true) {
+                                val line = reader.readLine() ?: break
+                                if (line.isBlank()) continue
+                                val request = line.parseJsonObjectOrNull()
+                                val type = request?.stringOrNull("type")
+                                if (request == null || type == null) {
+                                    writeError(writer, "invalid request")
+                                    continue
                                 }
-                                continue
-                            }
-                            if (!authed) {
-                                writeError(writer, "unauthorized")
-                                continue
-                            }
-                            if (type == "dlc_sync") { handleSync(sync, request, writer); continue }
-                            val guard = try { com.cozooo.dlc_manager.sync.DlcSyncEndpoint.guard(DlcConfig.getDlcRoot().resolve("tmp/sync")) }
-                            catch (busy: IOException) { writeError(writer, busy.message ?: "DLC synchronization is in progress"); continue }
-                            guard.use {
-                                when (type) {
-                                    "list" -> writeList(writer, clientLang)
-                                    "remote_list" -> handleRemoteList(writer, clientLang)
-                                    "remote_download_start" -> handleRemoteDownloadStart(request, writer, clientLang)
-                                    "remote_download_status" -> handleRemoteDownloadStatus(writer, clientLang)
-                                    "remote_download_cancel" -> handleRemoteDownloadCancel(writer)
-                                    "remote_download" -> handleRemoteDownload(writer)
-                                    "required_list" -> handleRequiredList(writer, clientLang)
-                                    "required_download_start" -> handleRequiredDownloadStart(request, writer, clientLang)
-                                    "required_download_status" -> handleRequiredDownloadStatus(writer, clientLang)
-                                    "required_download_cancel" -> handleRequiredDownloadCancel(writer)
-                                    "required_uninstall" -> handleRequiredUninstall(request, writer)
-                                    "required_apply" -> handleRequiredApply(request, writer)
-                                    "update_state" -> writeUpdateState(writer)
-                                    "update_list" -> writeUpdateList(writer)
-                                    "update_apply" -> handleUpdateApply(request, writer)
-                                    "update_rollback" -> handleUpdateRollback(request, writer)
-                                    "update_import" -> handleUpdateImport(request, writer)
-                                    "update_import_url" -> handleUpdateImportUrl(request, writer)
-                                    "pack_list" -> handlePackList(writer, clientLang)
-                                    "pack_install" -> handlePackInstall(request, writer)
-                                    "pack_uninstall" -> handlePackUninstall(request, writer)
-                                    "pack_delete" -> handlePackDelete(request, writer)
-                                    "pack_import" -> handlePackImport(request, writer)
-                                    "pack_import_url" -> handlePackImportUrl(request, writer)
-                                    "pack_order" -> handlePackOrder(request, writer)
-                                    "pack_apply_start" -> handlePackApplyStart(request, writer)
-                                    "pack_apply_status" -> handlePackApplyStatus(writer)
-                                    "pack_apply_pause" -> handlePackApplyPause(writer)
-                                    "pack_apply_resume" -> handlePackApplyResume(writer)
-                                    "pack_apply_cancel" -> handlePackApplyCancel(writer)
-                                    "set" -> handleSet(request, overrides, writer)
-                                    "apply" -> {
-                                        handleApply(overrides, writer)
-                                        overrides.clear()
+                                request.stringOrNull("lang")?.let { clientLang = it }
+                                if (type == "hello") {
+                                    authed = handleHello(request, writer, client.inetAddress?.hostAddress.orEmpty())
+                                    if (!authed) break
+                                    continue
+                                }
+                                if (!authed) {
+                                    writeError(writer, "unauthorized")
+                                    continue
+                                }
+                                if (type == "dlc_sync") {
+                                    handleSync(sync, request, writer)
+                                    continue
+                                }
+                                val guard = try {
+                                    com.cozooo.dlc_manager.sync.DlcSyncEndpoint.guard(DlcConfig.getDlcRoot().resolve("tmp/sync"))
+                                } catch (busy: IOException) {
+                                    writeError(writer, busy.message ?: "DLC synchronization is in progress")
+                                    continue
+                                }
+                                guard.use {
+                                    when (type) {
+                                        "list" -> writeList(writer, clientLang)
+                                        "remote_list" -> handleRemoteList(writer, clientLang)
+                                        "remote_download_start" -> handleRemoteDownloadStart(request, writer, clientLang)
+                                        "remote_download_status" -> handleRemoteDownloadStatus(writer, clientLang)
+                                        "remote_download_cancel" -> handleRemoteDownloadCancel(writer)
+                                        "remote_download" -> handleRemoteDownload(writer)
+                                        "required_list" -> handleRequiredList(writer, clientLang)
+                                        "required_download_start" -> handleRequiredDownloadStart(request, writer, clientLang)
+                                        "required_download_status" -> handleRequiredDownloadStatus(writer, clientLang)
+                                        "required_download_cancel" -> handleRequiredDownloadCancel(writer)
+                                        "required_uninstall" -> handleRequiredUninstall(request, writer)
+                                        "required_apply" -> handleRequiredApply(request, writer)
+                                        "update_state" -> writeUpdateState(writer)
+                                        "update_list" -> writeUpdateList(writer)
+                                        "update_apply" -> handleUpdateApply(request, writer)
+                                        "update_rollback" -> handleUpdateRollback(request, writer)
+                                        "update_import" -> handleUpdateImport(request, writer)
+                                        "update_import_url" -> handleUpdateImportUrl(request, writer)
+                                        "pack_list" -> handlePackList(writer, clientLang)
+                                        "pack_install" -> handlePackInstall(request, writer)
+                                        "pack_uninstall" -> handlePackUninstall(request, writer)
+                                        "pack_delete" -> handlePackDelete(request, writer)
+                                        "pack_import" -> handlePackImport(request, writer)
+                                        "pack_import_url" -> handlePackImportUrl(request, writer)
+                                        "pack_order" -> handlePackOrder(request, writer)
+                                        "pack_apply_start", "pack_apply_status", "pack_apply_pause",
+                                        "pack_apply_resume", "pack_apply_cancel" -> handlePackApply(type, request, writer)
+                                        "set" -> handleSet(request, overrides, writer)
+                                        "apply" -> {
+                                            handleApply(overrides, writer)
+                                            overrides.clear()
+                                        }
+                                        "push_init" -> pushState = handlePushInit(request, writer)
+                                        "push_chunk" -> handlePushChunk(request, pushState)
+                                        "push_finish" -> {
+                                            handlePushFinish(pushState, writer)
+                                            pushState = null
+                                        }
+                                        "file_list" -> handleFileList(request, writer)
+                                        "file_delete" -> handleFileDelete(request, writer)
+                                        "file_upload_init" -> uploadState = handleFileUploadInit(request, writer)
+                                        "file_upload_chunk" -> handleFileUploadChunk(request, uploadState)
+                                        "file_upload_finish" -> {
+                                            handleFileUploadFinish(uploadState, writer)
+                                            uploadState = null
+                                        }
+                                        "file_download_init" -> handleFileDownload(request, writer)
+                                        "config_get" -> handleConfigGet(writer)
+                                        "config_set" -> handleConfigSet(request, writer)
+                                        "rcon_info" -> handleRconInfo(writer)
+                                        "rcon_get" -> handleRconGet(writer)
+                                        "rcon_set" -> handleRconSet(request, writer)
+                                        "rcon_exec" -> handleRconExec(request, writer)
+                                        "server_restart" -> handleServerRestart(writer)
+                                        else -> writeError(writer, "unknown request")
                                     }
-                                    "push_init" -> pushState = handlePushInit(request, writer)
-                                    "push_chunk" -> handlePushChunk(request, pushState, writer)
-                                    "push_finish" -> {
-                                        handlePushFinish(pushState, writer)
-                                        pushState = null
-                                    }
-                                    "file_list" -> handleFileList(request, writer)
-                                    "file_delete" -> handleFileDelete(request, writer)
-                                    "file_upload_init" -> uploadState = handleFileUploadInit(request, writer)
-                                    "file_upload_chunk" -> handleFileUploadChunk(request, uploadState, writer)
-                                    "file_upload_finish" -> {
-                                        handleFileUploadFinish(uploadState, writer)
-                                        uploadState = null
-                                    }
-                                    "file_download_init" -> handleFileDownload(request, writer)
-                                    "config_get" -> handleConfigGet(writer)
-                                    "config_set" -> handleConfigSet(request, writer)
-                                    "rcon_info" -> handleRconInfo(writer)
-                                    "rcon_get" -> handleRconGet(writer)
-                                    "rcon_set" -> handleRconSet(request, writer)
-                                    "rcon_exec" -> handleRconExec(request, writer)
-                                    "server_restart" -> handleServerRestart(writer)
-                                    else -> writeError(writer, "unknown request")
                                 }
                             }
                         }
                     }
                 }
-            }
             }
         } catch (_: IOException) {
         }
@@ -240,40 +257,58 @@ object DlcServerService {
     @Throws(IOException::class)
     private fun handleSync(sync: com.cozooo.dlc_manager.sync.DlcSyncEndpoint, request: JsonObject, writer: BufferedWriter) {
         val actor = Thread.currentThread()
-        val gate = Any()
-        var finished = false
-        val action = if (request.has("action")) request.get("action").asString else ""
-        val heartbeat = if (action in setOf("prepare", "read", "read_end", "write_end", "apply", "rollback", "recover", "recover_operation")) {
-            SYNC_HEARTBEATS.scheduleWithFixedDelay({
-                val progress = JsonObject(); progress.addProperty("type", "dlc_sync_progress")
-                if (request.has("requestId")) progress.add("requestId", request.get("requestId"))
-                try { synchronized(writer) { writeLine(writer, progress) } }
-                catch (_: IOException) { synchronized(gate) { if (!finished) { sync.disconnectCurrent(); actor.interrupt() } } }
-            }, 1, 1, java.util.concurrent.TimeUnit.SECONDS)
+        val finished = AtomicBoolean(false)
+        val action = request.stringOrNull("action").orEmpty()
+        val heartbeat = if (action in HEARTBEAT_SYNC_ACTIONS) {
+            packOperations.launch {
+                val progress = buildJsonObject {
+                    put("type", "dlc_sync_progress")
+                    request["requestId"]?.let { put("requestId", it) }
+                }
+                delay(1000)
+                while (isActive && !finished.get()) {
+                    try {
+                        synchronized(writer) { writeLine(writer, progress) }
+                    } catch (_: IOException) {
+                        if (!finished.get()) {
+                            sync.disconnectCurrent()
+                            actor.interrupt()
+                        }
+                        break
+                    }
+                    delay(1000)
+                }
+            }
         } else null
-        val response = try { sync.call(request) } finally { synchronized(gate) { finished = true }; heartbeat?.cancel(false) }
+        val response = try {
+            sync.call(request.toGsonJsonObject()).toKxJsonObject()
+        } finally {
+            finished.set(true)
+            heartbeat?.cancel()
+        }
         synchronized(writer) { writeLine(writer, response) }
     }
 
     private fun handleHello(request: JsonObject, writer: BufferedWriter, remoteAddress: String): Boolean {
         val expected = DlcConfig.getServerPassword()
-        val provided = if (request.has("password")) request.get("password").asString else ""
-        val player = if (request.has("player")) request.get("player").asString else ""
-        val uuid = if (request.has("uuid")) request.get("uuid").asString else ""
+        val provided = request.stringOrNull("password").orEmpty()
+        val player = request.stringOrNull("player").orEmpty()
+        val uuid = request.stringOrNull("uuid").orEmpty()
         val passwordOk = if (expected.isNullOrBlank()) provided.isBlank() else expected == provided
-        val ok = passwordOk
-        val response = JsonObject()
-        response.addProperty("type", "hello")
-        response.addProperty("ok", ok)
-        if (!ok) {
-            val reason = if (!passwordOk) "password" else "op"
-            response.addProperty("reason", reason)
-            LOGGER.info("[dlc-manager] server manager auth failed: reason={} player={} uuid={}", reason, player, uuid)
+        val response = buildJsonObject {
+            put("type", "hello")
+            put("ok", passwordOk)
+            if (!passwordOk) {
+                put("reason", "password")
+            }
+        }
+        if (!passwordOk) {
+            LOGGER.info("[dlc-manager] server manager auth failed: reason=password player={} uuid={}", player, uuid)
         } else {
             logConnectedOnce(player, uuid, remoteAddress)
         }
         writeLine(writer, response)
-        return ok
+        return passwordOk
     }
 
     private fun logConnectedOnce(player: String, uuid: String, remoteAddress: String) {
@@ -285,88 +320,49 @@ object DlcServerService {
 
     private fun connectionLogKey(player: String, uuid: String, remoteAddress: String): String {
         val normalizedUuid = uuid.trim()
-        if (normalizedUuid.isNotEmpty()) {
-            return "uuid:$normalizedUuid"
-        }
+        if (normalizedUuid.isNotEmpty()) return "uuid:$normalizedUuid"
         val normalizedPlayer = player.trim()
-        if (normalizedPlayer.isNotEmpty()) {
-            return "player:$normalizedPlayer"
-        }
+        if (normalizedPlayer.isNotEmpty()) return "player:$normalizedPlayer"
         val normalizedRemote = remoteAddress.trim()
         return if (normalizedRemote.isNotEmpty()) "remote:$normalizedRemote" else "unknown"
     }
 
-    private fun isPlayerOp(name: String?, uuid: String?): Boolean {
-        val server = currentServer ?: return false
-        var player: ServerPlayer? = null
-        if (!uuid.isNullOrBlank()) {
-            try {
-                player = server.playerList.getPlayer(UUID.fromString(uuid))
-            } catch (_: IllegalArgumentException) {
-            }
-        }
-        if (player == null && !name.isNullOrBlank()) {
-            player = server.playerList.getPlayerByName(name)
-        }
-        if (player == null) {
-            return false
-        }
-        //? if >=26.1 {
-        //return false
-        //?} else {
-        return server.playerList.isOp(player.gameProfile) || player.hasPermissions(4)
-        //?}
-    }
-
     @Throws(IOException::class)
     private fun writeList(writer: BufferedWriter, lang: String?) {
-        val items = ArrayList<DlcServerItem>()
         val effectiveLang = if (lang.isNullOrBlank()) DlcPlatformServices.languageCode() else lang
-        for (item in scanDlcItemsForServer(true)) {
-            items.add(toServerItem(item, effectiveLang))
-        }
+        val items = scanDlcItemsForServer(true).map { toServerItem(it, effectiveLang) }
         val dlcRoot = DlcConfig.getDlcRoot()
         val version = DlcUpdateVersion.load(dlcRoot)
         val remoteMissing = DlcServerDownloadService.collectMissingRemote(dlcRoot).size
         val requiredMissing = DlcServerDownloadService.collectMissingRequired(dlcRoot).size
-        val response = JsonObject()
-        response.addProperty("type", "list")
-        response.addProperty("base", version.getBase())
-        response.addProperty("version", version.getVersion())
-        response.addProperty("dlc", version.getDlc())
-        response.addProperty("mcVersion", DlcPlatformServices.mcVersion())
-        response.addProperty("loaderName", DlcPlatformServices.loaderName())
-        response.addProperty("remoteMissing", remoteMissing)
-        response.addProperty("requiredMissing", requiredMissing)
-        response.addProperty("hasRequired", DlcServerDownloadService.hasRequiredEntries(dlcRoot))
-        response.addProperty("hasTaczMod", DlcPlatformServices.isModLoaded("tacz"))
-        response.addProperty("modpackUrl", DlcConfig.getServerModpackUrl())
-        response.addProperty("updateGitRepo", DlcConfig.getServerUpdateGitRepoUrl())
-        response.add("redirects", GSON.toJsonTree(loadVisibleRedirectItems(dlcRoot, effectiveLang)))
-        response.add("presets", GSON.toJsonTree(toServerPresetItems()))
-        response.add("items", GSON.toJsonTree(items))
+        val redirects = loadVisibleRedirectItems(dlcRoot, effectiveLang)
+        val presets = toServerPresetItems()
+        val response = buildJsonObject {
+            put("type", "list")
+            putIfNotNull("base", version.base)
+            putIfNotNull("version", version.version)
+            putIfNotNull("dlc", version.dlc)
+            putIfNotNull("mcVersion", DlcPlatformServices.mcVersion())
+            putIfNotNull("loaderName", DlcPlatformServices.loaderName())
+            put("remoteMissing", remoteMissing)
+            put("requiredMissing", requiredMissing)
+            put("hasRequired", DlcServerDownloadService.hasRequiredEntries(dlcRoot))
+            put("hasTaczMod", DlcPlatformServices.isModLoaded("tacz"))
+            putIfNotNull("modpackUrl", DlcConfig.getServerModpackUrl())
+            putIfNotNull("updateGitRepo", DlcConfig.getServerUpdateGitRepoUrl())
+            putJsonArray("redirects") { for (entry in redirects) add(entry.toJson()) }
+            putJsonArray("presets") { for (entry in presets) add(entry.toJson()) }
+            putJsonArray("items") { for (entry in items) add(entry.toJson()) }
+        }
         writeLine(writer, response)
     }
 
-    private fun toServerPresetItems(): List<DlcServerPresetItem> {
-        val out = ArrayList<DlcServerPresetItem>()
-        for (preset in DlcPresetRuntimeState.getPresets()) {
-            out.add(DlcServerPresetItem.fromPreset(preset))
-        }
-        return out
-    }
+    private fun toServerPresetItems(): List<DlcServerPresetItem> =
+        DlcPresetRuntimeState.getPresets().map(DlcServerPresetItem::fromPreset)
 
     private fun scanDlcItemsForServer(detectInstalledState: Boolean): List<DlcItem> {
         val grouped = DlcScanner().scan(detectInstalledState)
-        val items = ArrayList<DlcItem>()
-        for (type in DlcType.values()) {
-            val group = grouped[type] ?: continue
-            for (item in group) {
-                if (item != null) {
-                    items.add(item)
-                }
-            }
-        }
+        val items = DlcType.values().flatMap { grouped[it]?.filterNotNull().orEmpty() }
         if (DlcConfig.isPresetFuncOn()) {
             DlcPresetRuntimeState.reload()
         } else {
@@ -374,394 +370,379 @@ object DlcServerService {
         }
         for (item in items) {
             DlcRuntimeState.ensureBaseline(item.getId(), item.isEnabled())
-            val override = DlcRuntimeState.getOverride(item.getId())
-            if (override != null) {
-                item.setEnabled(override)
-            }
+            DlcRuntimeState.getOverride(item.getId())?.let { item.setEnabled(it) }
         }
         DlcRuntimeState.updateItemIndex(items)
         if (DlcConfig.isPresetFuncOn()) {
             DlcPresetRuntimeState.applyOverridesToRuntime()
         }
         for (item in items) {
-            val override = DlcRuntimeState.getOverride(item.getId())
-            if (override != null) {
-                item.setEnabled(override)
-            }
+            DlcRuntimeState.getOverride(item.getId())?.let { item.setEnabled(it) }
         }
         return items
     }
 
-    private fun toServerItem(item: DlcItem, lang: String?): DlcServerItem {
-        val serverItem = DlcServerItem()
-        serverItem.id = item.getId()
-        serverItem.identifier = item.getIdentifier()
-        serverItem.name = item.getName()
-        serverItem.displayNames = item.getDisplayNames()
-        serverItem.tips = item.getTooltips()
-        serverItem.alarmTips = item.getAlarmTips()
-        serverItem.type = item.getType()?.name
-        serverItem.enabled = item.isEnabled()
-        serverItem.baselineEnabled = DlcRuntimeState.getBaselineEnabled(item.getId()) ?: item.isEnabled()
-        serverItem.dependencies = item.getDependencies()
-        serverItem.conflicts = item.getConflicts()
-        serverItem.allowEnableByAll = item.AllowEnableByAll()
-        serverItem.alarm = item.isAlarm()
-        serverItem.hidden = item.isHidden()
-        serverItem.configType = item.isConfigType()
-        serverItem.appliedTargetRaw = item.getAppliedTargetRaw()
-        serverItem.redirectUrl = item.getRedirectUrl()
-        serverItem.presetBlocked = DlcPresetRuntimeState.isDlcBlocked(item.getIdentifier())
-        serverItem.presetBlockers = DlcPresetRuntimeState.getDlcBlockerNames(item.getIdentifier(), lang)
-        serverItem.path = resolveGroupLabel(item)
-        return serverItem
-    }
+    private fun toServerItem(item: DlcItem, lang: String?): DlcServerItem = DlcServerItem(
+        id = item.getId(),
+        identifier = item.getIdentifier(),
+        name = item.getName(),
+        displayNames = item.getDisplayNames(),
+        tips = item.getTooltips(),
+        alarmTips = item.getAlarmTips(),
+        type = item.getType()?.name,
+        enabled = item.isEnabled(),
+        baselineEnabled = DlcRuntimeState.getBaselineEnabled(item.getId()) ?: item.isEnabled(),
+        dependencies = item.getDependencies(),
+        conflicts = item.getConflicts(),
+        allowEnableByAll = item.AllowEnableByAll(),
+        alarm = item.isAlarm(),
+        hidden = item.isHidden(),
+        configType = item.isConfigType(),
+        appliedTargetRaw = item.getAppliedTargetRaw(),
+        redirectUrl = item.getRedirectUrl(),
+        presetBlocked = DlcPresetRuntimeState.isDlcBlocked(item.getIdentifier()),
+        presetBlockers = DlcPresetRuntimeState.getDlcBlockerNames(item.getIdentifier(), lang),
+        path = resolveGroupLabel(item),
+    )
 
     private fun loadVisibleRedirectItems(dlcRoot: Path?, lang: String?): List<DlcServerRedirectItem> {
-        if (dlcRoot == null) {
-            return emptyList()
-        }
-        val out = ArrayList<DlcServerRedirectItem>()
-        for (entry in DlcRedirectLoader.load(dlcRoot)) {
-            if (entry.isHidden() || !entry.isAvailableFor(lang)) {
-                continue
-            }
-            out.add(toServerRedirectItem(entry))
-        }
-        return out
+        if (dlcRoot == null) return emptyList()
+        return DlcRedirectLoader.load(dlcRoot)
+            .filter { !it.isHidden() && it.isAvailableFor(lang) }
+            .map(::toServerRedirectItem)
     }
 
-    private fun toServerRedirectItem(entry: DlcRedirectEntry): DlcServerRedirectItem {
-        val item = DlcServerRedirectItem()
-        item.redirectUrl = entry.getRedirectUrl()
-        item.fallbackName = entry.getFallbackName()
-        item.displayNames = entry.getDisplayNames()
-        item.notices = entry.getNotices()
-        item.tips = entry.getTips()
-        return item
-    }
+    private fun toServerRedirectItem(entry: DlcRedirectEntry): DlcServerRedirectItem = DlcServerRedirectItem(
+        redirectUrl = entry.getRedirectUrl(),
+        fallbackName = entry.getFallbackName(),
+        displayNames = entry.getDisplayNames(),
+        notices = entry.getNotices(),
+        tips = entry.getTips(),
+    )
 
     @Throws(IOException::class)
     private fun handleRemoteDownload(writer: BufferedWriter) {
         val result = DlcServerDownloadService.downloadMissingRemote(DlcConfig.getDlcRoot())
-        val response = JsonObject()
-        response.addProperty("type", "remote_download")
-        response.addProperty("ok", result.success)
-        response.addProperty("downloaded", result.downloadedCount)
-        if (!result.success && result.error != null) {
-            response.addProperty("error", result.error)
-        }
-        writeLine(writer, response)
+        writeLine(
+            writer,
+            buildJsonObject {
+                put("type", "remote_download")
+                put("ok", result.success)
+                put("downloaded", result.downloadedCount)
+                if (!result.success) putIfNotNull("error", result.error)
+            },
+        )
     }
 
     @Throws(IOException::class)
     private fun handleRemoteList(writer: BufferedWriter, lang: String?) {
-        val response = JsonObject()
-        response.addProperty("type", "remote_list")
-        response.addProperty("ok", true)
-        response.add("items", GSON.toJsonTree(DlcServerDownloadService.collectRemoteItems(DlcConfig.getDlcRoot(), lang)))
-        writeLine(writer, response)
+        val items = DlcServerDownloadService.collectRemoteItems(DlcConfig.getDlcRoot(), lang)
+        writeLine(
+            writer,
+            buildJsonObject {
+                put("type", "remote_list")
+                put("ok", true)
+                putJsonArray("items") { for (item in items) add(item.toJson()) }
+            },
+        )
     }
 
-    private fun resolveGroupLabel(item: DlcItem): String {
-        return try {
-            val source = item.getSourcePath()
-            var relative: String? = null
-            for (dlcRoot in DlcConfig.getDlcRoots()) {
-                if (source != null && source.startsWith(dlcRoot)) {
-                    relative = dlcRoot.relativize(source).toString().replace('\\', '/')
-                    break
-                }
+    private fun resolveGroupLabel(item: DlcItem): String = try {
+        val source = item.getSourcePath()
+        var relative: String? = null
+        for (dlcRoot in DlcConfig.getDlcRoots()) {
+            if (source != null && source.startsWith(dlcRoot)) {
+                relative = dlcRoot.relativize(source).invariantSeparatorsPathString
+                break
             }
-            if (relative == null && source != null) {
-                relative = DlcPaths.gameDir().relativize(source).toString().replace('\\', '/')
-            }
-            val normalized = relative?.replace('\\', '/')
-            val visible = when {
-                normalized == "remote" || normalized == "downloaded/DLCs" -> ""
-                normalized?.startsWith("remote/") == true -> normalized.removePrefix("remote/")
-                normalized?.startsWith("downloaded/DLCs/") == true -> normalized.removePrefix("downloaded/DLCs/")
-                else -> normalized.orEmpty()
-            }
-            val lastSlash = visible.lastIndexOf('/')
-            if (lastSlash <= 0) "__root__" else visible.substring(0, lastSlash)
-        } catch (_: Exception) {
-            "__root__"
         }
+        if (relative == null && source != null) {
+            relative = DlcPaths.gameDir().relativize(source).invariantSeparatorsPathString
+        }
+        val normalized = relative?.replace('\\', '/')
+        val visible = when {
+            normalized == "remote" || normalized == "downloaded/DLCs" -> ""
+            normalized?.startsWith("remote/") == true -> normalized.removePrefix("remote/")
+            normalized?.startsWith("downloaded/DLCs/") == true -> normalized.removePrefix("downloaded/DLCs/")
+            else -> normalized.orEmpty()
+        }
+        val lastSlash = visible.lastIndexOf('/')
+        if (lastSlash <= 0) "__root__" else visible.substring(0, lastSlash)
+    } catch (_: Exception) {
+        "__root__"
     }
 
     @Throws(IOException::class)
     private fun handleRemoteDownloadStart(request: JsonObject, writer: BufferedWriter, lang: String?) {
-        val keys = readStringArray(request, "keys")
-        val status: DlcServerRemoteStatus = DlcServerDownloadService.startRemoteDownload(DlcConfig.getDlcRoot(), keys, lang)
-        val response = JsonObject()
-        response.addProperty("type", "remote_download_start")
-        response.addProperty("ok", true)
-        response.add("status", GSON.toJsonTree(status))
-        writeLine(writer, response)
+        val status: DlcServerRemoteStatus =
+            DlcServerDownloadService.startRemoteDownload(DlcConfig.getDlcRoot(), request.rawStringList("keys"), lang)
+        writeLine(
+            writer,
+            buildJsonObject {
+                put("type", "remote_download_start")
+                put("ok", true)
+                put("status", status.toJson())
+            },
+        )
     }
 
     @Throws(IOException::class)
     private fun handleRemoteDownloadStatus(writer: BufferedWriter, lang: String?) {
         val status: DlcServerRemoteStatus = DlcServerDownloadService.getRemoteDownloadStatus(lang)
-        val response = JsonObject()
-        response.addProperty("type", "remote_download_status")
-        response.addProperty("ok", true)
-        response.add("status", GSON.toJsonTree(status))
-        writeLine(writer, response)
+        writeLine(
+            writer,
+            buildJsonObject {
+                put("type", "remote_download_status")
+                put("ok", true)
+                put("status", status.toJson())
+            },
+        )
     }
 
     @Throws(IOException::class)
     private fun handleRemoteDownloadCancel(writer: BufferedWriter) {
-        val canceled = DlcServerDownloadService.cancelRemoteDownload()
-        val response = JsonObject()
-        response.addProperty("type", "remote_download_cancel")
-        response.addProperty("ok", true)
-        response.addProperty("canceled", canceled)
-        writeLine(writer, response)
+        writeLine(
+            writer,
+            buildJsonObject {
+                put("type", "remote_download_cancel")
+                put("ok", true)
+                put("canceled", DlcServerDownloadService.cancelRemoteDownload())
+            },
+        )
     }
 
     @Throws(IOException::class)
     private fun handleRequiredList(writer: BufferedWriter, lang: String?) {
-        val items: List<DlcServerRequiredItem> = DlcServerDownloadService.collectRequiredItems(DlcConfig.getDlcRoot(), lang)
-        val response = JsonObject()
-        response.addProperty("type", "required_list")
-        response.addProperty("ok", true)
-        response.add("items", GSON.toJsonTree(items))
-        writeLine(writer, response)
+        val items = DlcServerDownloadService.collectRequiredItems(DlcConfig.getDlcRoot(), lang)
+        writeLine(
+            writer,
+            buildJsonObject {
+                put("type", "required_list")
+                put("ok", true)
+                putJsonArray("items") { for (item in items) add(item.toJson()) }
+            },
+        )
     }
 
     @Throws(IOException::class)
     private fun handleRequiredDownloadStart(request: JsonObject, writer: BufferedWriter, lang: String?) {
-        val ids = readStringArray(request, "ids")
-        val status: DlcServerRequiredStatus = DlcServerDownloadService.startRequiredDownload(DlcConfig.getDlcRoot(), ids, lang)
-        val response = JsonObject()
-        response.addProperty("type", "required_download_start")
-        response.addProperty("ok", true)
-        response.add("status", GSON.toJsonTree(status))
-        writeLine(writer, response)
+        val status: DlcServerRequiredStatus =
+            DlcServerDownloadService.startRequiredDownload(DlcConfig.getDlcRoot(), request.rawStringList("ids"), lang)
+        writeLine(
+            writer,
+            buildJsonObject {
+                put("type", "required_download_start")
+                put("ok", true)
+                put("status", status.toJson())
+            },
+        )
     }
 
     @Throws(IOException::class)
     private fun handleRequiredDownloadStatus(writer: BufferedWriter, lang: String?) {
         val status: DlcServerRequiredStatus = DlcServerDownloadService.getRequiredDownloadStatus(lang)
-        val response = JsonObject()
-        response.addProperty("type", "required_download_status")
-        response.addProperty("ok", true)
-        response.add("status", GSON.toJsonTree(status))
-        writeLine(writer, response)
+        writeLine(
+            writer,
+            buildJsonObject {
+                put("type", "required_download_status")
+                put("ok", true)
+                put("status", status.toJson())
+            },
+        )
     }
 
     @Throws(IOException::class)
     private fun handleRequiredDownloadCancel(writer: BufferedWriter) {
-        val canceled = DlcServerDownloadService.cancelRequiredDownload()
-        val response = JsonObject()
-        response.addProperty("type", "required_download_cancel")
-        response.addProperty("ok", true)
-        response.addProperty("canceled", canceled)
-        writeLine(writer, response)
+        writeLine(
+            writer,
+            buildJsonObject {
+                put("type", "required_download_cancel")
+                put("ok", true)
+                put("canceled", DlcServerDownloadService.cancelRequiredDownload())
+            },
+        )
     }
 
     @Throws(IOException::class)
     private fun handleRequiredUninstall(request: JsonObject, writer: BufferedWriter) {
-        val ids = readStringArray(request, "ids")
-        val removed = DlcServerDownloadService.uninstallRequired(DlcConfig.getDlcRoot(), ids)
-        val response = JsonObject()
-        response.addProperty("type", "required_uninstall")
-        response.addProperty("ok", true)
-        response.addProperty("removed", removed)
-        writeLine(writer, response)
+        writeLine(
+            writer,
+            buildJsonObject {
+                put("type", "required_uninstall")
+                put("ok", true)
+                put("removed", DlcServerDownloadService.uninstallRequired(DlcConfig.getDlcRoot(), request.rawStringList("ids")))
+            },
+        )
     }
 
     @Throws(IOException::class)
     private fun handleRequiredApply(request: JsonObject, writer: BufferedWriter) {
-        val ids = readStringArray(request, "ids")
-        val applied = DlcServerDownloadService.applyRequiredByIds(DlcConfig.getDlcRoot(), ids)
-        val response = JsonObject()
-        response.addProperty("type", "required_apply")
-        response.addProperty("ok", true)
-        response.addProperty("applied", applied)
-        writeLine(writer, response)
+        writeLine(
+            writer,
+            buildJsonObject {
+                put("type", "required_apply")
+                put("ok", true)
+                put("applied", DlcServerDownloadService.applyRequiredByIds(DlcConfig.getDlcRoot(), request.rawStringList("ids")))
+            },
+        )
     }
 
     @Throws(IOException::class)
     private fun handleSet(request: JsonObject, overrides: MutableMap<String, Boolean>, writer: BufferedWriter) {
-        val id = if (request.has("id")) request.get("id").asString else null
-        val enabled = request.has("enabled") && request.get("enabled").asBoolean
-        if (!id.isNullOrBlank()) {
-            overrides[id] = enabled
-        }
-        val response = JsonObject()
-        response.addProperty("type", "set")
-        response.addProperty("ok", true)
-        writeLine(writer, response)
+        val id = request.stringOrNull("id")
+        val enabled = request.bool("enabled")
+        if (!id.isNullOrBlank()) overrides[id] = enabled
+        writeLine(writer, buildJsonObject { put("type", "set"); put("ok", true) })
     }
 
     @Throws(IOException::class)
     private fun handleApply(overrides: Map<String, Boolean>, writer: BufferedWriter) {
         val items = scanDlcItemsForServer(true)
         for (item in items) {
-            val desired = overrides[item.getId()]
-            if (desired != null) {
-                item.setEnabled(desired)
-            }
+            overrides[item.getId()]?.let { item.setEnabled(it) }
         }
         val result = DlcApplier.apply(items, DlcApplyMode.RESTART_ONLY)
         for (item in items) {
-            if (item.getId() == null) {
-                continue
-            }
-            DlcRuntimeState.updateBaseline(item.getId(), item.isEnabled())
-            DlcRuntimeState.clearOverride(item.getId())
+            val id = item.getId() ?: continue
+            DlcRuntimeState.updateBaseline(id, item.isEnabled())
+            DlcRuntimeState.clearOverride(id)
         }
-        val response = JsonObject()
-        response.addProperty("type", "apply")
-        response.addProperty("ok", true)
-        response.addProperty("requiresRestart", result.requiresRestart())
-        val messages = JsonArray()
-        for (msg in result.messages()) {
-            if (!msg.isNullOrBlank()) {
-                messages.add(msg)
-            }
-        }
-        response.add("messages", messages)
-        writeLine(writer, response)
-    }
-
-    private fun readStringArray(request: JsonObject, key: String): List<String> {
-        val values = ArrayList<String>()
-        if (request.has(key) && request.get(key).isJsonArray) {
-            request.getAsJsonArray(key).forEach { element ->
-                if (element.isJsonPrimitive) {
-                    values.add(element.asString)
-                }
-            }
-        }
-        return values
+        writeLine(
+            writer,
+            buildJsonObject {
+                put("type", "apply")
+                put("ok", true)
+                put("requiresRestart", result.requiresRestart())
+                putStrings("messages", result.messages().filterNot { it.isNullOrBlank() })
+            },
+        )
     }
 
     @Throws(IOException::class)
     private fun writeUpdateState(writer: BufferedWriter) {
         val dlcRoot = DlcConfig.getDlcRoot()
         val version = DlcUpdateVersion.load(dlcRoot)
-        val base = version.getBase()
-        val dlc = version.getDlc()
-        val rollbackFrom = version.getRollbackFrom()
+        val base = version.base
+        val dlc = version.dlc
+        val rollbackFrom = version.rollbackFrom
         val rolledBack = DlcUpdateService.isRollbackMarkerActive(rollbackFrom, base, dlc)
         val history: List<DlcUpdateMeta?> = if (rolledBack) {
             DlcUpdateService.listUpdateHistoryFrom(rollbackFrom)
         } else {
             DlcUpdateService.listUpdateHistory()
         }
-        val updates = ArrayList<DlcServerUpdateInfo>()
-        if (!rolledBack) {
-            val result = DlcUpdateService.checkForUpdates()
-            for (pkg in result.updates) {
-                val manifest = pkg?.getManifest()
-                val info = manifest?.getVersion() ?: continue
-                val row = DlcServerUpdateInfo()
-                row.name = pkg.getName()
-                row.baseOld = info.getBase()
-                row.baseNew = info.getBaseNew()
-                row.dlcOld = info.getDlcOld()
-                row.dlcNew = info.getDlcNew()
-                row.hidden = manifest.isHidden()
-                row.changelog = LinkedHashMap(manifest.getChangelog())
-                updates.add(row)
+        val updates = if (!rolledBack) {
+            DlcUpdateService.checkForUpdates().updates.mapNotNull { pkg ->
+                val manifest = pkg?.manifest
+                val info = manifest?.version ?: return@mapNotNull null
+                DlcServerUpdateInfo().apply {
+                    name = pkg.name
+                    baseOld = info.base
+                    baseNew = info.baseNew
+                    dlcOld = info.dlcOld
+                    dlcNew = info.dlcNew
+                    hidden = manifest.isHidden
+                    changelog = LinkedHashMap(manifest.changelog)
+                }
             }
+        } else {
+            emptyList()
         }
-        val response = JsonObject()
-        response.addProperty("type", "update_state")
-        response.addProperty("ok", true)
-        response.addProperty("base", base ?: "")
-        response.addProperty("dlc", dlc ?: "")
-        response.addProperty("modpackUrl", DlcConfig.getServerModpackUrl())
-        response.addProperty("updateGitRepo", DlcConfig.getServerUpdateGitRepoUrl())
-        if (!rollbackFrom.isNullOrBlank()) {
-            response.addProperty("rollbackFrom", rollbackFrom)
-        }
-        response.add("history", GSON.toJsonTree(history))
-        response.add("updates", GSON.toJsonTree(updates))
-        writeLine(writer, response)
+        writeLine(
+            writer,
+            buildJsonObject {
+                put("type", "update_state")
+                put("ok", true)
+                put("base", base.orEmpty())
+                put("dlc", dlc.orEmpty())
+                putIfNotNull("modpackUrl", DlcConfig.getServerModpackUrl())
+                putIfNotNull("updateGitRepo", DlcConfig.getServerUpdateGitRepoUrl())
+                if (!rollbackFrom.isNullOrBlank()) put("rollbackFrom", rollbackFrom)
+                putJsonArray("history") { for (entry in history) add(entry?.toHistoryJson() ?: JsonNull) }
+                putJsonArray("updates") { for (entry in updates) add(entry.toJson()) }
+            },
+        )
     }
 
     @Throws(IOException::class)
     private fun writeUpdateList(writer: BufferedWriter) {
-        val result = DlcUpdateService.checkForUpdates()
-        val updates = ArrayList<DlcServerUpdateInfo>()
-        for (pkg in result.updates) {
-            val manifest = pkg?.getManifest() ?: continue
-            val version = manifest.getVersion() ?: continue
-            val info = DlcServerUpdateInfo()
-            info.name = pkg.getName()
-            info.baseOld = version.getBase()
-            info.baseNew = version.getBaseNew()
-            info.dlcOld = version.getDlcOld()
-            info.dlcNew = version.getDlcNew()
-            info.changelog = LinkedHashMap(manifest.getChangelog())
-            updates.add(info)
+        val updates = DlcUpdateService.checkForUpdates().updates.mapNotNull { pkg ->
+            val manifest = pkg?.manifest ?: return@mapNotNull null
+            val version = manifest.version ?: return@mapNotNull null
+            DlcServerUpdateInfo().apply {
+                name = pkg.name
+                baseOld = version.base
+                baseNew = version.baseNew
+                dlcOld = version.dlcOld
+                dlcNew = version.dlcNew
+                changelog = LinkedHashMap(manifest.changelog)
+            }
         }
-        val response = JsonObject()
-        response.addProperty("type", "update_list")
-        response.addProperty("ok", true)
-        response.add("updates", GSON.toJsonTree(updates))
-        writeLine(writer, response)
+        writeLine(
+            writer,
+            buildJsonObject {
+                put("type", "update_list")
+                put("ok", true)
+                putJsonArray("updates") { for (entry in updates) add(entry.toJson()) }
+            },
+        )
     }
 
     @Throws(IOException::class)
     private fun handleUpdateApply(request: JsonObject, writer: BufferedWriter) {
-        val baseOld = if (request.has("baseOld")) request.get("baseOld").asString else null
-        val dlcOld = if (request.has("dlcOld")) request.get("dlcOld").asString else null
-        val baseNew = if (request.has("baseNew")) request.get("baseNew").asString else null
-        val dlcNew = if (request.has("dlcNew")) request.get("dlcNew").asString else null
-        val updates: MutableList<DlcUpdatePackage?> = if (!baseOld.isNullOrBlank()
-            && !dlcOld.isNullOrBlank()
-            && !baseNew.isNullOrBlank()
-            && !dlcNew.isNullOrBlank()
+        val baseOld = request.stringOrNull("baseOld")
+        val dlcOld = request.stringOrNull("dlcOld")
+        val baseNew = request.stringOrNull("baseNew")
+        val dlcNew = request.stringOrNull("dlcNew")
+        val updates: MutableList<DlcUpdatePackage?> = if (!baseOld.isNullOrBlank() &&
+            !dlcOld.isNullOrBlank() &&
+            !baseNew.isNullOrBlank() &&
+            !dlcNew.isNullOrBlank()
         ) {
             DlcUpdateService.resolveUpdateChainTo(baseOld, dlcOld, baseNew, dlcNew, true)
         } else {
             DlcUpdateService.checkForUpdates().updates
         }
         val apply = DlcUpdateService.applyUpdates(updates, false)
-        val response = JsonObject()
-        response.addProperty("type", "update_apply")
-        response.addProperty("ok", apply?.isSuccess == true)
-        response.addProperty("missing", apply?.isMissing == true)
-        response.addProperty("message", apply?.message ?: "")
-        if (apply?.isMissing == true) {
-            response.add("missing", GSON.toJsonTree(apply.missingPaths))
-        }
-        writeLine(writer, response)
+        writeLine(
+            writer,
+            buildJsonObject {
+                put("type", "update_apply")
+                put("ok", apply.isSuccess)
+                if (apply.isMissing) {
+                    putStrings("missing", apply.missingPaths.filterNotNull())
+                } else {
+                    put("missing", false)
+                }
+                put("message", apply.message.orEmpty())
+            },
+        )
     }
 
     @Throws(IOException::class)
     private fun handleUpdateRollback(request: JsonObject, writer: BufferedWriter) {
-        val target = if (request.has("target")) request.get("target").asString else null
-        val result = DlcUpdateService.rollbackTo(target)
-        val response = JsonObject()
-        response.addProperty("type", "update_rollback")
-        response.addProperty("ok", result.isSuccess)
-        response.addProperty("message", result.message ?: "")
-        writeLine(writer, response)
+        val result = DlcUpdateService.rollbackTo(request.stringOrNull("target"))
+        writeLine(
+            writer,
+            buildJsonObject {
+                put("type", "update_rollback")
+                put("ok", result.isSuccess)
+                put("message", result.message.orEmpty())
+            },
+        )
     }
 
     @Throws(IOException::class)
     private fun handleUpdateImport(request: JsonObject, writer: BufferedWriter) {
-        val root = DlcPlatformServices.gameDir()
-        val raw = if (request.has("path")) request.get("path").asString else ""
-        val target = safeResolve(root, raw)
+        val target = safeResolve(DlcPlatformServices.gameDir(), request.stringOrNull("path").orEmpty())
         val ok = target != null && DlcUpdateService.importUpdatePackage(target)
-        val response = JsonObject()
-        response.addProperty("type", "update_import")
-        response.addProperty("ok", ok)
-        writeLine(writer, response)
+        writeLine(writer, buildJsonObject { put("type", "update_import"); put("ok", ok) })
     }
 
     @Throws(IOException::class)
     private fun handleUpdateImportUrl(request: JsonObject, writer: BufferedWriter) {
-        val url = if (request.has("url")) request.get("url").asString else ""
-        val fileName = if (request.has("fileName")) request.get("fileName").asString else ""
+        val url = request.stringOrNull("url").orEmpty()
+        val fileName = request.stringOrNull("fileName").orEmpty()
         var ok = false
         var message = ""
         if (url.isBlank()) {
@@ -773,16 +754,10 @@ object DlcServerService {
             } else {
                 try {
                     val downloaded = DlcDownloadService.download(
-                        url,
-                        updateDir,
-                        fileName,
-                        null as DlcDownloadService.ProgressListener?,
-                        null as DlcDownloadService.CancelChecker?,
+                        url, updateDir, fileName, null as DlcDownloadService.ProgressListener?, null as DlcDownloadService.CancelChecker?,
                     )
                     ok = DlcUpdateService.importUpdatePackage(downloaded)
-                    if (!ok) {
-                        message = "import_failed"
-                    }
+                    if (!ok) message = "import_failed"
                 } catch (_: DlcDownloadService.DownloadCanceledException) {
                     message = "canceled"
                 } catch (error: Exception) {
@@ -790,245 +765,203 @@ object DlcServerService {
                 }
             }
         }
-        val response = JsonObject()
-        response.addProperty("type", "update_import_url")
-        response.addProperty("ok", ok)
-        response.addProperty("message", message)
-        writeLine(writer, response)
+        writeLine(
+            writer,
+            buildJsonObject {
+                put("type", "update_import_url")
+                put("ok", ok)
+                put("message", message)
+            },
+        )
     }
 
     @Throws(IOException::class)
     private fun handlePackList(writer: BufferedWriter, lang: String?) {
-        val response = JsonObject()
-        response.addProperty("type", "pack_list")
-        response.addProperty("ok", true)
-        response.add("packs", GSON.toJsonTree(scanServerPackArchives(lang)))
-        response.add("order", GSON.toJsonTree(DlcPackOrder.load(packOrderPath())))
-        writeLine(writer, response)
+        val packs = scanServerPackArchives(lang)
+        val order = DlcPackOrder.load(packOrderPath())
+        writeLine(
+            writer,
+            buildJsonObject {
+                put("type", "pack_list")
+                put("ok", true)
+                putJsonArray("packs") { for (pack in packs) add(pack.toJson()) }
+                putStrings("order", order)
+            },
+        )
     }
 
     @Throws(IOException::class)
     private fun handlePackOrder(request: JsonObject, writer: BufferedWriter) {
-        val order = ArrayList<String>()
-        if (request.has("order") && request.get("order").isJsonArray) {
-            for (element in request.getAsJsonArray("order")) {
-                if (element.isJsonPrimitive && element.asJsonPrimitive.isString) {
-                    order.add(element.asString)
-                }
-            }
-        }
-        val ok = DlcPackOrder.save(packOrderPath(), order)
-        val response = JsonObject()
-        response.addProperty("type", "pack_order")
-        response.addProperty("ok", ok)
-        response.addProperty("message", if (ok) "saved" else "save_failed")
-        writeLine(writer, response)
+        val ok = DlcPackOrder.save(packOrderPath(), request.rawStringList("order"))
+        writeLine(
+            writer,
+            buildJsonObject {
+                put("type", "pack_order")
+                put("ok", ok)
+                put("message", if (ok) "saved" else "save_failed")
+            },
+        )
     }
 
     @Throws(IOException::class)
     private fun handlePackInstall(request: JsonObject, writer: BufferedWriter) {
-        val archivePath = if (request.has("archivePath")) request.get("archivePath").asString else ""
-        val result = installServerPack(archivePath)
-        val response = JsonObject()
-        response.addProperty("type", "pack_install")
-        response.addProperty("ok", result.ok)
-        response.addProperty("message", result.message)
-        writeLine(writer, response)
+        val result = installServerPack(request.stringOrNull("archivePath").orEmpty())
+        writeLine(
+            writer,
+            buildJsonObject {
+                put("type", "pack_install")
+                put("ok", result.ok)
+                put("message", result.message)
+            },
+        )
     }
 
     @Throws(IOException::class)
     private fun handlePackUninstall(request: JsonObject, writer: BufferedWriter) {
-        val identifier = if (request.has("identifier")) request.get("identifier").asString else ""
-        val result = uninstallServerPack(identifier)
-        val response = JsonObject()
-        response.addProperty("type", "pack_uninstall")
-        response.addProperty("ok", result.ok)
-        response.addProperty("message", result.message)
-        writeLine(writer, response)
+        val result = uninstallServerPack(request.stringOrNull("identifier").orEmpty())
+        writeLine(
+            writer,
+            buildJsonObject {
+                put("type", "pack_uninstall")
+                put("ok", result.ok)
+                put("message", result.message)
+            },
+        )
     }
 
     @Throws(IOException::class)
     private fun handlePackDelete(request: JsonObject, writer: BufferedWriter) {
-        val archivePath = if (request.has("archivePath")) request.get("archivePath").asString else ""
-        val result = deleteServerPack(archivePath)
-        val response = JsonObject()
-        response.addProperty("type", "pack_delete")
-        response.addProperty("ok", result.ok)
-        response.addProperty("message", result.message)
-        writeLine(writer, response)
+        val result = deleteServerPack(request.stringOrNull("archivePath").orEmpty())
+        writeLine(
+            writer,
+            buildJsonObject {
+                put("type", "pack_delete")
+                put("ok", result.ok)
+                put("message", result.message)
+            },
+        )
     }
 
     @Throws(IOException::class)
     private fun handlePackImport(request: JsonObject, writer: BufferedWriter) {
-        val root = DlcPlatformServices.gameDir()
-        val raw = if (request.has("path")) request.get("path").asString else ""
-        val target = safeResolve(root, raw)
-        val ok = target != null && Files.isRegularFile(target) && target.startsWith(packArchiveRoot())
-        val response = JsonObject()
-        response.addProperty("type", "pack_import")
-        response.addProperty("ok", ok)
-        response.addProperty("message", if (ok) "" else "invalid pack archive")
-        writeLine(writer, response)
+        val target = safeResolve(DlcPlatformServices.gameDir(), request.stringOrNull("path").orEmpty())
+        val ok = target != null && target.isRegularFile() && target.startsWith(packArchiveRoot())
+        writeLine(
+            writer,
+            buildJsonObject {
+                put("type", "pack_import")
+                put("ok", ok)
+                put("message", if (ok) "" else "invalid pack archive")
+            },
+        )
     }
 
     @Throws(IOException::class)
     private fun handlePackImportUrl(request: JsonObject, writer: BufferedWriter) {
-        val url = if (request.has("url")) request.get("url").asString else ""
-        val fileName = if (request.has("fileName")) request.get("fileName").asString else ""
+        val url = request.stringOrNull("url").orEmpty()
+        val fileName = request.stringOrNull("fileName").orEmpty()
         var ok = false
         var message = ""
         if (url.isBlank()) {
             message = "missing_url"
         } else {
             try {
-                val packRoot = packArchiveRoot()
-                Files.createDirectories(packRoot)
+                val packRoot = packArchiveRoot().also { it.createDirectories() }
                 val downloaded = DlcDownloadService.download(
-                    url,
-                    packRoot,
-                    fileName,
-                    null as DlcDownloadService.ProgressListener?,
-                    null as DlcDownloadService.CancelChecker?,
+                    url, packRoot, fileName, null as DlcDownloadService.ProgressListener?, null as DlcDownloadService.CancelChecker?,
                 )
-                ok = Files.isRegularFile(downloaded)
-                if (!ok) {
-                    message = "download_failed"
-                }
+                ok = downloaded.isRegularFile()
+                if (!ok) message = "download_failed"
             } catch (_: DlcDownloadService.DownloadCanceledException) {
                 message = "canceled"
             } catch (error: Exception) {
                 message = error.message ?: "download_failed"
             }
         }
-        val response = JsonObject()
-        response.addProperty("type", "pack_import_url")
-        response.addProperty("ok", ok)
-        response.addProperty("message", message)
-        writeLine(writer, response)
+        writeLine(
+            writer,
+            buildJsonObject {
+                put("type", "pack_import_url")
+                put("ok", ok)
+                put("message", message)
+            },
+        )
     }
 
     @Throws(IOException::class)
-    private fun handlePackApplyStart(request: JsonObject, writer: BufferedWriter) {
-        val order = readStringArray(request, "order")
-        val uninstallIdentifiers = readStringArray(request, "uninstallIdentifiers")
-        val installArchives = readStringArray(request, "installArchives")
-        val status = startPackApplyJob(order, uninstallIdentifiers, installArchives)
-        val response = JsonObject()
-        response.addProperty("type", "pack_apply_start")
-        response.addProperty("ok", true)
-        response.add("status", GSON.toJsonTree(status))
-        writeLine(writer, response)
-    }
-
-    @Throws(IOException::class)
-    private fun handlePackApplyStatus(writer: BufferedWriter) {
-        val response = JsonObject()
-        response.addProperty("type", "pack_apply_status")
-        response.add("status", GSON.toJsonTree(currentPackApplyStatus()))
-        writeLine(writer, response)
-    }
-
-    @Throws(IOException::class)
-    private fun handlePackApplyPause(writer: BufferedWriter) {
-        packApplyJob?.pause()
-        val response = JsonObject()
-        response.addProperty("type", "pack_apply_pause")
-        response.add("status", GSON.toJsonTree(currentPackApplyStatus()))
-        writeLine(writer, response)
-    }
-
-    @Throws(IOException::class)
-    private fun handlePackApplyResume(writer: BufferedWriter) {
-        packApplyJob?.resume()
-        val response = JsonObject()
-        response.addProperty("type", "pack_apply_resume")
-        response.add("status", GSON.toJsonTree(currentPackApplyStatus()))
-        writeLine(writer, response)
-    }
-
-    @Throws(IOException::class)
-    private fun handlePackApplyCancel(writer: BufferedWriter) {
-        packApplyJob?.cancel()
-        val response = JsonObject()
-        response.addProperty("type", "pack_apply_cancel")
-        response.add("status", GSON.toJsonTree(currentPackApplyStatus()))
-        writeLine(writer, response)
-    }
-
-    private fun startPackApplyJob(order: List<String>, uninstallIdentifiers: List<String>, installArchives: List<String>): DlcServerPackApplyStatus {
-        synchronized(PACK_APPLY_LOCK) {
-            val existing = packApplyJob
-            if (existing != null && existing.isRunning()) {
-                return existing.toStatus()
+    private fun handlePackApply(type: String, request: JsonObject, writer: BufferedWriter) {
+        val status = synchronized(packApplyLock) {
+            val current = packApplyJob
+            when (type) {
+                "pack_apply_start" -> if (current?.running != true) {
+                    val job = PackApplyJob(
+                        request.rawStringList("order"),
+                        request.rawStringList("uninstallIdentifiers"),
+                        request.rawStringList("installArchives"),
+                    )
+                    packApplyJob = job
+                    packOperations.launch { job.run() }
+                }
+                "pack_apply_pause" -> current?.pause()
+                "pack_apply_resume" -> current?.resume()
+                "pack_apply_cancel" -> current?.cancel()
             }
-            val job = PackApplyJob(order, uninstallIdentifiers, installArchives)
-            packApplyJob = job
-            Thread({ job.run() }, "dlc-server-pack-apply").apply {
-                isDaemon = true
-                start()
-            }
-            return job.toStatus()
+            packApplyJob?.toStatus() ?: DlcServerPackApplyStatus(finished = true, success = true, progress = 1f)
         }
-    }
-
-    private fun currentPackApplyStatus(): DlcServerPackApplyStatus {
-        return packApplyJob?.toStatus() ?: DlcServerPackApplyStatus().apply {
-            finished = true
-            success = true
-            totalCount = 0
-            completedCount = 0
-            progress = 1f
-        }
+        writeLine(
+            writer,
+            buildJsonObject {
+                put("type", type)
+                put("ok", true)
+                put("status", status.toJson())
+            },
+        )
     }
 
     private fun scanServerPackArchives(lang: String?): List<DlcServerPackInfo> {
         val packRoot = packArchiveRoot()
         try {
-            Files.createDirectories(packRoot)
+            packRoot.createDirectories()
         } catch (_: IOException) {
         }
         val installed = loadInstalledPacks()
-        val out = ArrayList<DlcServerPackInfo>()
-        try {
-            DlcPackArchive.findArchives(DlcConfig.getDlcRoot()).stream().use { stream ->
-                stream.filter(Files::isRegularFile)
-                    .filter { DlcPackArchive.isArchiveFileName(it.fileName.toString()) }
-                    .sorted(Comparator.comparing { it.fileName.toString().lowercase(Locale.ROOT) })
-                    .forEach { path ->
-                        inspectServerPackArchive(path, packRoot, installed, lang)?.let(out::add)
-                    }
-            }
+        val archives = try {
+            DlcPackArchive.findArchives(DlcConfig.getDlcRoot())
         } catch (_: Exception) {
+            return emptyList()
         }
-        return out
+        return archives.asSequence()
+            .filter { it.isRegularFile() && DlcPackArchive.isArchiveFileName(it.name) }
+            .sortedBy { it.name.lowercase() }
+            .mapNotNull { inspectServerPackArchive(it, packRoot, installed, lang) }
+            .toList()
     }
 
     private fun inspectServerPackArchive(archive: Path, packRoot: Path, installed: Map<String, DlcPackMeta>, lang: String?): DlcServerPackInfo? {
         var staging: Path? = null
         return try {
-            staging = DlcPackArchive.extractToStaging(archive, DlcConfig.getDlcRoot()).stagingDir
+            staging = DlcPackArchive.extractPreviewToStaging(archive, DlcConfig.getDlcRoot(), includeManifests = true).stagingDir
             val result = DlcPackPackage.inspect(staging)
-            if (!result.valid || result.pack == null) {
-                return null
-            }
+            if (!result.valid || result.pack == null) return null
             val pack = result.pack
-            val relative = packRoot.relativize(archive.toAbsolutePath().normalize()).toString().replace('\\', '/')
-            val info = DlcServerPackInfo()
-            info.archivePath = relative
-            info.orderKey = relative + "#" + pack.metadata.identifier + "@" + pack.metadata.version
-            info.fileName = archive.fileName.toString()
-            info.identifier = pack.metadata.identifier
-            info.version = pack.metadata.version
-            info.displayName = pack.metadata.resolveDisplayName(lang)
-            info.description = pack.metadata.resolveDescription(lang)
-            info.authors = ArrayList(pack.metadata.authors)
-            info.links = LinkedHashMap(pack.metadata.links)
-            info.iconBase64 = readPackIconBase64(pack.iconFile)
-            info.format = pack.format.name
-            val meta = installed[info.identifier]
-            info.installed = meta != null && info.version == meta.version
-            info.installedVersion = meta?.version ?: ""
-            info
+            val relative = packRoot.relativize(archive.toAbsolutePath().normalize()).invariantSeparatorsPathString
+            val metadata = pack.metadata
+            val meta = installed[metadata.identifier]
+            DlcServerPackInfo(
+                archivePath = relative,
+                orderKey = "$relative#${metadata.identifier}@${metadata.version}",
+                fileName = archive.name,
+                identifier = metadata.identifier,
+                version = metadata.version,
+                displayName = metadata.resolveDisplayName(lang),
+                description = metadata.resolveDescription(lang),
+                authors = metadata.authors.toList(),
+                links = metadata.links.toMap(),
+                iconBase64 = readPackIconBase64(pack.iconFile),
+                format = pack.format.name,
+                installed = meta != null && metadata.version == meta.version,
+                installedVersion = meta?.version.orEmpty(),
+            )
         } catch (_: Exception) {
             null
         } finally {
@@ -1042,29 +975,29 @@ object DlcServerService {
         cancelChecker: DlcDownloadService.CancelChecker? = null,
     ): UpdatePackActionResult {
         val archive = resolvePackArchive(archivePath)
-        if (archive == null || !Files.isRegularFile(archive)) {
-            return UpdatePackActionResult.fail("invalid pack archive")
-        }
+        if (archive == null || !archive.isRegularFile()) return UpdatePackActionResult.fail("invalid pack archive")
         var staging: Path? = null
         return try {
+            DlcDownloadService.checkCanceled(cancelChecker)
             staging = DlcPackArchive.extractToStaging(archive, DlcConfig.getDlcRoot()).stagingDir
             val result = DlcPackPackage.inspect(staging)
-            if (!result.valid || result.pack == null) {
-                return UpdatePackActionResult.fail(result.error ?: "invalid DLC Pack")
-            }
+            DlcDownloadService.checkCanceled(cancelChecker)
+            if (!result.valid || result.pack == null) return UpdatePackActionResult.fail(result.error ?: "invalid DLC Pack")
             val installer = DlcPackInstaller(DlcPaths.gameDir(), DlcConfig.getDlcRoot())
             val precheck = installer.precheck(result.pack)
-            if (precheck.hasBlockingIssues()) {
-                return UpdatePackActionResult.fail(describePackPrecheck(precheck))
-            }
-            val replace = loadInstalledPacks().containsKey(result.pack.metadata.identifier)
+            if (precheck.hasBlockingIssues()) return UpdatePackActionResult.fail(describePackPrecheck(precheck))
+            val replace = metadataContainsPack(result.pack.metadata.identifier)
             val options = if (precheck.requiresRuntimeConfirmation()) {
                 DlcPackInstaller.InstallOptions.applyConfirmedRuntimeChanges()
             } else {
                 DlcPackInstaller.InstallOptions.strict()
             }.withProgressListener(progressListener).withCancelChecker(cancelChecker)
+            DlcDownloadService.checkCanceled(cancelChecker)
             installer.install(result.pack, replace, options)
             UpdatePackActionResult.ok("installed")
+        } catch (error: DlcDownloadService.DownloadCanceledException) {
+            if (cancelChecker != null) throw error
+            UpdatePackActionResult.fail(error.message ?: "canceled")
         } catch (error: Exception) {
             UpdatePackActionResult.fail(error.message ?: error.javaClass.simpleName)
         } finally {
@@ -1072,10 +1005,10 @@ object DlcServerService {
         }
     }
 
+    private fun metadataContainsPack(identifier: String): Boolean = loadInstalledPacks().containsKey(identifier)
+
     private fun uninstallServerPack(identifier: String?, progressListener: DlcPackInstaller.ProgressListener? = null): UpdatePackActionResult {
-        if (identifier.isNullOrBlank()) {
-            return UpdatePackActionResult.fail("missing identifier")
-        }
+        if (identifier.isNullOrBlank()) return UpdatePackActionResult.fail("missing identifier")
         return try {
             DlcPackInstaller(DlcPaths.gameDir(), DlcConfig.getDlcRoot()).uninstall(identifier, progressListener)
             UpdatePackActionResult.ok("uninstalled")
@@ -1086,74 +1019,54 @@ object DlcServerService {
 
     private fun deleteServerPack(archivePath: String?): UpdatePackActionResult {
         val archive = resolvePackArchive(archivePath)
-        if (archive == null || !Files.isRegularFile(archive)) {
-            return UpdatePackActionResult.fail("invalid pack archive")
-        }
+        if (archive == null || !archive.isRegularFile()) return UpdatePackActionResult.fail("invalid pack archive")
         var identifier: String? = null
         var staging: Path? = null
         try {
             staging = DlcPackArchive.extractToStaging(archive, DlcConfig.getDlcRoot()).stagingDir
             val result = DlcPackPackage.inspect(staging)
-            if (result.valid && result.pack != null) {
-                identifier = result.pack.metadata.identifier
-            }
+            if (result.valid && result.pack != null) identifier = result.pack.metadata.identifier
         } catch (_: Exception) {
         } finally {
             DlcPackArchive.deleteRecursive(staging)
         }
         return try {
             if (!identifier.isNullOrBlank()) {
-                val installed = DlcPackMeta.load(DlcConfig.getDlcRoot().resolve("tmp").resolve("pack").resolve(identifier).resolve("meta.dc"))
-                if (installed != null) {
-                    DlcPackInstaller(DlcPaths.gameDir(), DlcConfig.getDlcRoot()).uninstall(identifier)
-                }
+                val installed = DlcPackMeta.load(DlcConfig.getDlcRoot().resolve("tmp/pack/$identifier/meta.dc"))
+                if (installed != null) DlcPackInstaller(DlcPaths.gameDir(), DlcConfig.getDlcRoot()).uninstall(identifier)
             }
-            Files.deleteIfExists(archive)
+            archive.deleteIfExists()
             UpdatePackActionResult.ok("deleted")
         } catch (error: Exception) {
             UpdatePackActionResult.fail(error.message ?: error.javaClass.simpleName)
         }
     }
 
-    private fun loadInstalledPacks(): Map<String, DlcPackMeta> {
-        val root = DlcConfig.getDlcRoot().resolve("tmp").resolve("pack")
-        val out = HashMap<String, DlcPackMeta>()
-        if (!Files.isDirectory(root)) {
-            return out
-        }
+    private fun loadInstalledPacks(): Map<String, DlcPackMeta> = buildMap {
+        val root = DlcConfig.getDlcRoot().resolve("tmp/pack")
+        if (!root.isDirectory()) return@buildMap
         try {
-            Files.list(root).use { stream ->
-                stream.filter(Files::isDirectory).forEach { dir ->
-                    val meta = DlcPackMeta.load(dir.resolve("meta.dc"))
-                    if (meta != null && !meta.identifier.isNullOrBlank()) {
-                        out[meta.identifier] = meta
-                    }
+            root.useDirectoryEntries { paths ->
+                for (dir in paths) {
+                    if (!dir.isDirectory()) continue
+                    val meta = DlcPackMeta.load(dir.resolve("meta.dc")) ?: continue
+                    if (!meta.identifier.isNullOrBlank()) put(meta.identifier, meta)
                 }
             }
         } catch (_: IOException) {
         }
-        return out
     }
 
-    private fun packArchiveRoot(): Path {
-        return DlcConfig.getDlcRoot().resolve("pack").toAbsolutePath().normalize()
-    }
+    private fun packArchiveRoot(): Path =
+        DlcConfig.getDlcRoot().resolve("pack").toAbsolutePath().normalize()
 
-    private fun packOrderPath(): Path {
-        return DlcPaths.migrateLegacyConfigFile("order.dc")
-    }
+    private fun packOrderPath(): Path =
+        DlcPaths.migrateLegacyConfigFile("order.dc")
 
     private fun readPackIconBase64(iconFile: Path?): String? {
-        if (iconFile == null || !Files.isRegularFile(iconFile)) {
-            return null
-        }
+        if (iconFile == null || !iconFile.isRegularFile()) return null
         return try {
-            val size = Files.size(iconFile)
-            if (size <= 0L || size > 1024L * 1024L) {
-                null
-            } else {
-                Base64.getEncoder().encodeToString(Files.readAllBytes(iconFile))
-            }
+            if (iconFile.fileSize() in 1L..1_048_576L) Base64.getEncoder().encodeToString(iconFile.readBytes()) else null
         } catch (_: IOException) {
             null
         }
@@ -1166,87 +1079,62 @@ object DlcServerService {
             val downloaded = DlcConfig.getDlcRoot().resolve("downloaded/DLCs").toAbsolutePath().normalize()
             val target = local.resolve(archivePath).toAbsolutePath().normalize()
             if (target.startsWith(local) || target.startsWith(downloaded)) target else null
-        } catch (_: java.nio.file.InvalidPathException) { null }
+        } catch (_: java.nio.file.InvalidPathException) {
+            null
+        }
     }
 
     private fun describePackPrecheck(precheck: DlcPackInstaller.PrecheckResult): String {
-        val lines = ArrayList<String>()
-        if (precheck.incompatibleVersions.isNotEmpty()) {
-            lines.add("incompatible: " + precheck.incompatibleVersions.joinToString(", "))
-        }
-        if (precheck.missingDependencies.isNotEmpty()) {
-            lines.add("missing dependencies: " + precheck.missingDependencies.joinToString(", "))
-        }
-        if (precheck.dlcToEnable.isNotEmpty()) {
-            lines.add("enable DLC: " + precheck.dlcToEnable.joinToString(", "))
-        }
-        if (precheck.presetsToEnable.isNotEmpty()) {
-            lines.add("enable presets: " + precheck.presetsToEnable.joinToString(", "))
-        }
-        if (precheck.dlcToDisable.isNotEmpty()) {
-            lines.add("disable DLC: " + precheck.dlcToDisable.joinToString(", "))
-        }
-        if (precheck.presetsToDisable.isNotEmpty()) {
-            lines.add("disable presets: " + precheck.presetsToDisable.joinToString(", "))
+        val lines = buildList {
+            if (precheck.incompatibleVersions.isNotEmpty()) add("incompatible: " + precheck.incompatibleVersions.joinToString(", "))
+            if (precheck.missingDependencies.isNotEmpty()) add("missing dependencies: " + precheck.missingDependencies.joinToString(", "))
+            if (precheck.dlcToEnable.isNotEmpty()) add("enable DLC: " + precheck.dlcToEnable.joinToString(", "))
+            if (precheck.presetsToEnable.isNotEmpty()) add("enable presets: " + precheck.presetsToEnable.joinToString(", "))
+            if (precheck.dlcToDisable.isNotEmpty()) add("disable DLC: " + precheck.dlcToDisable.joinToString(", "))
+            if (precheck.presetsToDisable.isNotEmpty()) add("disable presets: " + precheck.presetsToDisable.joinToString(", "))
         }
         return if (lines.isEmpty()) "precheck failed" else lines.joinToString("; ")
     }
 
     @Throws(IOException::class)
     private fun handlePushInit(request: JsonObject, writer: BufferedWriter): PushState? {
-        val id = if (request.has("id")) request.get("id").asString else null
-        val mode = if (request.has("mode")) request.get("mode").asString else "overwrite"
-        val targets = readStringArray(request, "targets")
-        val paths = readStringArray(request, "paths")
-        val dlcRoot = DlcConfig.getDlcRoot()
-        val tempDir = DlcTmpPaths.resolve(dlcRoot, "server_ops")
+        val id = request.stringOrNull("id")
+        val mode = request.stringOrNull("mode") ?: "overwrite"
+        val targets = request.rawStringList("targets")
+        val paths = request.rawStringList("paths")
+        val tempDir = DlcTmpPaths.resolve(DlcConfig.getDlcRoot(), "server_ops")
         if (tempDir == null) {
             writeError(writer, "missing temp dir")
             return null
         }
         try {
-            Files.createDirectories(tempDir)
+            tempDir.createDirectories()
         } catch (_: IOException) {
         }
-        val tempFile = tempDir.resolve("push_$id.bin")
-        val state = PushState(id, mode, targets, paths, tempFile)
-        val response = JsonObject()
-        response.addProperty("type", "push_init")
-        response.addProperty("ok", true)
-        writeLine(writer, response)
+        val state = PushState(id, mode, targets, paths, tempDir.resolve("push_$id.bin"))
+        writeLine(writer, buildJsonObject { put("type", "push_init"); put("ok", true) })
         return state
     }
 
     @Throws(IOException::class)
-    private fun handlePushChunk(request: JsonObject, state: PushState?, writer: BufferedWriter) {
-        if (state == null) {
-            return
-        }
-        val id = if (request.has("id")) request.get("id").asString else null
-        if (id == null || id != state.id) {
-            return
-        }
-        val data = if (request.has("data")) request.get("data").asString else null
-        if (data.isNullOrBlank()) {
-            return
-        }
+    private fun handlePushChunk(request: JsonObject, state: PushState?) {
+        if (state == null) return
+        val id = request.stringOrNull("id")
+        if (id == null || id != state.id) return
+        val data = request.stringOrNull("data")
+        if (data.isNullOrBlank()) return
         val bytes = Base64.getDecoder().decode(data)
-        Files.write(state.tempFile, bytes, StandardOpenOption.CREATE, StandardOpenOption.APPEND)
+        state.tempFile.outputStream(StandardOpenOption.CREATE, StandardOpenOption.APPEND).use { it.write(bytes) }
     }
 
     @Throws(IOException::class)
     private fun handlePushFinish(state: PushState?, writer: BufferedWriter) {
         val ok = state != null && applyPushZip(state)
-        val response = JsonObject()
-        response.addProperty("type", "push_finish")
-        response.addProperty("ok", ok)
-        writeLine(writer, response)
+        writeLine(writer, buildJsonObject { put("type", "push_finish"); put("ok", ok) })
     }
 
     private fun applyPushZip(state: PushState): Boolean {
-        if (!Files.exists(state.tempFile)) {
-            return false
-        }
+        if (!state.tempFile.exists()) return false
         val dlcRoot = DlcConfig.getDlcRoot()
         val configDir = DlcPlatformServices.configDir().resolve("dlc_manager")
         val gameDir = DlcPlatformServices.gameDir()
@@ -1257,8 +1145,8 @@ object DlcServerService {
         val mode = state.mode ?: "overwrite"
         try {
             DlcServerOps.begin(dlcRoot, gameDir, "push").use { op ->
-                Files.createDirectories(configDir)
-                Files.newInputStream(state.tempFile).use { input ->
+                configDir.createDirectories()
+                state.tempFile.inputStream().use { input ->
                     ZipInputStream(input).use { zip ->
                         var entry = zip.nextEntry
                         while (entry != null) {
@@ -1272,20 +1160,15 @@ object DlcServerService {
                             var relativeName: String? = null
                             if (includeDlc && name.startsWith("dlc/")) {
                                 targetRoot = dlcRoot
-                                relativeName = name.substring("dlc/".length)
+                                relativeName = name.removePrefix("dlc/")
                             } else if (includeConfig && name.startsWith("config/")) {
                                 targetRoot = configDir
-                                relativeName = name.substring("config/".length)
+                                relativeName = name.removePrefix("config/")
                             } else if (includeFiles && name.startsWith("root/")) {
                                 targetRoot = gameDir
-                                relativeName = name.substring("root/".length)
+                                relativeName = name.removePrefix("root/")
                             }
-                            if (targetRoot == null || relativeName.isNullOrBlank()) {
-                                zip.closeEntry()
-                                entry = zip.nextEntry
-                                continue
-                            }
-                            val target = safeResolve(targetRoot, relativeName)
+                            val target = if (targetRoot == null || relativeName.isNullOrBlank()) null else safeResolve(targetRoot, relativeName)
                             if (target == null) {
                                 zip.closeEntry()
                                 entry = zip.nextEntry
@@ -1293,14 +1176,14 @@ object DlcServerService {
                             }
                             if (entry.isDirectory) {
                                 try {
-                                    Files.createDirectories(target)
+                                    target.createDirectories()
                                 } catch (_: IOException) {
                                 }
                                 zip.closeEntry()
                                 entry = zip.nextEntry
                                 continue
                             }
-                            val exists = Files.exists(target)
+                            val exists = target.exists()
                             if (exists && "diff".equals(mode, ignoreCase = true)) {
                                 drainEntry(zip)
                                 op.log("SKIP ${op.displayPath(target)}")
@@ -1308,11 +1191,9 @@ object DlcServerService {
                                 entry = zip.nextEntry
                                 continue
                             }
-                            if (exists) {
-                                op.backupIfExists(target)
-                            }
+                            if (exists) op.backupIfExists(target)
                             try {
-                                Files.createDirectories(target.parent)
+                                target.ensureParentDirectories()
                                 writeEntry(zip, target)
                                 op.log("WRITE ${op.displayPath(target)}")
                             } catch (_: IOException) {
@@ -1326,119 +1207,91 @@ object DlcServerService {
         } catch (_: IOException) {
             return false
         } finally {
-            try {
-                Files.deleteIfExists(state.tempFile)
-            } catch (_: IOException) {
-            }
+            state.tempFile.deleteTreeQuietly()
         }
         return true
     }
 
     @Throws(IOException::class)
     private fun handleFileList(request: JsonObject, writer: BufferedWriter) {
-        val root = DlcPlatformServices.gameDir()
-        val raw = if (request.has("path")) request.get("path").asString else ""
-        val target = safeResolve(root, raw)
+        val raw = request.stringOrNull("path").orEmpty()
+        val target = safeResolve(DlcPlatformServices.gameDir(), raw)
         if (target == null) {
             writeError(writer, "invalid path")
             return
         }
-        val entries = JsonArray()
-        if (Files.exists(target) && Files.isDirectory(target)) {
-            try {
-                Files.list(target).use { stream ->
-                    stream.forEach { path ->
-                        val entry = JsonObject()
-                        entry.addProperty("name", path.fileName.toString())
-                        entry.addProperty("dir", Files.isDirectory(path))
-                        try {
-                            entry.addProperty("size", if (Files.isDirectory(path)) 0L else Files.size(path))
-                        } catch (_: IOException) {
-                            entry.addProperty("size", 0L)
-                        }
-                        try {
-                            entry.addProperty("modified", Files.getLastModifiedTime(path).toMillis())
-                        } catch (_: IOException) {
-                            entry.addProperty("modified", 0L)
-                        }
-                        entries.add(entry)
-                    }
+        val entries = try {
+            target.listDirectoryEntriesOrEmpty().map { path ->
+                val isDir = path.isDirectory()
+                val size = if (isDir) 0L else runCatching { path.fileSize() }.getOrDefault(0L)
+                val modified = runCatching { path.getLastModifiedTime().toMillis() }.getOrDefault(0L)
+                buildJsonObject {
+                    put("name", path.name)
+                    put("dir", isDir)
+                    put("size", size)
+                    put("modified", modified)
                 }
-            } catch (_: IOException) {
             }
+        } catch (_: IOException) {
+            emptyList()
         }
-        val response = JsonObject()
-        response.addProperty("type", "file_list")
-        response.addProperty("ok", true)
-        response.addProperty("path", raw)
-        response.add("entries", entries)
-        writeLine(writer, response)
+        writeLine(
+            writer,
+            buildJsonObject {
+                put("type", "file_list")
+                put("ok", true)
+                put("path", raw)
+                putJsonArray("entries") { for (entry in entries) add(entry) }
+            },
+        )
     }
 
     @Throws(IOException::class)
     private fun handleFileDelete(request: JsonObject, writer: BufferedWriter) {
         val root = DlcPlatformServices.gameDir()
-        val raw = if (request.has("path")) request.get("path").asString else ""
-        val target = safeResolve(root, raw)
-        if (target == null || !Files.exists(target)) {
+        val target = safeResolve(root, request.stringOrNull("path").orEmpty())
+        if (target == null || !target.exists()) {
             writeError(writer, "invalid path")
             return
         }
-        val dlcRoot = DlcConfig.getDlcRoot()
-        DlcServerOps.begin(dlcRoot, root, "delete").use { op ->
+        DlcServerOps.begin(DlcConfig.getDlcRoot(), root, "delete").use { op ->
             op.backupIfExists(target)
             op.deleteRecursive(target)
-            val response = JsonObject()
-            response.addProperty("type", "file_delete")
-            response.addProperty("ok", true)
-            writeLine(writer, response)
+            writeLine(writer, buildJsonObject { put("type", "file_delete"); put("ok", true) })
         }
     }
 
     @Throws(IOException::class)
     private fun handleFileUploadInit(request: JsonObject, writer: BufferedWriter): UploadState? {
-        val id = if (request.has("id")) request.get("id").asString else null
-        val raw = if (request.has("path")) request.get("path").asString else ""
-        val root = DlcPlatformServices.gameDir()
-        val target = safeResolve(root, raw)
+        val id = request.stringOrNull("id")
+        val target = safeResolve(DlcPlatformServices.gameDir(), request.stringOrNull("path").orEmpty())
         if (target == null) {
             writeError(writer, "invalid path")
             return null
         }
-        val dlcRoot = DlcConfig.getDlcRoot()
-        val tempDir = DlcTmpPaths.resolve(dlcRoot, "server_ops")
+        val tempDir = DlcTmpPaths.resolve(DlcConfig.getDlcRoot(), "server_ops")
         if (tempDir == null) {
             writeError(writer, "missing temp dir")
             return null
         }
         try {
-            Files.createDirectories(tempDir)
+            tempDir.createDirectories()
         } catch (_: IOException) {
         }
-        val tempFile = tempDir.resolve("upload_$id.bin")
-        val state = UploadState(id, tempFile, target)
-        val response = JsonObject()
-        response.addProperty("type", "file_upload_init")
-        response.addProperty("ok", true)
-        writeLine(writer, response)
+        val state = UploadState(id, tempDir.resolve("upload_$id.bin"), target)
+        writeLine(writer, buildJsonObject { put("type", "file_upload_init"); put("ok", true) })
         return state
     }
 
     @Throws(IOException::class)
-    private fun handleFileUploadChunk(request: JsonObject, state: UploadState?, writer: BufferedWriter) {
-        if (state == null) {
-            return
-        }
-        val id = if (request.has("id")) request.get("id").asString else null
-        if (id == null || id != state.id) {
-            return
-        }
-        val data = if (request.has("data")) request.get("data").asString else null
-        if (data.isNullOrBlank()) {
-            return
-        }
+    private fun handleFileUploadChunk(request: JsonObject, state: UploadState?) {
+        if (state == null) return
+        val id = request.stringOrNull("id")
+        if (id == null || id != state.id) return
+        val data = request.stringOrNull("data")
+        if (data.isNullOrBlank()) return
         val bytes = Base64.getDecoder().decode(data)
-        Files.write(state.tempFile, bytes, StandardOpenOption.CREATE, StandardOpenOption.APPEND)
+        state.tempFile.outputStream(StandardOpenOption.CREATE, StandardOpenOption.APPEND).use { it.write(bytes) }
     }
 
     @Throws(IOException::class)
@@ -1446,15 +1299,12 @@ object DlcServerService {
         var ok = false
         if (state != null) {
             val root = DlcPlatformServices.gameDir()
-            val dlcRoot = DlcConfig.getDlcRoot()
             try {
-                DlcServerOps.begin(dlcRoot, root, "upload").use { op ->
+                DlcServerOps.begin(DlcConfig.getDlcRoot(), root, "upload").use { op ->
                     val target = state.targetPath
-                    if (Files.exists(target)) {
-                        op.backupIfExists(target)
-                    }
-                    Files.createDirectories(target.parent)
-                    Files.move(state.tempFile, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                    if (target.exists()) op.backupIfExists(target)
+                    target.ensureParentDirectories()
+                    state.tempFile.moveTo(target, overwrite = true)
                     op.log("UPLOAD ${op.displayPath(target)}")
                     ok = true
                 }
@@ -1462,27 +1312,23 @@ object DlcServerService {
                 ok = false
             } finally {
                 try {
-                    Files.deleteIfExists(state.tempFile)
+                    state.tempFile.deleteIfExists()
                 } catch (_: IOException) {
                 }
             }
         }
-        val response = JsonObject()
-        response.addProperty("type", "file_upload_finish")
-        response.addProperty("ok", ok)
-        writeLine(writer, response)
+        writeLine(writer, buildJsonObject { put("type", "file_upload_finish"); put("ok", ok) })
     }
 
     @Throws(IOException::class)
     private fun handleFileDownload(request: JsonObject, writer: BufferedWriter) {
         val root = DlcPlatformServices.gameDir()
-        val raw = if (request.has("path")) request.get("path").asString else ""
-        val target = safeResolve(root, raw)
-        if (target == null || !Files.exists(target)) {
+        val target = safeResolve(root, request.stringOrNull("path").orEmpty())
+        if (target == null || !target.exists()) {
             writeError(writer, "invalid path")
             return
         }
-        val isDir = Files.isDirectory(target)
+        val isDir = target.isDirectory()
         val dlcRoot = DlcConfig.getDlcRoot()
         var sendFile = target
         var tempZip: Path? = null
@@ -1493,7 +1339,7 @@ object DlcServerService {
                 return
             }
             try {
-                Files.createDirectories(tempDir)
+                tempDir.createDirectories()
             } catch (_: IOException) {
             }
             tempZip = tempDir.resolve("download_${System.currentTimeMillis()}.zip")
@@ -1506,7 +1352,7 @@ object DlcServerService {
             }
         }
         val size = try {
-            Files.size(sendFile)
+            sendFile.fileSize()
         } catch (_: IOException) {
             writeError(writer, "invalid path")
             return
@@ -1514,63 +1360,49 @@ object DlcServerService {
         DlcServerOps.begin(dlcRoot, root, "download").use { op ->
             op.log("DOWNLOAD ${op.displayPath(target)}")
         }
-        val init = JsonObject()
-        init.addProperty("type", "file_download_init")
-        init.addProperty("ok", true)
-        init.addProperty("name", target.fileName.toString())
-        init.addProperty("size", size)
-        init.addProperty("dir", isDir)
-        writeLine(writer, init)
+        writeLine(
+            writer,
+            buildJsonObject {
+                put("type", "file_download_init")
+                put("ok", true)
+                put("name", target.name)
+                put("size", size)
+                put("dir", isDir)
+            },
+        )
         try {
-            Files.newInputStream(sendFile).use { input ->
+            sendFile.inputStream().use { input ->
                 val buffer = ByteArray(FILE_CHUNK_SIZE)
                 var len = input.read(buffer)
                 while (len >= 0) {
-                    val chunk = JsonObject()
-                    chunk.addProperty("type", "file_download_chunk")
-                    val data = Base64.getEncoder()
-                        .encodeToString(if (len == buffer.size) buffer else Arrays.copyOf(buffer, len))
-                    chunk.addProperty("data", data)
-                    writeLine(writer, chunk)
+                    val data = Base64.getEncoder().encodeToString(if (len == buffer.size) buffer else buffer.copyOf(len))
+                    writeLine(writer, buildJsonObject { put("type", "file_download_chunk"); put("data", data) })
                     len = input.read(buffer)
                 }
             }
         } catch (_: IOException) {
         } finally {
-            if (tempZip != null) {
-                try {
-                    Files.deleteIfExists(tempZip)
-                } catch (_: IOException) {
-                }
-            }
+            tempZip?.deleteTreeQuietly()
         }
-        val finish = JsonObject()
-        finish.addProperty("type", "file_download_finish")
-        finish.addProperty("ok", true)
-        writeLine(writer, finish)
+        writeLine(writer, buildJsonObject { put("type", "file_download_finish"); put("ok", true) })
     }
 
+    @OptIn(ExperimentalPathApi::class)
     @Throws(IOException::class)
     private fun zipDirectory(sourceDir: Path, zipPath: Path) {
-        zipPath.toAbsolutePath().normalize().parent?.let { Files.createDirectories(it) }
-        ZipOutputStream(Files.newOutputStream(zipPath)).use { zip ->
-            Files.walk(sourceDir).use { stream ->
-                stream.filter { path -> !Files.isDirectory(path) }.forEach { path ->
-                    val relative = sourceDir.relativize(path)
-                    val entry = ZipEntry(relative.toString().replace("\\", "/"))
-                    try {
-                        Files.newInputStream(path).use { input ->
-                            zip.putNextEntry(entry)
-                            val buffer = ByteArray(FILE_CHUNK_SIZE)
-                            var len = input.read(buffer)
-                            while (len >= 0) {
-                                zip.write(buffer, 0, len)
-                                len = input.read(buffer)
-                            }
-                            zip.closeEntry()
-                        }
-                    } catch (_: IOException) {
+        zipPath.toAbsolutePath().normalize().ensureParentDirectories()
+        ZipOutputStream(zipPath.outputStream()).use { zip ->
+            for (path in sourceDir.walk()) {
+                if (path.isDirectory()) continue
+                val relative = sourceDir.relativize(path).invariantSeparatorsPathString
+                val entry = ZipEntry(relative)
+                try {
+                    path.inputStream().use { input ->
+                        zip.putNextEntry(entry)
+                        input.copyTo(zip, FILE_CHUNK_SIZE)
+                        zip.closeEntry()
                     }
+                } catch (_: IOException) {
                 }
             }
         }
@@ -1578,73 +1410,78 @@ object DlcServerService {
 
     @Throws(IOException::class)
     private fun handleRconGet(writer: BufferedWriter) {
-        val response = JsonObject()
-        response.addProperty("type", "rcon_get")
-        response.addProperty("ok", true)
-        response.addProperty("host", DlcConfig.getServerRconHost())
-        response.addProperty("port", DlcConfig.getServerRconPort())
-        response.addProperty("password", DlcConfig.getServerRconPassword())
-        writeLine(writer, response)
+        writeLine(
+            writer,
+            buildJsonObject {
+                put("type", "rcon_get")
+                put("ok", true)
+                putIfNotNull("host", DlcConfig.getServerRconHost())
+                put("port", DlcConfig.getServerRconPort())
+                putIfNotNull("password", DlcConfig.getServerRconPassword())
+            },
+        )
     }
 
     @Throws(IOException::class)
     private fun handleRconInfo(writer: BufferedWriter) {
         val info = DlcServerProperties.readRconInfo()
-        val response = JsonObject()
-        response.addProperty("type", "rcon_info")
-        response.addProperty("ok", true)
-        response.addProperty("enabled", info.enabled)
-        response.addProperty("port", info.port)
-        response.addProperty("passwordSet", info.passwordSet)
-        writeLine(writer, response)
+        writeLine(
+            writer,
+            buildJsonObject {
+                put("type", "rcon_info")
+                put("ok", true)
+                put("enabled", info.enabled)
+                put("port", info.port)
+                put("passwordSet", info.passwordSet)
+            },
+        )
     }
 
     @Throws(IOException::class)
     private fun handleRconSet(request: JsonObject, writer: BufferedWriter) {
-        val host = if (request.has("host")) request.get("host").asString else ""
-        val port = if (request.has("port")) request.get("port").asInt else DlcConfig.getServerRconPort()
-        val password = if (request.has("password")) request.get("password").asString else ""
+        val host = request.stringOrNull("host").orEmpty()
+        val port = request.intOrNull("port") ?: DlcConfig.getServerRconPort()
+        val password = request.stringOrNull("password").orEmpty()
         DlcConfig.setServerRconHost(host)
         DlcConfig.setServerRconPort(port)
         DlcConfig.setServerRconPassword(password)
         DlcConfig.saveServer()
-        val response = JsonObject()
-        response.addProperty("type", "rcon_set")
-        response.addProperty("ok", true)
-        writeLine(writer, response)
+        writeLine(writer, buildJsonObject { put("type", "rcon_set"); put("ok", true) })
     }
 
     @Throws(IOException::class)
     private fun handleConfigGet(writer: BufferedWriter) {
-        val response = JsonObject()
-        response.addProperty("type", "config_get")
-        response.addProperty("ok", true)
-        response.add("config", DlcConfig.buildServerConfigJson())
-        writeLine(writer, response)
+        writeLine(
+            writer,
+            buildJsonObject {
+                put("type", "config_get")
+                put("ok", true)
+                put("config", DlcConfig.buildServerConfig().toKxJsonObject())
+            },
+        )
     }
 
     @Throws(IOException::class)
     private fun handleConfigSet(request: JsonObject, writer: BufferedWriter) {
-        var ok = false
-        if (request.has("config") && request.get("config").isJsonObject) {
-            val config = request.getAsJsonObject("config")
-            DlcConfig.applySharedConfigJson(config)
-            DlcConfig.applyServerConfigJson(config)
+        val config = request.objOrNull("config")
+        val ok = if (config != null) {
+            val dcConfig = config.toDcObject()
+            DlcConfig.applySharedConfig(dcConfig)
+            DlcConfig.applyServerConfig(dcConfig)
             DlcConfig.saveShared()
             DlcConfig.saveServer()
-            ok = true
+            true
+        } else {
+            false
         }
-        val response = JsonObject()
-        response.addProperty("type", "config_set")
-        response.addProperty("ok", ok)
-        writeLine(writer, response)
+        writeLine(writer, buildJsonObject { put("type", "config_set"); put("ok", ok) })
     }
 
     @Throws(IOException::class)
     private fun handleRconExec(request: JsonObject, writer: BufferedWriter) {
-        val command = if (request.has("command")) request.get("command").asString else ""
+        val command = request.stringOrNull("command").orEmpty()
         var message: String?
-        var ok = false
+        var ok: Boolean
         val host = DlcConfig.getServerRconHost()
         val password = DlcConfig.getServerRconPassword()
         val port = DlcConfig.getServerRconPort()
@@ -1655,11 +1492,14 @@ object DlcServerService {
             ok = executeServerCommand(command)
             message = if (ok) "ok" else "failed"
         }
-        val response = JsonObject()
-        response.addProperty("type", "rcon_exec")
-        response.addProperty("ok", ok)
-        response.addProperty("message", message ?: "")
-        writeLine(writer, response)
+        writeLine(
+            writer,
+            buildJsonObject {
+                put("type", "rcon_exec")
+                put("ok", ok)
+                put("message", message.orEmpty())
+            },
+        )
     }
 
     @Throws(IOException::class)
@@ -1671,39 +1511,24 @@ object DlcServerService {
             server.halt(false)
             ok = true
         }
-        val response = JsonObject()
-        response.addProperty("type", "server_restart")
-        response.addProperty("ok", ok)
-        writeLine(writer, response)
+        writeLine(writer, buildJsonObject { put("type", "server_restart"); put("ok", ok) })
     }
 
-    private fun executeServerCommand(command: String): Boolean {
-        return DlcServerCompat.executeCommand(currentServer, command)
-    }
+    private fun executeServerCommand(command: String): Boolean =
+        DlcServerCompat.executeCommand(currentServer, command)
 
     private fun safeResolve(root: Path?, raw: String?): Path? {
-        if (root == null) {
-            return null
-        }
-        val value = (raw ?: "").replace('\\', '/')
-        var resolved = if (value.isBlank()) root else root.resolve(value)
-        resolved = resolved.normalize()
-        if (!resolved.startsWith(root.normalize())) {
-            return null
-        }
-        return resolved
+        if (root == null) return null
+        val value = raw.orEmpty().replace('\\', '/')
+        val resolved = (if (value.isBlank()) root else root.resolve(value)).normalize()
+        return resolved.takeIf { it.startsWith(root.normalize()) }
     }
 
     @Throws(IOException::class)
     private fun writeEntry(zip: InputStream, target: Path) {
-        target.toAbsolutePath().normalize().parent?.let { Files.createDirectories(it) }
-        Files.newOutputStream(target, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING).use { output ->
-            val buffer = ByteArray(8192)
-            var len = zip.read(buffer)
-            while (len > 0) {
-                output.write(buffer, 0, len)
-                len = zip.read(buffer)
-            }
+        target.toAbsolutePath().normalize().ensureParentDirectories()
+        target.outputStream(StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING).use { output ->
+            zip.copyTo(output, 8192)
         }
     }
 
@@ -1716,16 +1541,19 @@ object DlcServerService {
 
     @Throws(IOException::class)
     private fun writeError(writer: BufferedWriter, message: String) {
-        val response = JsonObject()
-        response.addProperty("type", "error")
-        response.addProperty("ok", false)
-        response.addProperty("message", message)
-        writeLine(writer, response)
+        writeLine(
+            writer,
+            buildJsonObject {
+                put("type", "error")
+                put("ok", false)
+                put("message", message)
+            },
+        )
     }
 
     @Throws(IOException::class)
     private fun writeLine(writer: BufferedWriter, obj: JsonObject) {
-        writer.write(GSON.toJson(obj))
+        writer.write(obj.toJsonString())
         writer.newLine()
         writer.flush()
     }
@@ -1733,13 +1561,10 @@ object DlcServerService {
     private class PushState(
         val id: String?,
         val mode: String?,
-        targets: List<String>?,
-        paths: List<String>?,
+        val targets: List<String>,
+        val paths: List<String>,
         val tempFile: Path,
-    ) {
-        val targets: List<String> = targets ?: emptyList()
-        val paths: List<String> = paths ?: emptyList()
-    }
+    )
 
     private class UploadState(
         val id: String?,
@@ -1752,171 +1577,102 @@ object DlcServerService {
         private val uninstallIdentifiers: List<String>,
         private val installArchives: List<String>,
     ) {
-        private val cancelRequested = AtomicBoolean(false)
-        private val pauseRequested = AtomicBoolean(false)
-        private val pauseLock = ReentrantLock()
-        private val pauseChanged = pauseLock.newCondition()
-        @Volatile private var running = true
-        @Volatile private var finished = false
-        @Volatile private var success = false
-        @Volatile private var canceled = false
-        @Volatile private var paused = false
-        @Volatile private var totalCount = (uninstallIdentifiers.size + installArchives.size).coerceAtLeast(1)
-        @Volatile private var completedCount = 0
-        @Volatile private var progress = 0f
-        @Volatile private var message: String? = "dlc_manager.pack.operation_applying"
-        @Volatile private var detail: String? = null
-        @Volatile private var error: String? = null
-
-        fun isRunning(): Boolean = running
-
-        fun cancel() {
-            cancelRequested.set(true)
-            message = "dlc_manager.pack.canceling"
-            detail = null
-            pauseLock.lock()
-            try {
-                pauseChanged.signalAll()
-            } finally {
-                pauseLock.unlock()
-            }
+        private sealed interface Phase {
+            object Active : Phase
+            object Paused : Phase
+            object Canceling : Phase
+            object Success : Phase
+            object Canceled : Phase
+            data class Failed(val reason: String) : Phase
         }
 
-        fun pause() {
-            if (!running || finished) return
-            pauseRequested.set(true)
-            paused = true
-            message = "dlc_manager.pack.paused"
-            detail = null
+        private data class Snapshot(
+            val phase: Phase = Phase.Active,
+            val completed: Int = 0,
+            val progress: Float = 0f,
+            val message: String = "dlc_manager.pack.operation_applying",
+            val detail: String? = null,
+        ) {
+            val running get() = phase == Phase.Active || phase == Phase.Paused || phase == Phase.Canceling
         }
 
-        fun resume() {
-            pauseRequested.set(false)
-            paused = false
-            pauseLock.lock()
-            try {
-                pauseChanged.signalAll()
-            } finally {
-                pauseLock.unlock()
-            }
+        private val state = MutableStateFlow(Snapshot())
+        val running get() = state.value.running
+
+        fun pause() = state.update {
+            if (it.phase == Phase.Active) it.copy(phase = Phase.Paused) else it
         }
 
-        fun run() {
-            try {
-                checkCanceled()
-                message = "dlc_manager.pack.operation_applying"
-                detail = null
-                progress = 0f
-                if (!DlcPackOrder.save(packOrderPath(), order)) {
-                    throw IOException("save order failed")
-                }
-                val hasUninstallPhase = uninstallIdentifiers.isNotEmpty()
-                val hasInstallPhase = installArchives.isNotEmpty()
-                val uninstallTotalSpan = if (hasUninstallPhase && hasInstallPhase) 0.35f else if (hasUninstallPhase) 1f else 0f
-                val installTotalSpan = if (hasUninstallPhase && hasInstallPhase) 0.65f else if (hasInstallPhase) 1f else 0f
-                val uninstallSpan = if (uninstallIdentifiers.isNotEmpty()) uninstallTotalSpan / uninstallIdentifiers.size.toFloat() else 0f
-                val installSpan = if (installArchives.isNotEmpty()) installTotalSpan / installArchives.size.toFloat() else 0f
-                var phaseOffset = 0f
-                for (identifier in uninstallIdentifiers) {
-                    checkCanceled()
-                    val offset = phaseOffset
-                    runStep("dlc_manager.pack.operation_uninstalling", offset, uninstallSpan) { stepProgress ->
-                        val result = uninstallServerPack(identifier) { status, value ->
-                            waitIfPaused()
-                            detail = status
-                            stepProgress(normalizeProgressStatus(status, "dlc_manager.pack.operation_uninstalling"), value)
-                        }
-                        if (!result.ok) {
-                            throw IOException(result.message)
-                        }
-                    }
-                    phaseOffset += uninstallSpan
-                }
-                for (archive in installArchives) {
-                    checkCanceled()
-                    val offset = phaseOffset
-                    runStep("dlc_manager.pack.operation_installing", offset, installSpan) { stepProgress ->
-                        val result = installServerPack(
-                            archive,
-                            { status, value ->
-                                waitIfPaused()
-                                detail = status
-                                stepProgress(normalizeProgressStatus(status, "dlc_manager.pack.operation_installing"), value)
-                            },
-                            {
-                                waitIfPaused()
-                                cancelRequested.get()
-                            },
-                        )
-                        if (!result.ok) {
-                            throw IOException(result.message)
-                        }
-                    }
-                    phaseOffset += installSpan
-                }
-                success = true
-                progress = 1f
-                message = "dlc_manager.pack.apply_success"
-                detail = null
-            } catch (_: DlcDownloadService.DownloadCanceledException) {
-                canceled = true
-                error = "canceled"
-                message = "dlc_manager.pack.canceled"
-                detail = null
-            } catch (error: Exception) {
-                this.error = error.message ?: error.javaClass.simpleName
-                message = this.error
-            } finally {
-                running = false
-                finished = true
-            }
+        fun resume() = state.update {
+            if (it.phase == Phase.Paused) it.copy(phase = Phase.Active) else it
         }
 
-        private fun runStep(label: String, offset: Float, span: Float, action: ((String, Float) -> Unit) -> Unit) {
-            waitIfPaused()
-            message = label
-            detail = null
-            updateProgress(offset, span, -1f)
-            action { status, value ->
-                waitIfPaused()
-                message = status
-                updateProgress(offset, span, value)
-            }
-            completedCount++
-            updateProgress(offset, span, 1f)
+        fun cancel() = state.update {
+            if (it.running) it.copy(phase = Phase.Canceling) else it
         }
 
-        private fun updateProgress(offset: Float, span: Float, stepProgress: Float) {
-            if (stepProgress < 0f) {
-                progress = -1f
-                return
-            }
-            progress = (offset + stepProgress.coerceIn(0f, 1f) * span).coerceIn(0f, 1f)
-        }
-
-        private fun checkCanceled() {
-            waitIfPaused()
-            if (cancelRequested.get()) {
+        private suspend fun awaitReady() {
+            if (state.first { it.phase != Phase.Paused }.phase == Phase.Canceling) {
                 throw DlcDownloadService.DownloadCanceledException("canceled")
             }
         }
 
-        private fun waitIfPaused() {
-            while (pauseRequested.get() && !cancelRequested.get()) {
-                paused = true
-                message = "dlc_manager.pack.paused"
-                detail = null
-                pauseLock.lock()
-                try {
-                    try {
-                        pauseChanged.await(200L, TimeUnit.MILLISECONDS)
-                    } catch (_: InterruptedException) {
-                    }
-                } finally {
-                    pauseLock.unlock()
+        private fun cancellationRequested(): Boolean {
+            val snapshot = state.value
+            if (snapshot.phase != Phase.Paused) return snapshot.phase == Phase.Canceling
+            return runBlocking { state.first { it.phase != Phase.Paused }.phase == Phase.Canceling }
+        }
+
+        suspend fun run() {
+            val outcome = try {
+                awaitReady()
+                if (!DlcPackOrder.save(packOrderPath(), order)) throw IOException("save order failed")
+                val split = when {
+                    uninstallIdentifiers.isEmpty() -> 0f
+                    installArchives.isEmpty() -> 1f
+                    else -> 0.35f
                 }
+                applySteps(uninstallIdentifiers, "dlc_manager.pack.operation_uninstalling", 0f, split) { id, progress ->
+                    uninstallServerPack(id, progress)
+                }
+                applySteps(installArchives, "dlc_manager.pack.operation_installing", split, 1f - split) { archive, progress ->
+                    installServerPack(archive, progress, ::cancellationRequested)
+                }
+                Phase.Success
+            } catch (_: DlcDownloadService.DownloadCanceledException) {
+                Phase.Canceled
+            } catch (error: Throwable) {
+                val failure = Phase.Failed(error.message ?: error.javaClass.simpleName)
+                state.update { it.copy(phase = failure) }
+                if (error is CancellationException || error !is Exception) throw error
+                return
             }
-            paused = false
+            state.update { it.copy(phase = outcome) }
+        }
+
+        private suspend fun applySteps(
+            entries: List<String>,
+            label: String,
+            start: Float,
+            span: Float,
+            action: (String, DlcPackInstaller.ProgressListener) -> UpdatePackActionResult,
+        ) {
+            if (entries.isEmpty()) return
+            val weight = span / entries.size
+            for ((index, entry) in entries.withIndex()) {
+                awaitReady()
+                val offset = start + index * weight
+                state.update { it.copy(message = label, detail = null, progress = -1f) }
+                val result = action(entry) { status, value ->
+                    if (!cancellationRequested()) {
+                        val message = normalizeProgressStatus(status, label)
+                        val progress = if (value < 0f) -1f else (offset + value.coerceIn(0f, 1f) * weight).coerceIn(0f, 1f)
+                        state.update { it.copy(message = message, detail = status, progress = progress) }
+                    }
+                }
+                if (!result.ok) throw IOException(result.message)
+                state.update { it.copy(completed = it.completed + 1, progress = (offset + weight).coerceAtMost(1f)) }
+            }
         }
 
         private fun normalizeProgressStatus(status: String?, fallback: String): String {
@@ -1941,19 +1697,30 @@ object DlcServerService {
         }
 
         fun toStatus(): DlcServerPackApplyStatus {
-            val status = DlcServerPackApplyStatus()
-            status.running = running
-            status.finished = finished
-            status.success = success
-            status.canceled = canceled
-            status.paused = paused
-            status.totalCount = totalCount
-            status.completedCount = completedCount
-            status.progress = progress
-            status.message = message
-            status.detail = detail
-            status.error = error
-            return status
+            val snapshot = state.value
+            val isRunning = snapshot.running
+            val isSuccess = snapshot.phase == Phase.Success
+            val isCanceled = snapshot.phase == Phase.Canceled
+            return DlcServerPackApplyStatus(
+                running = isRunning,
+                finished = !isRunning,
+                success = isSuccess,
+                canceled = isCanceled,
+                paused = snapshot.phase == Phase.Paused,
+                totalCount = (uninstallIdentifiers.size + installArchives.size).coerceAtLeast(1),
+                completedCount = snapshot.completed,
+                progress = if (isSuccess) 1f else snapshot.progress,
+                detail = snapshot.detail.takeIf { snapshot.phase == Phase.Active },
+                message = when (val phase = snapshot.phase) {
+                    Phase.Active -> snapshot.message
+                    Phase.Paused -> "dlc_manager.pack.paused"
+                    Phase.Canceling -> "dlc_manager.pack.canceling"
+                    Phase.Success -> "dlc_manager.pack.apply_success"
+                    Phase.Canceled -> "dlc_manager.pack.canceled"
+                    is Phase.Failed -> phase.reason
+                },
+                error = if (isCanceled) "canceled" else (snapshot.phase as? Phase.Failed)?.reason,
+            )
         }
     }
 
@@ -1962,8 +1729,8 @@ object DlcServerService {
         val message: String,
     ) {
         companion object {
-            fun ok(message: String?): UpdatePackActionResult = UpdatePackActionResult(true, message ?: "")
-            fun fail(message: String?): UpdatePackActionResult = UpdatePackActionResult(false, message ?: "")
+            fun ok(message: String?): UpdatePackActionResult = UpdatePackActionResult(true, message.orEmpty())
+            fun fail(message: String?): UpdatePackActionResult = UpdatePackActionResult(false, message.orEmpty())
         }
     }
 }

@@ -1,5 +1,8 @@
 package com.cozooo.dlc_manager.client.required;
 
+import com.cozooo.dclanguage.DcObject;
+import com.cozooo.dclanguage.DcString;
+import com.cozooo.dclanguage.DcValue;
 import com.cozooo.dlc_manager.client.download.DlcModrinthClient;
 import com.cozooo.dlc_manager.client.download.DlcCurseForgeClient;
 import com.cozooo.dlc_manager.client.download.DlcDownloadCandidate;
@@ -23,10 +26,6 @@ import java.util.Map;
 import java.util.Set;
 
 public final class DlcRequiredRuntime {
-    private static final com.google.gson.Gson GSON = new com.google.gson.GsonBuilder()
-        .setPrettyPrinting()
-        .disableHtmlEscaping()
-        .create();
     private static boolean promptedThisSession = false;
 
     private DlcRequiredRuntime() {
@@ -488,11 +487,11 @@ public final class DlcRequiredRuntime {
             return;
         }
         try {
-            com.google.gson.JsonObject obj = DlcDcConfigIO.read(config, DlcDcConfigIO.Layout.DLC_STRUCTURED);
+            DcObject obj = DlcDcConfigIO.read(config, DlcDcConfigIO.Layout.DLC_STRUCTURED);
             if (obj == null) {
                 return;
             }
-            com.google.gson.JsonObject reordered = reorderRequiredJson(obj, fileName);
+            DcObject reordered = reorderRequiredObject(obj, fileName);
             writeRequiredConfig(config, reordered);
             entry.setRequiredFileName(fileName);
         } catch (Exception ignored) {
@@ -512,18 +511,18 @@ public final class DlcRequiredRuntime {
             return;
         }
         try {
-            com.google.gson.JsonObject obj = DlcDcConfigIO.read(config, DlcDcConfigIO.Layout.DLC_STRUCTURED);
+            DcObject obj = DlcDcConfigIO.read(config, DlcDcConfigIO.Layout.DLC_STRUCTURED);
             if (obj == null) {
                 return;
             }
-            com.google.gson.JsonObject reordered = reorderRequiredJson(obj, fileName);
+            DcObject reordered = reorderRequiredObject(obj, fileName);
             writeRequiredConfig(config, reordered);
             entry.setRequiredFileName(fileName);
         } catch (Exception ignored) {
         }
     }
 
-    private static Path writeRequiredConfig(Path config, com.google.gson.JsonObject ordered) {
+    private static Path writeRequiredConfig(Path config, DcObject ordered) {
         if (config == null || ordered == null) {
             return null;
         }
@@ -543,55 +542,56 @@ public final class DlcRequiredRuntime {
         return target;
     }
 
-    private static com.google.gson.JsonObject reorderRequiredJson(com.google.gson.JsonObject obj, String fileNameOverride) {
-        com.google.gson.JsonObject ordered = new com.google.gson.JsonObject();
-        ordered.addProperty("modrinth_projectid", getString(obj, "modrinth_projectid"));
-        ordered.addProperty("modrinth_versionid", getString(obj, "modrinth_versionid"));
+    private static DcObject reorderRequiredObject(DcObject obj, String fileNameOverride) {
+        DcObject ordered = new DcObject();
+        ordered.put("modrinth_projectid", getString(obj, "modrinth_projectid"));
+        ordered.put("modrinth_versionid", getString(obj, "modrinth_versionid"));
 
-        com.google.gson.JsonElement directUrl = obj.get("directUrl");
-        if (directUrl == null || directUrl.isJsonNull()) {
-            ordered.addProperty("directUrl", "");
+        DcValue directUrl = obj.get("directUrl");
+        if (directUrl == null || directUrl.isNull()) {
+            ordered.put("directUrl", "");
         } else {
-            ordered.add("directUrl", directUrl);
+            ordered.put("directUrl", directUrl.deepCopy());
         }
 
         String priority = DlcDownloadCandidate.readPriority(obj);
         if (priority == null || priority.isBlank()) {
             priority = "curseforge";
         }
-        ordered.addProperty("priority", priority);
+        ordered.put("priority", priority);
 
-        ordered.addProperty("identifier", getString(obj, "identifier"));
+        ordered.put("identifier", getString(obj, "identifier"));
 
         String fileName = fileNameOverride;
         if (fileName == null || fileName.isBlank()) {
             fileName = getString(obj, "source");
         }
         if (fileName != null && !fileName.isBlank()) {
-            ordered.addProperty("source", fileName);
+            ordered.put("source", fileName);
         }
 
         String applied = getString(obj, "target");
-        ordered.addProperty("target", applied == null ? "" : applied);
+        ordered.put("target", applied == null ? "" : applied);
 
-        com.google.gson.JsonElement deps = obj.get("dependencies");
-        ordered.add("dependencies", deps == null ? new com.google.gson.JsonPrimitive("") : deps);
+        DcValue deps = obj.get("dependencies");
+        ordered.put("dependencies", deps == null ? DcString.of("") : deps.deepCopy());
 
         for (var entry : obj.entrySet()) {
             String key = entry.getKey();
             if (key == null || ordered.has(key)) {
                 continue;
             }
-            ordered.add(key, entry.getValue());
+            ordered.put(key, entry.getValue() == null ? DcValue.nullValue() : entry.getValue().deepCopy());
         }
         return ordered;
     }
 
-    private static String getString(com.google.gson.JsonObject obj, String key) {
-        if (obj == null || key == null || !obj.has(key) || !obj.get(key).isJsonPrimitive()) {
+    private static String getString(DcObject obj, String key) {
+        if (obj == null || key == null) {
             return "";
         }
-        return obj.get(key).getAsString();
+        DcValue value = obj.get(key);
+        return value != null && value.isScalar() ? value.asString() : "";
     }
 
     private static String normalizeFileName(String fileName) {

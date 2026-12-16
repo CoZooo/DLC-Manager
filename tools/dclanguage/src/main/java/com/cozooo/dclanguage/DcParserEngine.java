@@ -1,15 +1,13 @@
 package com.cozooo.dclanguage;
 
-import com.google.gson.*;
 import static com.cozooo.dclanguage.generated.DcGeneratedSyntax.*;
 import static com.cozooo.dclanguage.DcSyntaxRuntime.*;
-import java.math.BigDecimal;
 import java.util.*;
 
 class DcParserEngine {
     protected DcParserEngine() { }
     enum Kind { VALUE, SECTION, ENTRY }
-    record Binding(List<String> path, Kind kind, int start, int end, int valueStart, int valueEnd, int commentStart, String indent) { }
+    record Binding(List<String> path, Kind kind, int start, int end, int keyStart, int keyEnd, int valueStart, int valueEnd, int commentStart, String indent) { }
     static final class Section {
         final List<String> path;
         final int headerEnd;
@@ -24,8 +22,8 @@ class DcParserEngine {
         }
         String indent() { return bodyIndent != null ? bodyIndent : path.isEmpty() ? "" : headerIndent + " ".repeat(integer("indentWidth")); }
     }
-    record Parsed(JsonObject root, String text, List<Binding> bindings, Map<List<String>, Section> sections, String newline) { }
-    record Frame(int indent, List<String> path, JsonObject values, Section section, boolean block) { }
+    record Parsed(DcObject root, String text, List<Binding> bindings, Map<List<String>, Section> sections, String newline) { }
+    record Frame(int indent, List<String> path, DcObject values, Section section, boolean block) { }
 
     static List<DcCategoryHeader> categoryHeaders(String text) throws DcParseException {
         List<DcCategoryHeader> headers = new ArrayList<>();
@@ -66,7 +64,7 @@ class DcParserEngine {
     }
 
     static Parsed parse(String text) throws DcParseException {
-        JsonObject root = new JsonObject();
+        DcObject root = new DcObject();
         List<Binding> bindings = new ArrayList<>();
         Map<List<String>, Section> sections = new LinkedHashMap<>();
         Section rootSection = new Section(List.of(), text.startsWith("\uFEFF") ? 1 : 0, "");
@@ -95,10 +93,10 @@ class DcParserEngine {
                 if (names.size() > 1) while (frames.size() > 1) frames.pop();
                 else while (frames.size() > 1 && frames.peek().indent() >= indent.length()) frames.pop();
                 List<String> path = names.size() > 1 ? names : append(frames.peek().path(), names.get(0));
-                JsonObject object = ensure(root, path, text, start);
+                DcObject object = ensure(root, path, text, start);
                 Section section = new Section(path, end, indent);
                 sections.put(path, section);
-                bindings.add(new Binding(path, Kind.SECTION, lineStart, end, -1, -1, contentEnd < lineEnd ? contentEnd : -1, indent));
+                bindings.add(new Binding(path, Kind.SECTION, lineStart, end, -1, -1, -1, -1, contentEnd < lineEnd ? contentEnd : -1, indent));
                 frames.push(new Frame(indent.length(), path, object, section, false));
                 offset = end;
                 continue;
@@ -114,12 +112,18 @@ class DcParserEngine {
                 String label = block ? content.substring(0, content.length() - TOKEN_BLOCK.length())
                     : trailing ? content.substring(0, content.length() - TOKEN_ITEM_SEPARATOR.length()) : content;
                 String name = key(label, text, start);
+                int keyStart = start;
+                while (keyStart < contentEnd && text.charAt(keyStart) <= ' ') keyStart++;
+                int keyEnd = block ? -1 : keyStart + label.length();
+                if (!block) {
+                    while (keyEnd > keyStart && text.charAt(keyEnd - 1) <= ' ') keyEnd--;
+                }
                 Frame parent = frames.peek();
                 List<String> path = append(parent.path(), name);
-                JsonObject object = ensure(root, path, text, start);
+                DcObject object = ensure(root, path, text, start);
                 Kind kind = block ? Kind.SECTION : Kind.ENTRY;
                 if (!block && !assigned.add(path)) throw error("Duplicate entry: " + name, text, start);
-                bindings.add(new Binding(path, kind, lineStart, end, -1, -1, contentEnd < lineEnd ? contentEnd : -1, indent));
+                bindings.add(new Binding(path, kind, lineStart, end, block ? -1 : keyStart, keyEnd, -1, -1, contentEnd < lineEnd ? contentEnd : -1, indent));
                 if (block) {
                     Section section = new Section(path, end, indent);
                     sections.put(path, section);
@@ -135,18 +139,23 @@ class DcParserEngine {
             Frame frame = frames.peek();
             List<String> path = append(frame.path(), name);
             if (!assigned.add(path) || frame.values().has(name)) throw error("Duplicate field: " + name, text, start);
-            int valueStart = start + eq + TOKEN_ASSIGNMENT.length();
+            int keyStart = start;
+            while (keyStart < contentEnd && text.charAt(keyStart) <= ' ') keyStart++;
+            int eqInText = keyStart + eq;
+            int keyEnd = eqInText;
+            while (keyEnd > keyStart && text.charAt(keyEnd - 1) <= ' ') keyEnd--;
+            int valueStart = eqInText + TOKEN_ASSIGNMENT.length();
             while (valueStart < text.length() && (text.charAt(valueStart) == ' ' || text.charAt(valueStart) == '\t')) valueStart++;
             ValueReader reader = new ValueReader(text, valueStart);
-            JsonElement value = reader.value(false);
+            DcValue value = reader.value(false);
             int valueEnd = reader.pos;
             int valueLineEnd = lineEnd(text, valueEnd);
             int tail = valueEnd;
             while (tail < valueLineEnd && Character.isWhitespace(text.charAt(tail))) tail++;
             if (tail < valueLineEnd && !isComment(text, tail)) throw error("Unexpected text after value", text, tail);
             end = afterLine(text, valueLineEnd);
-            frame.values().add(name, value);
-            bindings.add(new Binding(path, Kind.VALUE, lineStart, end, valueStart, valueEnd, tail < valueLineEnd ? tail : -1, indent));
+            frame.values().put(name, value);
+            bindings.add(new Binding(path, Kind.VALUE, lineStart, end, keyStart, keyEnd, valueStart, valueEnd, tail < valueLineEnd ? tail : -1, indent));
             frame.section().insertAt = end;
             frame.section().bodyIndent = indent;
             offset = end;
@@ -169,17 +178,19 @@ class DcParserEngine {
         result.add(name);
         return List.copyOf(result);
     }
-    private static JsonObject ensure(JsonObject root, List<String> path, String text, int offset) throws DcParseException {
+
+    private static DcObject ensure(DcObject root, List<String> path, String text, int offset) throws DcParseException {
         if (path.size() > integer("maxDepth")) throw error("Category nesting exceeds " + integer("maxDepth") + " levels", text, offset);
-        JsonObject current = root;
+        DcObject current = root;
         for (String name : path) {
-            JsonElement value = current.get(name);
-            if (value != null && !value.isJsonObject()) throw error("Category collides with a field: " + name, text, offset);
-            if (value == null) current.add(name, new JsonObject());
-            current = current.getAsJsonObject(name);
+            DcValue value = current.get(name);
+            if (value != null && !(value instanceof DcObject)) throw error("Category collides with a field: " + name, text, offset);
+            if (value == null) current.put(name, new DcObject());
+            current = current.getObject(name);
         }
         return current;
     }
+
     private static int assignment(String text) {
         for (int i = 0; i < text.length();) {
             if (stringAt(text, i) != null) {
@@ -191,6 +202,7 @@ class DcParserEngine {
         }
         return -1;
     }
+
     private static List<String> keys(String raw, String text, int offset) throws DcParseException {
         List<String> parts = new ArrayList<>();
         int start = 0;
@@ -209,6 +221,7 @@ class DcParserEngine {
         parts.add(key(raw.substring(start), text, offset + start));
         return parts;
     }
+
     private static String key(String raw, String text, int offset) throws DcParseException {
         int leading = 0;
         while (leading < raw.length() && Character.isWhitespace(raw.charAt(leading))) leading++;
@@ -229,17 +242,21 @@ class DcParserEngine {
         }
         return raw;
     }
+
     private static int lineEnd(String text, int start) {
         int end = start;
         while (end < text.length() && text.charAt(end) != '\n' && text.charAt(end) != '\r') end++;
         return end;
     }
+
     private static int afterLine(String text, int end) {
         if (end < text.length() && text.charAt(end) == '\r') end++;
         if (end < text.length() && text.charAt(end) == '\n') end++;
         return end;
     }
+
     private static boolean isComment(String text, int at) { return commentAt(text, at); }
+
     private static int commentStart(String text, int start, int end) {
         for (int i = start; i < end;) {
             if (stringAt(text, i) != null) {
@@ -251,29 +268,33 @@ class DcParserEngine {
         }
         return end;
     }
+
     private static boolean startsAny(String text, int offset, String... tokens) {
         for (String token : tokens) if (text.startsWith(token, offset)) return true;
         return false;
     }
+
     private static DcParseException error(String message, String text, int offset) { return new DcParseException(message, text, offset); }
 
     private static final class ValueReader {
         private final String text;
         int pos;
         private int depth;
+
         ValueReader(String text, int start) { this.text = text; this.pos = start; }
-        JsonElement value(boolean nested) throws DcParseException {
+
+        DcValue value(boolean nested) throws DcParseException {
             if (pos >= text.length() || text.charAt(pos) == '\n' || text.charAt(pos) == '\r' || isComment(text, pos)) {
                 if (nested || !policy("allowEmptyAssignment")) throw error("Missing value", text, pos);
                 requireType("string");
-                return new JsonPrimitive("");
+                return DcString.bare("");
             }
-            if (stringAt(text, pos) != null) { requireType("string"); return new JsonPrimitive(string()); }
+            if (stringAt(text, pos) != null) { requireType("string"); return DcString.quoted(string()); }
             if (startsAny(text, pos, TOKEN_ARRAY_OPEN, TOKEN_OBJECT_OPEN)) {
                 if (++depth > integer("maxDepth")) throw error("Container nesting exceeds " + integer("maxDepth") + " levels", text, pos);
                 boolean array = text.startsWith(TOKEN_ARRAY_OPEN, pos);
                 requireType(array ? "array" : "object");
-                JsonElement result = array ? array() : object();
+                DcValue result = array ? array() : object();
                 depth--;
                 return result;
             }
@@ -292,20 +313,22 @@ class DcParserEngine {
             if (raw.isEmpty()) throw error("Missing value", text, start);
             boolean trueValue = policy("caseInsensitiveBooleans") ? raw.equalsIgnoreCase(TRUE_LITERAL) : raw.equals(TRUE_LITERAL);
             boolean falseValue = policy("caseInsensitiveBooleans") ? raw.equalsIgnoreCase(FALSE_LITERAL) : raw.equals(FALSE_LITERAL);
-            if (trueValue || falseValue) { requireType("boolean"); return new JsonPrimitive(trueValue); }
-            if (raw.equals(NULL_LITERAL)) { requireType("null"); return JsonNull.INSTANCE; }
+            if (trueValue || falseValue) { requireType("boolean"); return DcBoolean.of(trueValue); }
+            if (raw.equals(NULL_LITERAL)) { requireType("null"); return DcNull.INSTANCE; }
             if (raw.matches(NUMBER_PATTERN)) {
                 requireType("number");
-                try { return new JsonPrimitive(new BigDecimal(raw)); }
+                try { return DcNumber.parsed(raw); }
                 catch (NumberFormatException exception) { throw error("Number is out of range", text, start); }
             }
             if (!policy("allowBareValues")) throw error("Bare values are disabled by the language definition", text, start);
             requireType("string");
-            return new JsonPrimitive(raw);
+            return DcString.bare(raw);
         }
+
         private void requireType(String type) throws DcParseException {
             if (!VALUE_TYPES.contains(type)) throw error("Value type is disabled: " + type, text, pos);
         }
+
         private String string() throws DcParseException {
             int start = pos;
             var rule = stringAt(text, pos);
@@ -338,10 +361,11 @@ class DcParserEngine {
             }
             throw error(rule.multiline() ? "Unterminated multiline string" : "Unterminated string", text, start);
         }
-        private JsonArray array() throws DcParseException {
+
+        private DcArray array() throws DcParseException {
             int start = pos;
             pos += TOKEN_ARRAY_OPEN.length();
-            JsonArray result = new JsonArray();
+            DcArray result = new DcArray();
             whitespace();
             while (pos < text.length() && !text.startsWith(TOKEN_ARRAY_CLOSE, pos)) {
                 if (text.startsWith(TOKEN_ITEM_SEPARATOR, pos)) throw error("Missing array item", text, pos);
@@ -353,10 +377,11 @@ class DcParserEngine {
             pos += TOKEN_ARRAY_CLOSE.length();
             return result;
         }
-        private JsonObject object() throws DcParseException {
+
+        private DcObject object() throws DcParseException {
             int start = pos;
             pos += TOKEN_OBJECT_OPEN.length();
-            JsonObject result = new JsonObject();
+            DcObject result = new DcObject();
             whitespace();
             while (pos < text.length() && !text.startsWith(TOKEN_OBJECT_CLOSE, pos)) {
                 String name;
@@ -374,13 +399,14 @@ class DcParserEngine {
                 whitespace();
                 if (pos >= text.length() || startsAny(text, pos, TOKEN_OBJECT_CLOSE, TOKEN_ITEM_SEPARATOR)) throw error("Missing object value", text, pos);
                 if (result.has(name)) throw error("Duplicate object key: " + name, text, pos);
-                result.add(name, value(true));
+                result.put(name, value(true));
                 separator(TOKEN_OBJECT_CLOSE);
             }
             if (pos >= text.length()) throw error("Unterminated object", text, start);
             pos += TOKEN_OBJECT_CLOSE.length();
             return result;
         }
+
         private void separator(String close) throws DcParseException {
             boolean newline = whitespace();
             if (pos < text.length() && text.startsWith(TOKEN_ITEM_SEPARATOR, pos)) {
@@ -389,6 +415,7 @@ class DcParserEngine {
                 if (text.startsWith(close, pos) && !policy("allowTrailingComma")) throw error("Trailing separators are disabled", text, pos);
             } else if (pos < text.length() && !text.startsWith(close, pos) && !(newline && policy("allowNewlineSeparator"))) throw error("Expected item separator", text, pos);
         }
+
         private boolean whitespace() {
             boolean newline = false;
             while (pos < text.length()) {

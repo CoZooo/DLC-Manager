@@ -1,15 +1,14 @@
 package com.cozooo.dlc_manager.core;
 
-import com.google.gson.JsonObject;
-import com.google.gson.JsonArray;
-import com.google.gson.JsonElement;
+import com.cozooo.dclanguage.DcArray;
+import com.cozooo.dclanguage.DcBoolean;
+import com.cozooo.dclanguage.DcObject;
+import com.cozooo.dclanguage.DcValue;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Locale;
 import java.util.Map;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 public final class DlcDcConfigIO {
     public enum Layout {
@@ -20,21 +19,21 @@ public final class DlcDcConfigIO {
     private DlcDcConfigIO() {
     }
 
-    public static JsonObject read(Path path, Layout layout) {
+    public static DcObject read(Path path, Layout layout) {
         if (path == null || !Files.exists(path)) {
             return null;
         }
         if (!isDc(path)) {
             return null;
         }
-        JsonObject result = layout == Layout.DLC_STRUCTURED && !isNoticeConfigPath(path)
+        DcObject result = layout == Layout.DLC_STRUCTURED && !isNoticeConfigPath(path)
             ? DlcDcFormatUtil.read(path)
             : DlcDcFormatUtil.readGeneric(path);
         canonicalizeAliases(result);
         return result;
     }
 
-    public static boolean write(Path originalPath, JsonObject obj, Layout layout) {
+    public static boolean write(Path originalPath, DcObject obj, Layout layout) {
         if (originalPath == null || obj == null) {
             return false;
         }
@@ -43,15 +42,12 @@ public final class DlcDcConfigIO {
             return false;
         }
         canonicalizeAliases(obj);
-        JsonObject source = obj;
+        DcObject source = obj;
         if (layout == Layout.DLC_STRUCTURED && isInfoPath(target)) {
             source = stripDownloadKeys(obj);
         }
-        if (layout == Layout.DLC_STRUCTURED) {
-            migrateAliasSpelling(target);
-        }
         boolean written = layout == Layout.DLC_STRUCTURED && !isNoticeConfigPath(target)
-            ? DlcDcFormatUtil.write(target, source)
+            ? DlcDcFormatUtil.writeCanonical(target, source)
             : DlcDcFormatUtil.writeGeneric(target, source);
         if (!written) {
             return false;
@@ -65,29 +61,6 @@ public final class DlcDcConfigIO {
         return true;
     }
 
-    private static void migrateAliasSpelling(Path path) {
-        if (!Files.exists(path)) return;
-        try {
-            String original = Files.readString(path);
-            Matcher matcher = Pattern.compile("(?m)^(\\s*)(file_name|filename|appliedTarget|isHidden)(\\s*=)").matcher(original);
-            StringBuffer buffer = new StringBuffer();
-            while (matcher.find()) {
-                String raw = matcher.group(2);
-                String canonical = switch (raw.toLowerCase(Locale.ROOT)) {
-                    case "file_name", "filename" -> "source";
-                    case "appliedtarget" -> "target";
-                    case "ishidden" -> "hidden";
-                    default -> raw;
-                };
-                matcher.appendReplacement(buffer, Matcher.quoteReplacement(matcher.group(1) + canonical + matcher.group(3)));
-            }
-            matcher.appendTail(buffer);
-            String migrated = buffer.toString();
-            if (!migrated.equals(original)) Files.writeString(path, migrated);
-        } catch (IOException ignored) {
-        }
-    }
-
     public static Path toDcPath(Path path) {
         return DlcDcFormatUtil.toDcPath(path);
     }
@@ -98,15 +71,15 @@ public final class DlcDcConfigIO {
             && DlcDcFormatUtil.isDcName(path.getFileName().toString());
     }
 
-    public static JsonElement getIgnoreCase(JsonObject obj, String key) {
+    public static DcValue getIgnoreCase(DcObject obj, String key) {
         if (obj == null || key == null) {
             return null;
         }
-        JsonElement direct = obj.get(key);
+        DcValue direct = obj.get(key);
         if (direct != null) {
             return direct;
         }
-        for (Map.Entry<String, JsonElement> entry : obj.entrySet()) {
+        for (Map.Entry<String, DcValue> entry : obj.entrySet()) {
             String candidate = entry.getKey();
             if (candidate != null && candidate.equalsIgnoreCase(key)) {
                 return entry.getValue();
@@ -119,7 +92,7 @@ public final class DlcDcConfigIO {
             default -> java.util.List.of();
         };
         for (String alias : aliases) {
-            for (Map.Entry<String, JsonElement> entry : obj.entrySet()) {
+            for (Map.Entry<String, DcValue> entry : obj.entrySet()) {
                 String candidate = entry.getKey();
                 if (candidate != null && candidate.equalsIgnoreCase(alias)) {
                     return entry.getValue();
@@ -129,43 +102,31 @@ public final class DlcDcConfigIO {
         return null;
     }
 
-    public static boolean hasIgnoreCase(JsonObject obj, String key) {
+    public static boolean hasIgnoreCase(DcObject obj, String key) {
         return getIgnoreCase(obj, key) != null;
     }
 
-    public static JsonObject getObjectIgnoreCase(JsonObject obj, String key) {
-        JsonElement element = getIgnoreCase(obj, key);
-        if (element != null && element.isJsonObject()) {
-            return element.getAsJsonObject();
-        }
-        return null;
+    public static DcObject getObjectIgnoreCase(DcObject obj, String key) {
+        DcValue element = getIgnoreCase(obj, key);
+        return element instanceof DcObject child ? child : null;
     }
 
-    public static JsonArray getArrayIgnoreCase(JsonObject obj, String key) {
-        JsonElement element = getIgnoreCase(obj, key);
-        if (element != null && element.isJsonArray()) {
-            return element.getAsJsonArray();
-        }
-        return null;
+    public static DcArray getArrayIgnoreCase(DcObject obj, String key) {
+        DcValue element = getIgnoreCase(obj, key);
+        return element instanceof DcArray array ? array : null;
     }
 
-    public static String getStringIgnoreCase(JsonObject obj, String key) {
-        JsonElement element = getIgnoreCase(obj, key);
-        if (element != null && element.isJsonPrimitive()) {
-            return element.getAsString();
-        }
-        return null;
+    public static String getStringIgnoreCase(DcObject obj, String key) {
+        DcValue element = getIgnoreCase(obj, key);
+        return element != null && element.isScalar() ? element.asString() : null;
     }
 
-    public static Boolean getBooleanIgnoreCase(JsonObject obj, String key) {
-        JsonElement element = getIgnoreCase(obj, key);
-        if (element != null && element.isJsonPrimitive() && element.getAsJsonPrimitive().isBoolean()) {
-            return element.getAsBoolean();
-        }
-        return null;
+    public static Boolean getBooleanIgnoreCase(DcObject obj, String key) {
+        DcValue element = getIgnoreCase(obj, key);
+        return element instanceof DcBoolean bool ? bool.value() : null;
     }
 
-    public static boolean getBooleanIgnoreCase(JsonObject obj, String key, boolean fallback) {
+    public static boolean getBooleanIgnoreCase(DcObject obj, String key, boolean fallback) {
         Boolean value = getBooleanIgnoreCase(obj, key);
         return value == null ? fallback : value;
     }
@@ -177,7 +138,7 @@ public final class DlcDcConfigIO {
         return key.toLowerCase(Locale.ROOT);
     }
 
-    public static void removeIgnoreCase(JsonObject obj, String key) {
+    public static void removeIgnoreCase(DcObject obj, String key) {
         if (obj == null || key == null) {
             return;
         }
@@ -197,7 +158,7 @@ public final class DlcDcConfigIO {
         }
     }
 
-    public static boolean canonicalizeAliases(JsonObject obj) {
+    public static boolean canonicalizeAliases(DcObject obj) {
         if (obj == null) {
             return false;
         }
@@ -205,13 +166,13 @@ public final class DlcDcConfigIO {
         changed = promoteAlias(obj, "source", java.util.List.of("file_name", "filename")) || changed;
         changed = promoteAlias(obj, "target", java.util.List.of("appliedTarget")) || changed;
         changed = promoteAlias(obj, "hidden", java.util.List.of("isHidden")) || changed;
-        for (JsonElement value : obj.asMap().values()) {
-            if (value.isJsonObject()) {
-                changed = canonicalizeAliases(value.getAsJsonObject()) || changed;
-            } else if (value.isJsonArray()) {
-                for (JsonElement child : value.getAsJsonArray()) {
-                    if (child.isJsonObject()) {
-                        changed = canonicalizeAliases(child.getAsJsonObject()) || changed;
+        for (DcValue value : obj.asMap().values()) {
+            if (value instanceof DcObject childObj) {
+                changed = canonicalizeAliases(childObj) || changed;
+            } else if (value instanceof DcArray childArray) {
+                for (DcValue child : childArray) {
+                    if (child instanceof DcObject childObj) {
+                        changed = canonicalizeAliases(childObj) || changed;
                     }
                 }
             }
@@ -219,45 +180,36 @@ public final class DlcDcConfigIO {
         return changed;
     }
 
-    private static boolean promoteAlias(JsonObject obj, String canonical, java.util.List<String> aliases) {
+    private static boolean promoteAlias(DcObject obj, String canonical, java.util.List<String> aliases) {
         boolean changed = false;
-        JsonElement replacement = obj.get(canonical);
+        DcValue replacement = obj.get(canonical);
         boolean replaced = false;
-        JsonObject rebuilt = new JsonObject();
-        for (Map.Entry<String, JsonElement> entry : obj.entrySet()) {
+        DcObject rebuilt = new DcObject();
+        for (Map.Entry<String, DcValue> entry : obj.entrySet()) {
             String key = entry.getKey();
-            JsonElement value = entry.getValue();
+            DcValue value = entry.getValue();
             if (key.equalsIgnoreCase(canonical)) {
                 if (!key.equals(canonical)) changed = true;
-                rebuilt.add(canonical, value);
+                rebuilt.put(canonical, value);
                 replacement = value;
                 replaced = true;
             } else if (aliases.stream().anyMatch(alias -> key.equalsIgnoreCase(alias))) {
                 if (!replaced && replacement == null) {
-                    rebuilt.add(canonical, value.deepCopy());
+                    rebuilt.put(canonical, value.deepCopy());
                     replacement = value;
                     replaced = true;
                 }
                 changed = true;
             } else {
-                rebuilt.add(key, value);
+                rebuilt.put(key, value);
             }
         }
-        if (!replaced && replacement != null) rebuilt.add(canonical, replacement);
+        if (!replaced && replacement != null) rebuilt.put(canonical, replacement);
         if (changed) {
-            obj.entrySet().clear();
-            rebuilt.entrySet().forEach(entry -> obj.add(entry.getKey(), entry.getValue()));
+            obj.clear();
+            rebuilt.entrySet().forEach(entry -> obj.put(entry.getKey(), entry.getValue()));
         }
         return changed;
-    }
-
-    private static JsonElement findIgnoreCase(JsonObject obj, String key) {
-        for (Map.Entry<String, JsonElement> entry : obj.entrySet()) {
-            if (entry.getKey().equalsIgnoreCase(key)) {
-                return entry.getValue();
-            }
-        }
-        return null;
     }
 
     private static boolean isInfoPath(Path path) {
@@ -276,11 +228,11 @@ public final class DlcDcConfigIO {
         return "notice".equalsIgnoreCase(base);
     }
 
-    private static JsonObject stripDownloadKeys(JsonObject input) {
+    private static DcObject stripDownloadKeys(DcObject input) {
         if (input == null) {
             return null;
         }
-        JsonObject out = new JsonObject();
+        DcObject out = new DcObject();
         for (var entry : input.entrySet()) {
             String key = entry.getKey();
             if (key == null) {
@@ -294,7 +246,7 @@ public final class DlcDcConfigIO {
                 || "priority".equalsIgnoreCase(key)) {
                 continue;
             }
-            out.add(key, entry.getValue());
+            out.put(key, entry.getValue());
         }
         return out;
     }

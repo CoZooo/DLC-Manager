@@ -280,10 +280,21 @@ public final class DlcServerSession implements AutoCloseable {
         payload.add("installArchives", GSON.toJsonTree(installArchives == null ? List.of() : installArchives));
         return checked("pack_apply_start", payload);
     }
-    public JsonObject packApplyStatus() throws IOException { return checked("pack_apply_status"); }
-    public JsonObject packApplyPause() throws IOException { return checked("pack_apply_pause"); }
-    public JsonObject packApplyResume() throws IOException { return checked("pack_apply_resume"); }
-    public JsonObject packApplyCancel() throws IOException { return checked("pack_apply_cancel"); }
+    public JsonObject packApplyStatus() throws IOException { return packControl("pack_apply_status"); }
+    public JsonObject packApplyPause() throws IOException { return packControl("pack_apply_pause"); }
+    public JsonObject packApplyResume() throws IOException { return packControl("pack_apply_resume"); }
+    public JsonObject packApplyCancel() throws IOException { return packControl("pack_apply_cancel"); }
+
+    private JsonObject packControl(String type) throws IOException {
+        JsonObject response = rawRequest(type, null);
+        JsonObject status = response.has("status") && response.get("status").isJsonObject() ? response.getAsJsonObject("status") : null;
+        boolean legacy = !response.has("ok") && !response.has("error") && type.equals(string(response, "type")) && status != null
+            && status.get("running") instanceof com.google.gson.JsonPrimitive running && running.isBoolean()
+            && status.get("finished") instanceof com.google.gson.JsonPrimitive finished && finished.isBoolean();
+        if (!legacy) requireOk(response, type);
+        return response;
+    }
+
     public JsonObject configGet() throws IOException { return checked("config_get"); }
     public JsonObject configSet(JsonObject config) throws IOException {
         JsonObject payload = new JsonObject();

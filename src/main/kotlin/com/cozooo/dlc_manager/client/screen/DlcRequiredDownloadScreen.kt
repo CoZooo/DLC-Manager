@@ -1,610 +1,182 @@
 package com.cozooo.dlc_manager.client.screen
 
-import com.cozooo.dlc_manager.client.screen.DlcScreenCompat
-
-import com.cozooo.dlc_manager.platform.DlcTextCompat
-
 import com.cozooo.dlc_manager.client.DlcClientRuntime
-import com.cozooo.dlc_manager.client.remote.DlcRemoteEntry
-import com.cozooo.dlc_manager.client.remote.DlcRemoteManager
 import com.cozooo.dlc_manager.client.required.DlcRequiredEntry
-import com.cozooo.dlc_manager.client.required.DlcRequiredService
-import com.cozooo.dlc_manager.client.required.DlcRequiredManager
+import com.cozooo.dlc_manager.client.required.DlcRequiredRuntime
 import com.cozooo.dlc_manager.client.required.DlcRequiredRuntimeState
-import com.cozooo.dlc_manager.client.core.DlcMessageAdapter
+import com.cozooo.dlc_manager.client.required.DlcRequiredService
 import com.cozooo.dlc_manager.client.update.DlcUpdateService
 import com.cozooo.dlc_manager.client.update.DlcUpdateService.UpdateApplyResult
-import com.cozooo.dlc_manager.client.update.DlcUpdateService.UpdateCheckResult
-import com.cozooo.dlc_manager.core.DlcDcFormatUtil
-import com.cozooo.dlc_manager.core.DlcConfig
 import com.cozooo.dlc_manager.core.DlcPaths
+import com.cozooo.dlc_manager.platform.DlcTextCompat
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import net.minecraft.client.Minecraft
-import net.minecraft.client.gui.components.Button
 import net.minecraft.client.gui.screens.Screen
-import net.minecraft.network.chat.Component
 import java.io.IOException
-import java.nio.file.Files
-import java.nio.file.Path
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicInteger
-import kotlin.math.max
-import kotlin.math.min
+import kotlin.io.path.exists
 
-class DlcRequiredDownloadScreen @JvmOverloads constructor(
-    private val parent: Screen?,
+class DlcRequiredDownloadScreen(
+    parent: Screen?,
     entries: List<DlcRequiredEntry>?,
     private val postUpdateResult: UpdateApplyResult? = null,
 ) : DlcPageScreen(DlcUiPage.REQUIRED_DOWNLOAD, parent, DlcTextCompat.translatable("dlc_manager.required.title")) {
-    private val entries: List<DlcRequiredEntry> = entries ?: emptyList()
-    private val displayList: MutableList<DlcRequiredEntry> = ArrayList()
-    private val downloadQueue: MutableList<DlcRequiredEntry> = ArrayList()
-    private val applyQueue: MutableList<DlcRequiredEntry> = ArrayList()
-    private var updatePackageRequired = false
-    private val maxConcurrentDownloads = max(1, DlcConfig.getMaxConcurrentDownloads())
-    private val progressByKey: MutableMap<String, Float> = ConcurrentHashMap()
-    private val attemptByKey: MutableMap<String, Int> = ConcurrentHashMap()
-    private val attemptCounter = AtomicInteger()
-    private val downloadStartByKey: MutableMap<String, Long> = ConcurrentHashMap()
-    private val switchRequested: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private sealed interface Phase {
+        data object Preparing : Phase
+        data object Ready : Phase
+        data object Downloading : Phase
+        data object Applying : Phase
+        class Failed(val reason: String) : Phase
+    }
 
-    @Volatile
-    private var activeDownloadEntry: DlcRequiredEntry? = null
+    private val entries = entries.orEmpty()
+    private var phase: Phase = Phase.Preparing
+    private var detection: Job? = null
+    private var plan: DlcRequiredService.Plan? = null
+    private var batch: DlcDownloadBatch<DlcRequiredEntry>? = null
 
-    private var downloadButton: Button? = null
+    private fun prepare() {
+        detection = DlcClientRuntime.clientTasks.launch {
+            if (entries.isEmpty()) {
+                if (postUpdateResult == null) continueStartup()
+                else updateIO { postUpdateResult.nextDestination() }.fold({ show(it.screen(pageParent)) }, ::fail)
+                return@launch
+            }
+            updateIO { DlcRequiredService.plan(entries) }.fold({
+                plan = it
+                phase = Phase.Ready
+                refreshPage()
+            }, ::fail)
+        }
+    }
 
-    @Volatile
-    private var detecting = true
-    @Volatile
-    private var downloading = false
-    @Volatile
-    private var cancelRequested = false
-    @Volatile
-    private var statusText: String? = null
-    @Volatile
-    private var errorText: String? = null
-    @Volatile
-    private var totalCount = 0
-    @Volatile
-    private var completedCount = 0
-    @Volatile
-    private var currentProgress = 0f
-    @Volatile
-    private var downloadedAny = false
-
-    private var scrollIndex = 0
-
-    private fun initControls() {
-        if (entries.isEmpty()) {
-            if (postUpdateResult != null) {
-                if (!tryShowPostUpdateDownloads(postUpdateResult)) {
-                    Minecraft.getInstance().setScreen(createPostUpdateResultScreen(postUpdateResult))
+    private fun start() {
+        if (phase is Phase.Failed && plan == null) {
+            phase = Phase.Preparing
+            detection = null
+            refreshPage()
+            return
+        }
+        val prepared = plan ?: return
+        if (phase !is Phase.Failed && phase != Phase.Ready) return
+        val transfer = DlcDownloadBatch(prepared.missing, "dlc_manager.required", DlcRequiredEntry::resolveDisplayName)
+        batch = transfer
+        phase = if (prepared.missing.isEmpty()) Phase.Applying else Phase.Downloading
+        refreshPage()
+        DlcClientRuntime.clientTasks.launch {
+            if (prepared.missing.isNotEmpty()) {
+                if (!transfer.run(DlcRequiredService::downloadOne)) {
+                    phase = Phase.Ready
+                    refreshPage()
+                    return@launch
                 }
-            } else if (!DlcClientRuntime.tryContinueFirstRun(parent)) {
-                Minecraft.getInstance().setScreen(parent)
+                phase = Phase.Applying
+                refreshPage()
             }
-            return
+            updateIO { applyAll(prepared) }.fold({ next -> next() }, ::fail)
         }
-        val buttonWidth = 140
-        val buttonHeight = 20
-        val y = height - 40
-        val downloadX = width / 2 - buttonWidth / 2
-        val download = DlcScreenCompat.buttonBuilder(DlcTextCompat.translatable("dlc_manager.required.download")) { handleDownloadButton() }
-            .bounds(downloadX, y, buttonWidth, buttonHeight)
-            .build()
-        download.active = false
-        download.visible = false
-        downloadButton = download
-        addRenderableWidget(download)
-        detecting = true
-        statusText = DlcTextCompat.translatable("dlc_manager.required.preparing").string
-        Thread({ detectEntries() }, "dlc-required-detect").start()
     }
 
-    override fun shouldCloseOnEsc(): Boolean {
-        return false
+    private fun fail(error: Throwable) {
+        phase = Phase.Failed(tr("dlc_manager.required.error", error.message.orEmpty()))
+        refreshPage()
     }
 
-    private fun detectEntries() {
-        val applyCandidates: MutableList<DlcRequiredEntry> = ArrayList()
-        for (entry in entries) {
-            applyCandidates.add(entry)
-        }
-        val download = DlcRequiredService.collectMissingDownloads(applyCandidates)
-        val needsApply = DlcRequiredService.collectNeedsApply(applyCandidates)
-        val missingOrApply: MutableList<DlcRequiredEntry> = ArrayList()
-        for (entry in applyCandidates) {
-            if (download.contains(entry) || needsApply.contains(entry)) {
-                missingOrApply.add(entry)
+    private fun applyAll(prepared: DlcRequiredService.Plan): () -> Unit {
+        for (entry in prepared.entries) {
+            val name = DlcRequiredService.resolveExistingFileName(entry)
+            if (name.isNullOrBlank() || entry.resolveRequiredPath(name)?.exists() != true) {
+                throw IOException("download incomplete")
             }
+            entry.resolvedFileName = name
         }
-        displayList.clear()
-        displayList.addAll(missingOrApply)
-        downloadQueue.clear()
-        downloadQueue.addAll(download)
-        applyQueue.clear()
-        applyQueue.addAll(applyCandidates)
-        updatePackageRequired = hasUpdatePackageTargets(applyQueue)
-        detecting = false
-        statusText = DlcTextCompat.translatable("dlc_manager.required.ready").string
-        scrollIndex = 0
-        Minecraft.getInstance().execute {
-            if (downloadQueue.isEmpty() && applyQueue.isEmpty()) {
-                if (!DlcClientRuntime.tryContinueFirstRun(parent)) {
-                    Minecraft.getInstance().setScreen(parent)
-                }
-                return@execute
-            }
-            downloadButton?.visible = true
-            downloadButton?.active = true
-        }
-    }
-
-    private fun handleDownloadButton() {
-        if (downloading) {
-            requestCancel()
-            return
-        }
-        startDownload()
-    }
-
-    private fun requestCancel() {
-        if (!downloading || cancelRequested) {
-            return
-        }
-        cancelRequested = true
-        statusText = DlcTextCompat.translatable("dlc_manager.required.canceling").string
-        downloadButton?.active = false
-    }
-
-    private fun updateDownloadButtonLabel(isDownloading: Boolean) {
-        downloadButton?.message = DlcTextCompat.translatable(
-            if (isDownloading) "dlc_manager.required.cancel" else "dlc_manager.required.download",
-        )
-    }
-
-    private fun startDownload() {
-        if (downloading) {
-            return
-        }
-        downloading = true
-        cancelRequested = false
-        errorText = null
-        downloadedAny = false
-        updateDownloadButtonLabel(true)
-        downloadButton?.active = true
-        initProgressMap(downloadQueue)
-        if (downloadQueue.isEmpty()) {
-            Thread({
-                try {
-                    Minecraft.getInstance().execute {
-                        updateDownloadButtonLabel(false)
-                        downloadButton?.active = false
-                    }
-                    applyAll()
-                } catch (e: Exception) {
-                    errorText = DlcTextCompat.translatable("dlc_manager.required.error", e.message).string
-                    Minecraft.getInstance().execute {
-                        updateDownloadButtonLabel(false)
-                        downloadButton?.active = true
-                    }
-                } finally {
-                    downloading = false
-                }
-            }, "dlc-required-apply").start()
-            return
-        }
-        Thread({ downloadAll() }, "dlc-required-download").start()
-    }
-
-    private fun downloadAll() {
-        val pending: MutableList<DlcRequiredEntry> = ArrayList(downloadQueue)
-        totalCount = pending.size
-        completedCount = 0
-        val result = try {
-            DlcRequiredService.downloadAll(
-                pending,
-                object : DlcRequiredService.BatchProgressListener {
-                    override fun onEntryStart(entry: DlcRequiredEntry?, index: Int, total: Int) {
-                        if (maxConcurrentDownloads <= 1 && entry != null) {
-                            activeDownloadEntry = entry
-                            statusText = DlcTextCompat.translatable(
-                                "dlc_manager.required.downloading",
-                                entry.resolveDisplayName(),
-                                completedCount + 1,
-                                totalCount,
-                            ).string
-                        } else {
-                            statusText = DlcTextCompat.translatable("dlc_manager.required.downloading_multi").string
-                        }
-                    }
-
-                    override fun onEntryAttemptStart(entry: DlcRequiredEntry?, attemptId: Int, index: Int, total: Int) {
-                        val key = progressKey(entry)
-                        attemptByKey[key] = attemptId
-                        markDownloadStart(key)
-                        if (maxConcurrentDownloads <= 1 && entry != null) {
-                            activeDownloadEntry = entry
-                        }
-                    }
-
-                    override fun onEntryProgress(entry: DlcRequiredEntry?, downloadedBytes: Long, totalBytes: Long) {
-                        if (totalBytes > 0) {
-                            val key = progressKey(entry)
-                            val attemptId = attemptByKey[key] ?: 0
-                            setEntryProgress(key, attemptId, min(1f, downloadedBytes.toFloat() / totalBytes.toFloat()))
-                        }
-                    }
-
-                    override fun onEntryStatus(entry: DlcRequiredEntry?, statusKey: String?, completed: Int, total: Int) {
-                        statusText = if (statusKey == "selecting_source") {
-                            DlcTextCompat.translatable("dlc_manager.required.selecting_source").string
-                        } else if (maxConcurrentDownloads <= 1 && entry != null) {
-                            DlcTextCompat.translatable("dlc_manager.required.downloading", entry.resolveDisplayName(), completedCount + 1, totalCount).string
-                        } else {
-                            DlcTextCompat.translatable("dlc_manager.required.downloading_multi").string
-                        }
-                    }
-
-                    override fun onEntrySuccess(entry: DlcRequiredEntry?, fileName: String?, completed: Int, total: Int) {
-                        completedCount = completed
-                        downloadedAny = true
-                        val key = progressKey(entry)
-                        val attemptId = attemptByKey[key] ?: 0
-                        setEntryProgress(key, attemptId, 1f)
-                    }
-
-                    override fun onEntryFailure(entry: DlcRequiredEntry?, error: Throwable?, completed: Int, total: Int) {
-                        completedCount = completed
-                        errorText = DlcTextCompat.translatable("dlc_manager.required.error", error?.message ?: "").string
-                    }
-
-                    override fun onEntryComplete(entry: DlcRequiredEntry?) {
-                        val key = progressKey(entry)
-                        downloadStartByKey.remove(key)
-                        switchRequested.remove(key)
-                        if (activeDownloadEntry === entry) {
-                            activeDownloadEntry = null
-                        }
-                    }
-                },
-                { cancelRequested },
-                object : DlcRequiredService.SourceSwitchChecker {
-                    override fun isSwitchRequested(entry: DlcRequiredEntry?): Boolean {
-                        return this@DlcRequiredDownloadScreen.isSwitchRequested(progressKey(entry))
-                    }
-
-                    override fun clearSwitchRequest(entry: DlcRequiredEntry?) {
-                        this@DlcRequiredDownloadScreen.clearSwitchRequest(progressKey(entry))
-                    }
-                },
-            )
-        } catch (e: InterruptedException) {
-            Thread.currentThread().interrupt()
-            cancelRequested = true
-            DlcRequiredService.BatchResult(
-                pending.size,
-                0,
-                listOf(DlcRequiredService.EntryError(null, e)),
-            )
-        } finally {
-            activeDownloadEntry = null
-        }
-        if (cancelRequested) {
-            downloading = false
-            statusText = DlcTextCompat.translatable("dlc_manager.required.canceled").string
-            Minecraft.getInstance().execute {
-                updateDownloadButtonLabel(false)
-                downloadButton?.active = true
-            }
-            return
-        }
-        if (result.errors.isNotEmpty()) {
-            downloading = false
-            Minecraft.getInstance().execute {
-                updateDownloadButtonLabel(false)
-                downloadButton?.active = true
-            }
-            return
-        }
-        for (entry in downloadQueue) {
-            val key = progressKey(entry)
-            val active = attemptByKey[key]
-            val attemptId = active ?: attemptCounter.incrementAndGet()
-            attemptByKey[key] = attemptId
-            setEntryProgress(key, attemptId, 1f)
-        }
-        errorText = null
-        try {
-            Minecraft.getInstance().execute {
-                updateDownloadButtonLabel(false)
-                downloadButton?.active = false
-            }
-            applyAll()
-        } catch (e: Exception) {
-            errorText = DlcTextCompat.translatable("dlc_manager.required.error", e.message).string
-            downloading = false
-            Minecraft.getInstance().execute {
-                updateDownloadButtonLabel(false)
-                downloadButton?.active = true
-            }
-            return
-        }
-        downloading = false
-    }
-
-    private fun applyAll() {
-        val minecraft = Minecraft.getInstance()
-        var didApply = downloadedAny
-        if (!ensureAllRequiredReady()) {
-            throw IOException("download incomplete")
-        }
-        val baselines: MutableMap<String, Boolean> = HashMap()
-        for (entry in applyQueue) {
+        for (entry in prepared.entries) {
             val id = entry.getIdentifier()
-            if (id.isBlank()) {
-                continue
-            }
-            baselines[id] = isApplied(entry)
-            DlcRequiredRuntimeState.getBaseline(id, baselines[id] == true)
+            if (id.isNotBlank()) DlcRequiredRuntimeState.getBaseline(id, !DlcRequiredRuntime.entryNeedsApply(entry))
         }
-        for (entry in applyQueue) {
-            if (DlcRequiredService.installOne(entry)) {
-                didApply = true
-            }
+        val updateRoot = DlcPaths.dlcRoot().resolve("update").normalize()
+        val hasUpdateTarget = prepared.entries.any { entry -> entry.resolveAppliedTargets().any { it.normalize().startsWith(updateRoot) } }
+        var changed = prepared.missing.isNotEmpty()
+        for (entry in prepared.entries) {
+            if (DlcRequiredService.installOne(entry)) changed = true
         }
-        if (DlcRequiredService.collectNeedsApply(applyQueue).isNotEmpty()) {
+        if (DlcRequiredService.collectNeedsApply(prepared.entries).isNotEmpty()) {
             throw IOException("required installation incomplete")
         }
-        if (updatePackageRequired) {
-            val updateCheck: UpdateCheckResult = DlcUpdateService.checkForUpdates(true)
-            if (updateCheck.updates.isNotEmpty()) {
-                Minecraft.getInstance().execute { minecraft.setScreen(DlcUpdatePromptScreen(parent, updateCheck)) }
-                return
-            }
+        if (hasUpdateTarget) {
+            val check = DlcUpdateService.checkForUpdates(true)
+            if (check.updates.isNotEmpty()) return { show(DlcUpdatePromptScreen(pageParent, check)) }
         }
         if (postUpdateResult != null) {
-            if (tryShowPostUpdateDownloads(postUpdateResult)) {
-                return
-            }
-            Minecraft.getInstance().execute { minecraft.setScreen(createPostUpdateResultScreen(postUpdateResult)) }
-            return
+            val destination = postUpdateResult.nextDestination()
+            return { show(destination.screen(pageParent)) }
         }
-        if (!didApply) {
-            Minecraft.getInstance().execute {
-                if (!DlcClientRuntime.tryContinueFirstRun(parent)) {
-                    minecraft.setScreen(parent)
-                }
-            }
-            return
-        }
-        Minecraft.getInstance().execute {
-            minecraft.setScreen(
-                DlcConfirmScreen(
-                    { accepted ->
-                        if (accepted) {
-                            minecraft.stop()
-                        } else if (!DlcClientRuntime.tryContinueFirstRun(parent)) {
-                            minecraft.setScreen(parent)
-                        }
-                    },
-                    DlcTextCompat.translatable("dlc_manager.title"),
-                    DlcTextCompat.translatable("dlc_manager.required.restart_prompt"),
-                    DlcTextCompat.translatable("dlc_manager.restart_now"),
-                    DlcTextCompat.translatable("dlc_manager.restart_later"),
-                ),
-            )
-        }
+        return if (changed) ::promptRestart else ::continueStartup
     }
 
-    private fun ensureAllRequiredReady(): Boolean {
-        for (entry in applyQueue) {
-            val fileName = resolveExistingFileName(entry)
-            if (fileName.isNullOrBlank()) {
-                return false
-            }
-            entry.setResolvedFileName(fileName)
-            val required = entry.resolveRequiredPath(fileName)
-            if (required == null || !Files.exists(required)) {
-                return false
-            }
-        }
-        return true
+    private fun show(screen: Screen?) = Minecraft.getInstance().setScreen(screen)
+
+    private fun continueStartup() {
+        if (!DlcClientRuntime.tryContinueFirstRun(pageParent)) show(pageParent)
     }
 
-    private fun tryShowPostUpdateDownloads(result: UpdateApplyResult?): Boolean {
-        if (result == null || !result.isSuccess) {
-            return false
-        }
-        if (result.hasRequiredAdd()) {
-            val missing = DlcRequiredManager.collectMissingDownloadsForPrompt()
-            if (missing.isNotEmpty()) {
-                Minecraft.getInstance().execute {
-                    Minecraft.getInstance().setScreen(DlcRequiredDownloadScreen(parent, missing, result))
-                }
-                return true
-            }
-        }
-        if (result.hasRemoteAdd()) {
-            val missing: List<DlcRemoteEntry> = DlcRemoteManager.collectMissing()
-            if (missing.isNotEmpty()) {
-                Minecraft.getInstance().execute {
-                    Minecraft.getInstance().setScreen(DlcRemoteDownloadScreen(createPostUpdateResultScreen(result), missing))
-                }
-                return true
-            }
-        }
-        return false
+    private fun promptRestart() {
+        show(DlcConfirmScreen(
+            { accepted -> if (accepted) Minecraft.getInstance().stop() else continueStartup() },
+            DlcTextCompat.translatable("dlc_manager.title"),
+            DlcTextCompat.translatable("dlc_manager.required.restart_prompt"),
+            DlcTextCompat.translatable("dlc_manager.restart_now"),
+            DlcTextCompat.translatable("dlc_manager.restart_later"),
+        ))
     }
 
-    private fun createPostUpdateResultScreen(result: UpdateApplyResult?): Screen {
-        val message = if (result != null && result.isHelperScheduled) {
-            DlcTextCompat.translatable("dlc_manager.update.deferred_restart")
-        } else {
-            DlcTextCompat.translatable("dlc_manager.update.success")
-        }
-        return DlcUpdateResultScreen(parent, true, message)
-    }
-
-    private fun hasUpdatePackageTargets(entries: List<DlcRequiredEntry>?): Boolean {
-        if (entries.isNullOrEmpty()) {
-            return false
-        }
-        val dlcRoot = DlcPaths.dlcRoot()
-        val updateRoot = dlcRoot.resolve("update").normalize()
-        for (entry in entries) {
-            for (target in entry.resolveAppliedTargets()) {
-                val normalized = target.normalize()
-                if (normalized == updateRoot || normalized.startsWith(updateRoot)) {
-                    return true
-                }
-            }
-        }
-        return false
-    }
-
-    private fun isApplied(entry: DlcRequiredEntry?): Boolean {
-        if (entry == null) return false
-        return try { com.cozooo.dlc_manager.client.required.DlcRequiredInstaller.isInstalled(entry) } catch (exception: IOException) { false }
-    }
-
-    private fun isConfigFileName(fileName: String?): Boolean {
-        if (fileName == null) {
-            return false
-        }
-        return DlcDcFormatUtil.isDcName(fileName)
-    }
-
-    private fun isTempFileName(fileName: String?): Boolean {
-        if (fileName == null) {
-            return false
-        }
-        return fileName.lowercase().endsWith(".part")
-    }
-
-    private fun isConfigFile(entry: DlcRequiredEntry?, path: Path?): Boolean {
-        if (entry == null || path == null) {
-            return false
-        }
-        val configPath = entry.getConfigPath()
-        if (configPath != null && path == configPath) {
-            return true
-        }
-        val name = path.fileName?.toString() ?: ""
-        return isConfigFileName(name)
-    }
-
-    private fun resolveExistingFileName(entry: DlcRequiredEntry): String? {
-        return DlcRequiredService.resolveExistingFileName(entry)
-    }
-
-    private fun markDownloadStart(key: String?) {
-        if (key == null) {
-            return
-        }
-        downloadStartByKey[key] = System.currentTimeMillis()
-    }
-
-    private fun isSwitchRequested(key: String?): Boolean {
-        return key != null && switchRequested.contains(key)
-    }
-
-    private fun clearSwitchRequest(key: String?) {
-        if (key != null) {
-            switchRequested.remove(key)
-        }
-    }
-
-    private fun hasMultipleSources(entry: DlcRequiredEntry?): Boolean {
-        if (entry == null) {
-            return false
-        }
-        var count = 0
-        if (!entry.getCurseforgeProjectId().isNullOrBlank() || !entry.getCurseforgeFileId().isNullOrBlank()) {
-            count += 1
-        }
-        if (!entry.getModrinthProjectId().isNullOrBlank() || !entry.getModrinthVersionId().isNullOrBlank()) {
-            count += 1
-        }
-        val directCount = entry.getDirectUrls().size
-        if (directCount > 0) {
-            count += directCount
-        }
-        return count > 1
-    }
-
-    private fun initProgressMap(pending: List<DlcRequiredEntry>?) {
-        progressByKey.clear()
-        attemptByKey.clear()
-        downloadStartByKey.clear()
-        switchRequested.clear()
-        activeDownloadEntry = null
-        if (pending == null) {
-            return
-        }
-        for (entry in pending) {
-            progressByKey[progressKey(entry)] = 0f
-        }
-    }
-
-    private fun setEntryProgress(key: String?, attemptId: Int, progress: Float) {
-        if (key == null) {
-            return
-        }
-        val active = attemptByKey[key]
-        if (active != null && active != attemptId) {
-            return
-        }
-        progressByKey[key] = progress
-        if (maxConcurrentDownloads <= 1) {
-            currentProgress = progress
-        }
-    }
-
-    private fun getTotalProgress(): Float {
-        if (totalCount <= 0) {
-            return 0f
-        }
-        var sum = 0f
-        for (value in progressByKey.values) {
-            sum += value
-        }
-        return sum / max(1, totalCount)
-    }
-
-    private fun progressKey(entry: DlcRequiredEntry?): String {
-        if (entry == null) {
-            return ""
-        }
-        val id = entry.getIdentifier()
-        val suffix = "#" + System.identityHashCode(entry)
-        if (id.isNotBlank()) {
-            return id + suffix
-        }
-        return suffix
-    }
-
-    companion object {
-
-    }
-
-    private var controlsReady = false
-    private var pageRevision = 0
     override fun buildPage() {
-        if (!controlsReady) { controlsReady = true; initControls() }
-        pageRevision = 31 * displayList.hashCode() + downloading.hashCode()
+        if (phase == Phase.Preparing && detection == null) prepare()
         val list = section(null, tr("dlc_manager.required.desc"))
-        for (entry in displayList) { val line = row(list, entry.resolveDisplayName(), null); val controls = node(line, "div", "row-controls")
-            progress(controls) { (progressByKey[progressKey(entry)] ?: 0f).toDouble() }
-            action(controls, tr("dlc_manager.remote.switch_source")) { switchRequested.add(progressKey(entry)) }.setEnabled(hasMultipleSources(entry))
+        val transfer = batch
+        for (entry in plan?.pending.orEmpty()) {
+            val line = row(list, entry.resolveDisplayName(), null)
+            val controls = node(line, "div", "row-controls")
+            progress(controls) { transfer?.progress(entry) ?: 0.0 }
+            action(controls, tr("dlc_manager.remote.switch_source")) {
+                transfer?.requestSwitch(entry)
+            }.setEnabled(entry.hasMultipleSources)
         }
-        live(content, { statusText }, "page-description"); live(content, { errorText }, "page-error"); progress(content) { if (detecting) -1.0 else if (downloading) getTotalProgress().toDouble() else 0.0 }; downloadButton?.let { mount(footer, it).getElement().setAttribute("class", "button primary") }
-
+        val downloading = phase == Phase.Downloading
+        val preparing = phase == Phase.Preparing
+        val fallback = tr(if (preparing) "dlc_manager.required.preparing" else "dlc_manager.required.ready")
+        val canceling = tr("dlc_manager.required.canceling")
+        live(content, {
+            if (downloading && transfer?.isCanceled() == true) canceling else transfer?.status ?: fallback
+        }, "page-description")
+        live(content, { (phase as? Phase.Failed)?.reason ?: transfer?.error }, "page-error")
+        progress(content) {
+            when (phase) {
+                Phase.Preparing -> -1.0
+                Phase.Downloading, Phase.Applying -> transfer?.progress ?: 0.0
+                else -> 0.0
+            }
+        }
+        if (preparing) return
+        val label = if (downloading) "dlc_manager.required.cancel" else "dlc_manager.required.download"
+        action(footer, tr(label)) {
+            if (downloading) {
+                transfer?.requestCancel()
+                refreshPage()
+            } else start()
+        }.apply {
+            getElement().setAttribute("class", "button primary")
+            setEnabled(phase != Phase.Applying && !(downloading && transfer?.isCanceled() == true))
+        }
     }
-    override fun updatePage() {
 
-        if (pageRevision != 31 * displayList.hashCode() + downloading.hashCode()) refreshPage()
+    override fun removed() {
+        detection?.cancel()
+        detection = null
+        super.removed()
     }
 
+    override fun shouldCloseOnEsc() = false
     override fun showHeaderBackButton() = false
     override fun onClose() {}
 }

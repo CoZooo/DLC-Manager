@@ -3,7 +3,7 @@ package com.cozooo.dclanguage.mps.editor;
 import static com.cozooo.dclanguage.mps.DcConcepts.*;
 import com.cozooo.dclanguage.mps.DcModelCodec;
 import com.cozooo.dclanguage.DcDocuments;
-import com.google.gson.JsonPrimitive;
+import com.cozooo.dclanguage.DcString;
 import static com.cozooo.dclanguage.generated.DcGeneratedSyntax.*;
 import jetbrains.mps.nodeEditor.*;
 import jetbrains.mps.nodeEditor.cells.*;
@@ -43,7 +43,7 @@ public final class DcEditors extends EditorAspectDescriptorBase {
                     @Override public SNode getNode() { return node; }
                 }.createCell());
             } else if (node.getConcept().equals(SCALAR)) {
-                return property(context, node, TEXT, DcDocuments.writeValue(new JsonPrimitive("value")));
+                return property(context, node, TEXT, DcDocuments.writeValue(DcString.of("value")));
             } else {
                 boolean object = node.getConcept().equals(OBJECT);
                 result = EditorCell_Collection.createVertical(context, node);

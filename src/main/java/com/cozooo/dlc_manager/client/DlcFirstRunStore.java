@@ -1,13 +1,13 @@
 package com.cozooo.dlc_manager.client;
 
+import com.cozooo.dclanguage.DcArray;
+import com.cozooo.dclanguage.DcObject;
+import com.cozooo.dclanguage.DcValue;
 import com.cozooo.dlc_manager.core.DlcConfig;
 import com.cozooo.dlc_manager.core.DlcDcConfigIO;
 import com.cozooo.dlc_manager.core.DlcDcFormatUtil;
 import com.cozooo.dlc_manager.core.DlcPaths;
 import com.cozooo.dlc_manager.core.DlcUserPaths;
-import com.google.gson.JsonArray;
-import com.google.gson.JsonElement;
-import com.google.gson.JsonObject;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -65,12 +65,12 @@ public final class DlcFirstRunStore {
             if (!keys.add(key) && readable && Files.exists(storePath)) {
                 return true;
             }
-            JsonObject object = new JsonObject();
-            JsonArray shown = new JsonArray();
+            DcObject object = new DcObject();
+            DcArray shown = new DcArray();
             for (String existing : keys) {
                 shown.add(existing);
             }
-            object.add(SHOWN_KEY, shown);
+            object.put(SHOWN_KEY, shown);
             try {
                 Path parent = storePath.getParent();
                 if (parent != null) {
@@ -103,7 +103,7 @@ public final class DlcFirstRunStore {
 
     private static String installedVersion(Path dlcRoot) {
         Path path = DlcPaths.resolveVersionConfigPath(dlcRoot);
-        JsonObject object = DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.GENERIC);
+        DcObject object = DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.GENERIC);
         String version = DlcDcConfigIO.getStringIgnoreCase(object, "version");
         if (version == null || version.isBlank()) {
             version = DlcDcConfigIO.getStringIgnoreCase(object, "base");
@@ -113,14 +113,14 @@ public final class DlcFirstRunStore {
 
     private static Set<String> readKeys(Path storePath) {
         Set<String> keys = new LinkedHashSet<>();
-        JsonObject object = DlcDcConfigIO.read(storePath, DlcDcConfigIO.Layout.GENERIC);
-        JsonArray shown = DlcDcConfigIO.getArrayIgnoreCase(object, SHOWN_KEY);
+        DcObject object = DlcDcConfigIO.read(storePath, DlcDcConfigIO.Layout.GENERIC);
+        DcArray shown = DlcDcConfigIO.getArrayIgnoreCase(object, SHOWN_KEY);
         if (shown == null) {
             return keys;
         }
-        for (JsonElement element : shown) {
-            if (element != null && element.isJsonPrimitive()) {
-                String value = element.getAsString();
+        for (DcValue element : shown) {
+            if (element != null && element.isScalar()) {
+                String value = element.asString();
                 if (value != null && !value.isBlank()) {
                     keys.add(value);
                 }

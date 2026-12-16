@@ -1,8 +1,8 @@
 package com.cozooo.dclanguage;
 
-import com.google.gson.*;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -23,8 +23,8 @@ class DcWriterTest {
     @Test void additionsUseOriginalSectionAndKeepNestedSectionsIntact() throws Exception {
         DcDocument document = DcDocuments.readText("revision = 1\n# settings\n[basic]\nidentifier = \"main\"\n  [nested]\n  old = true\n[other]\nvalue = \"kept\"\n");
         document.set("basic", "mode", "hash");
-        document.root().addProperty("format", 2);
-        document.category("basic", "nested").addProperty("new", true);
+        document.root().put("format", 2);
+        document.category("basic", "nested").put("new", true);
         String written = document.toText();
         assertTrue(written.indexOf("mode =") < written.indexOf("[nested]"));
         assertTrue(written.indexOf("format =") < written.indexOf("[basic]"));
@@ -34,9 +34,9 @@ class DcWriterTest {
 
     @Test void additionsToImplicitParentsAndNewCategoriesKeepScope() throws Exception {
         DcDocument document = DcDocuments.readText("[a.b]\nx = 1\n[c]\nq = false");
-        document.category("a").addProperty("y", 2);
-        document.set("new", "nested", JsonParser.parseString("{\"entry\": {\"enabled\":true}}"));
-        document.root().addProperty("root_value", "root");
+        document.category("a").put("y", 2);
+        document.set("new", "nested", DcJsonCodec.parse("{\"entry\": {\"enabled\":true}}"));
+        document.root().put("root_value", "root");
         roundTrip(document);
     }
 
@@ -59,15 +59,15 @@ class DcWriterTest {
 
     @Test void replacingASectionAndBareEntryIsSupported() throws Exception {
         DcDocument document = DcDocuments.readText("[a]\nx = 1\n[b]\n\"token\" # token comment\n");
-        document.root().addProperty("a", "new");
-        document.category("b").getAsJsonObject("token").addProperty("enabled", true);
+        document.root().put("a", "new");
+        document.category("b").getObject("token").put("enabled", true);
         assertTrue(document.toText().contains("# token comment"));
         roundTrip(document);
     }
 
     @Test void compositeChangesKeepInteriorCommentsAndTrailingComments() throws Exception {
         DcDocument document = DcDocuments.readText("[a]\nitems = [\n  \"https://example.com/#fragment\", # first\n  2 // second\n] # tail\n");
-        document.set("a", "items", JsonParser.parseString("[3,4]"));
+        document.set("a", "items", DcJsonCodec.parse("[3,4]"));
         String text = document.toText();
         for (String comment : List.of("# first", "// second", "# tail")) assertTrue(text.contains(comment));
         assertFalse(text.contains("#fragment"));
@@ -76,7 +76,7 @@ class DcWriterTest {
 
     @Test void inlineObjectChangesKeepUnknownValuesAndComments() throws Exception {
         DcDocument document = DcDocuments.readText("[a]\nconfig = {\n  title: 'old', # title\n  extra: [1, null, false]\n} # config\nother = 'unchanged'\n");
-        document.category("a").getAsJsonObject("config").addProperty("title", "changed");
+        document.category("a").getObject("config").put("title", "changed");
         String written = document.toText();
         for (String fragment : List.of("# title", "# config", "other = 'unchanged'")) assertTrue(written.contains(fragment));
         roundTrip(document);
@@ -92,11 +92,11 @@ class DcWriterTest {
     }
 
     @Test void normalizedQuotedPathsPreserveNestingAndEmptyObjects() throws Exception {
-        JsonObject root = JsonParser.parseString("{\"root.with.dot\":{\"has\\\"quote\":{\"number\":1}},\"a\":{\"b\":{}},\"empty\":{}}").getAsJsonObject();
-        DcDocument document = DcDocuments.fromJson(root);
+        DcObject root = DcJsonCodec.parseObject("{\"root.with.dot\":{\"has\\\"quote\":{\"number\":1}},\"a\":{\"b\":{}},\"empty\":{}}");
+        DcDocument document = DcDocuments.fromObject(root);
         String text = document.toText(DcWriteOptions.NORMALIZE);
         assertTrue(text.contains("[\"root.with.dot\".\"has\\\"quote\"]"));
-        assertEquals(root, DcDocuments.readText(text).toJson());
+        assertEquals(root, DcDocuments.readText(text).toObject());
     }
 
     @Test void unchangedTextIsIdenticalIncludingFinalNewlinePolicy() throws Exception {
@@ -107,11 +107,13 @@ class DcWriterTest {
 
     @Test void failedSerializationLeavesExistingFileIntact() throws Exception {
         Path path = directory.resolve("sample.dc");
-        Files.writeString(path, "v = 1\n");
+        Files.writeString(path, "v = 1\n[sub]\nk = 2\n");
+        assertThrows(IllegalArgumentException.class, () -> DcNumber.of(Double.NaN));
         DcDocument document = DcDocuments.read(path);
-        document.root().addProperty("v", Double.NaN);
-        assertThrows(IllegalStateException.class, () -> DcDocuments.write(path, document));
-        assertEquals("v = 1\n", Files.readString(path));
+        document.asSection("sub");
+        document.root().put("sub", 99);
+        assertThrows(IllegalArgumentException.class, () -> DcDocuments.write(path, document));
+        assertEquals("v = 1\n[sub]\nk = 2\n", Files.readString(path));
         try (var files = Files.list(directory)) { assertEquals(1, files.count()); }
     }
 
@@ -131,14 +133,14 @@ class DcWriterTest {
     @Test void deterministicGeneratedDocumentsRoundTripAllValueTypes() throws Exception {
         Random random = new Random(73105);
         for (int i = 0; i < 100; i++) {
-            JsonObject root = new JsonObject();
-            for (int key = 0; key < 4; key++) root.add("key." + key, generated(random, 0));
-            DcDocument document = DcDocuments.fromJson(root);
+            DcObject root = new DcObject();
+            for (int key = 0; key < 4; key++) root.put("key." + key, generated(random, 0));
+            DcDocument document = DcDocuments.fromObject(root);
             DcDocument reread = DcDocuments.readText(document.toText());
-            assertEquals(root, reread.toJson());
-            reread.root().addProperty("added", "new value");
+            assertEquals(root, reread.toObject());
+            reread.root().put("added", "new value");
             reread.root().remove("key.1");
-            reread.root().add("key.2", generated(random, 0));
+            reread.root().put("key.2", generated(random, 0));
             roundTrip(reread);
         }
     }
@@ -150,9 +152,9 @@ class DcWriterTest {
             new String[]{"1e900", "2e900"}
         )) {
             DcDocument document = DcDocuments.readText("v = " + values[0] + " # keep\n");
-            document.root().addProperty("v", new java.math.BigDecimal(values[1]));
+            document.root().put("v", DcNumber.of(new BigDecimal(values[1])));
             String written = document.toText();
-            assertEquals(0, new java.math.BigDecimal(values[1]).compareTo(DcDocuments.readText(written).root().get("v").getAsBigDecimal()));
+            assertEquals(0, new BigDecimal(values[1]).compareTo(DcDocuments.readText(written).root().get("v").asBigDecimal()));
             assertTrue(written.contains("# keep"));
         }
     }
@@ -165,41 +167,43 @@ class DcWriterTest {
 
     @Test void inlineObjectAndSectionExtensionsCanBeChangedTogether() throws Exception {
         DcDocument document = DcDocuments.readText("config = {sub: {x: 1}} # inline\n[config.sub]\ny = 2 # extension\n[config.sub.child]\nz = 3\n");
-        document.category("config", "sub").addProperty("x", 4);
-        document.category("config", "sub").addProperty("y", 5);
-        document.category("config", "sub").addProperty("new", 6);
+        document.category("config", "sub").put("x", 4);
+        document.category("config", "sub").put("y", 5);
+        document.category("config", "sub").put("new", 6);
         roundTrip(document);
-        document.category("config").addProperty("sub", "replaced");
+        document.category("config").put("sub", "replaced");
         roundTrip(document);
-        document.root().addProperty("config", "all replaced");
+        document.root().put("config", "all replaced");
         roundTrip(document);
     }
 
-    private void roundTrip(DcDocument document) throws Exception { assertEquals(document.toJson(), DcDocuments.readText(document.toText()).toJson()); }
-    private JsonElement generated(Random random, int depth) {
+    private void roundTrip(DcDocument document) throws Exception { assertEquals(document.toObject(), DcDocuments.readText(document.toText()).toObject()); }
+
+    private DcValue generated(Random random, int depth) {
         int type = random.nextInt(depth < 3 ? 7 : 4);
         return switch (type) {
-            case 0 -> JsonNull.INSTANCE;
-            case 1 -> new JsonPrimitive(random.nextBoolean());
-            case 2 -> new JsonPrimitive(random.nextInt(1000));
-            case 3 -> new JsonPrimitive(List.of("quote\"'\\\n\r\t", "https://url/#hash", "中文😀", "").get(random.nextInt(4)));
+            case 0 -> DcNull.INSTANCE;
+            case 1 -> DcBoolean.of(random.nextBoolean());
+            case 2 -> DcNumber.of(random.nextInt(1000));
+            case 3 -> DcString.of(List.of("quote\"'\\\n\r\t", "https://url/#hash", "中文😀", "").get(random.nextInt(4)));
             case 4, 5 -> {
-                JsonObject object = new JsonObject();
+                DcObject object = new DcObject();
                 int count = random.nextInt(4);
-                for (int i = 0; i < count; i++) object.add("node." + i, generated(random, depth + 1));
+                for (int i = 0; i < count; i++) object.put("node." + i, generated(random, depth + 1));
                 yield object;
             }
             default -> {
-                JsonArray array = new JsonArray();
+                DcArray array = new DcArray();
                 int count = random.nextInt(4);
                 for (int i = 0; i < count; i++) array.add(generated(random, depth + 1));
                 yield array;
             }
         };
     }
+
     @Test void valueWriterUsesTheSameLosslessGrammarAsDocuments() throws Exception {
         for (String json : List.of("true", "null", "[1,2]", "{\"key\":\"value\"}", "\"line\\ntext\"")) {
-            JsonElement value = JsonParser.parseString(json);
+            DcValue value = DcJsonCodec.parse(json);
             String text = DcDocuments.writeValue(value);
             assertEquals(value, DcDocuments.readText("value = " + text).root().get("value"));
         }

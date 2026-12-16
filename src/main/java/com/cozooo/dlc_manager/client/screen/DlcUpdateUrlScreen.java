@@ -114,10 +114,15 @@ public class DlcUpdateUrlScreen extends DlcUrlPageScreen {
                 if (downloaded == null) {
                     throw new IOException("download failed");
                 }
-                DlcUpdateService.ImportValidationResult validation = DlcUpdateService.validateImportPackage(downloaded);
+                var localImport = DlcUpdateService.importLocalPackage(downloaded);
+                var validation = localImport.validation();
                 if (!validation.isValid()) {
                     Files.deleteIfExists(downloaded);
                     Minecraft.getInstance().execute(() -> {
+                        if (Minecraft.getInstance().screen != this) {
+                            downloading = false;
+                            return;
+                        }
                         Component message = DlcMessageAdapter.toImportValidationComponent(validation);
                         showToast(DlcTextCompat.translatable("dlc_manager.update.manager_title"),
                             message);
@@ -129,11 +134,13 @@ public class DlcUpdateUrlScreen extends DlcUrlPageScreen {
                     });
                     return;
                 }
-                boolean imported = DlcUpdateService.importUpdatePackage(downloaded);
+                boolean imported = localImport.imported();
                 if (!imported) {
-                    showToast(DlcTextCompat.translatable("dlc_manager.update.manager_title"),
-                        DlcTextCompat.translatable("dlc_manager.update.dlc_root_missing"));
                     Minecraft.getInstance().execute(() -> {
+                        if (Minecraft.getInstance().screen == this) {
+                            showToast(DlcTextCompat.translatable("dlc_manager.update.manager_title"),
+                                DlcTextCompat.translatable("dlc_manager.update.dlc_root_missing"));
+                        }
                         errorText = DlcTextCompat.translatable("dlc_manager.update.dlc_root_missing").getString();
                         downloading = false;
                         downloadButton.active = true;
@@ -142,9 +149,11 @@ public class DlcUpdateUrlScreen extends DlcUrlPageScreen {
                     });
                     return;
                 }
+                downloaded = null;
+                UpdateCheckResult check = DlcUpdateService.checkForUpdates(true);
                 Minecraft.getInstance().execute(() -> {
                     downloading = false;
-                    promptImportedUpdate();
+                    if (Minecraft.getInstance().screen == this) promptImportedUpdate(check);
                 });
                 return;
             } catch (Exception ex) {
@@ -167,8 +176,7 @@ public class DlcUpdateUrlScreen extends DlcUrlPageScreen {
         }, "dlc-update-url-download").start();
     }
 
-    private void promptImportedUpdate() {
-        UpdateCheckResult check = DlcUpdateService.checkForUpdates(true);
+    private void promptImportedUpdate(UpdateCheckResult check) {
         if (check != null && check.hasUpdates()) {
             Minecraft.getInstance().setScreen(new DlcUpdatePromptScreen(parent, check));
             return;

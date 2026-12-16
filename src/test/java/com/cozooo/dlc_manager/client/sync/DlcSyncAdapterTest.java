@@ -1,5 +1,6 @@
 package com.cozooo.dlc_manager.client.sync;
 
+import com.cozooo.dclanguage.DcObject;
 import com.cozooo.dlc_manager.sync.*;
 import com.cozooo.dlc_manager.sync.DlcSyncModel.*;
 import com.cozooo.dlc_manager.core.*;
@@ -36,6 +37,19 @@ class DlcSyncAdapterTest {
         JsonObject chunk = DlcSyncClient.request("write_chunk"); chunk.addProperty("data", Base64.getEncoder().encodeToString(Files.readAllBytes(bytes))); DlcSyncClient.checked(endpoint, chunk);
         DlcSyncClient.checked(endpoint, DlcSyncClient.request("write_end"));
     }
+    @Test void completionUsesEachSuccessfulRowsDestinationEvenWhenThePlanIsMixed() throws Exception {
+        var adapter = new DlcSyncAdapter();
+        var local = new Item("0:required/main.dc", "main", new File("main", 2, "old"), List.of(), null);
+        var remote = new Item("0:remote/pull.dc", "pull", new File("pull", 3, "new"), List.of(), true);
+        var failed = new Item("0:remote/failed.dc", "failed", new File("failed", 4, "x"), List.of(), true);
+        var rows = DlcSyncModel.plan(List.of(local, failed), List.of(remote), Direction.PUSH, false, Mode.CONFIG);
+        var succeeded = Set.of(local.key(), remote.key());
+        assertEquals(Map.of(root.resolve("required/main.dc"), Direction.PUSH, root.resolve("remote/pull.dc"), Direction.PULL),
+            adapter.completionTargets(rows, succeeded, Mode.CONFIG));
+        assertTrue(adapter.completionTargets(rows, succeeded, Mode.FILES).isEmpty());
+        assertTrue(adapter.completionTargets(rows, Set.of(), Mode.CONFIG).isEmpty());
+    }
+
     @Test void manifestIncludesLocalizedNamesForRemoteAndRequiredDlc() throws Exception {
         Files.writeString(root.resolve("required/main.dc"), "identifier='main'\nfile_name='main.txt'\nappliedTarget='config/main.txt'\n[DisplayName]\nzh_CN='必要资源'\nen_US='Required resource'\n[tip]\nzh_CN='必要资源说明'\n");
         Files.createDirectories(root.resolve("remote"));
@@ -92,8 +106,8 @@ class DlcSyncAdapterTest {
         }
         try (var paths = Files.walk(root.resolve("tmp/sync"))) {
             for (Path path : paths.filter(p -> p.getFileName().toString().equals("recovery.dc")).toList()) {
-                JsonObject log = DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.GENERIC);
-                for (var value : log.getAsJsonArray("entries")) assertFalse(Path.of(value.getAsJsonObject().get("path").getAsString()).isAbsolute());
+                DcObject log = DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.GENERIC);
+                for (var value : log.getArray("entries")) assertFalse(Path.of(value.asObject().get("path").asString()).isAbsolute());
             }
         }
     }
@@ -398,6 +412,22 @@ class DlcSyncAdapterTest {
         Row row = DlcSyncModel.plan(List.of(enabled), List.of(disabled), Direction.PUSH, true, Mode.CONFIG).get(0);
         assertEquals("state_changed", DlcSyncModel.status(row, Mode.CONFIG));
     }
+    @Test void manifestRefreshesAllPresetStatesBetweenScans() throws Exception {
+        presetWithMod();
+        Files.writeString(root.resolve("preset/alias.dc"), "identifier='fileName'\n");
+        var content = new DlcSyncContent(List.of(root));
+        Path state = com.cozooo.dlc_manager.client.preset.DlcPresetStateStore.getStatePath();
+        Files.createDirectories(state.getParent());
+        Files.writeString(state, "[presets]\npreset-main='On'\nfileName='Off'\n");
+        var before = DlcSyncModel.index(content.manifest());
+        Files.writeString(state, "[presets]\npreset-main='Off'\nfileName='Part'\n");
+        var after = DlcSyncModel.index(content.manifest());
+        assertTrue(before.get("0:preset/main.dc").enabled());
+        assertFalse(before.get("0:preset/alias.dc").enabled());
+        assertFalse(after.get("0:preset/main.dc").enabled());
+        assertTrue(after.get("0:preset/alias.dc").enabled());
+    }
+
     @Test void presetMetadataUsesTheSameIdentifierPrecedenceAsThePresetLoader() throws Exception {
         presetWithMod();
         Files.writeString(root.resolve("preset/main.dc"), "identifier='legacy'\n[basic]\nidentifier='  preset-main  '\n");
@@ -463,14 +493,14 @@ class DlcSyncAdapterTest {
         assertFalse(DlcSyncEndpoint.JSON.toJson(adapter.item("manager:config.dc")).contains("secret"));
         try (DlcSyncEndpoint endpoint = new DlcSyncEndpoint(adapter)) {
             beginItem(endpoint, "manager:config.dc");
-            JsonObject values = DlcConfig.buildSyncConfigJson(null); values.getAsJsonObject("downloads").addProperty("maxConcurrentDownloads", 3);
+            JsonObject values = DlcDcJsonBridge.toGsonObject(DlcConfig.buildSyncConfig(null)); values.getAsJsonObject("downloads").addProperty("maxConcurrentDownloads", 3);
             JsonObject settings = DlcSyncClient.request("settings"); settings.add("settings", values); DlcSyncClient.checked(endpoint, settings);
             DlcSyncClient.checked(endpoint, DlcSyncClient.request("apply")); DlcSyncClient.checked(endpoint, DlcSyncClient.request("item_done"));
-            JsonObject after = DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.GENERIC);
-            assertEquals(3, after.getAsJsonObject("downloads").get("maxConcurrentDownloads").getAsInt());
-            assertEquals("secret", after.getAsJsonObject("api").get("apiToken").getAsString());
-            assertEquals("private", after.getAsJsonObject("server").get("serverPassword").getAsString());
-            assertTrue(after.getAsJsonObject("ui").get("showDependencyReminder").getAsBoolean());
+            DcObject after = DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.GENERIC);
+            assertEquals(3, after.getObject("downloads").get("maxConcurrentDownloads").asInt());
+            assertEquals("secret", after.getObject("api").get("apiToken").asString());
+            assertEquals("private", after.getObject("server").get("serverPassword").asString());
+            assertTrue(after.getObject("ui").get("showDependencyReminder").asBoolean());
             DlcSyncClient.checked(endpoint, DlcSyncClient.request("rollback"));
             assertEquals(original, Files.readString(path));
         }

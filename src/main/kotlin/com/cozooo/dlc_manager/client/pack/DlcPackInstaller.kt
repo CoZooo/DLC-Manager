@@ -11,15 +11,26 @@ import com.cozooo.dlc_manager.core.DlcPathUtil
 import com.cozooo.dlc_manager.core.DlcRuntimeState
 import com.cozooo.dlc_manager.core.DlcScanner
 import com.cozooo.dlc_manager.core.DlcType
+import com.cozooo.dlc_manager.core.copyTreeTo
+import com.cozooo.dlc_manager.core.deleteTreeQuietly
+import com.cozooo.dlc_manager.core.ensureParentDirectories
 import com.cozooo.dlc_manager.platform.DlcPlatformServices
 import java.io.IOException
-import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption
 import java.time.Instant
-import java.util.Comparator
 import java.util.Locale
+import kotlin.io.path.ExperimentalPathApi
+import kotlin.io.path.PathWalkOption
+import kotlin.io.path.copyTo
+import kotlin.io.path.createDirectories
+import kotlin.io.path.deleteIfExists
+import kotlin.io.path.exists
+import kotlin.io.path.isDirectory
+import kotlin.io.path.isRegularFile
+import kotlin.io.path.moveTo
 import kotlin.io.path.name
+import kotlin.io.path.useDirectoryEntries
+import kotlin.io.path.walk
 
 class DlcPackInstaller(
     private val instanceRoot: Path,
@@ -43,7 +54,7 @@ class DlcPackInstaller(
         val identifier = metadata.identifier
         val packDir = packDir(identifier)
         val metaPath = packDir.resolve("meta.dc")
-        if (Files.exists(metaPath)) {
+        if (metaPath.exists()) {
             if (!replaceExisting) {
                 throw IOException("DLC Pack already installed: $identifier")
             }
@@ -68,7 +79,7 @@ class DlcPackInstaller(
         txn.replacement = true
         try {
             options.progressListener?.onProgress("Backing up ${pack.metadata.identifier}", -1f)
-            Files.createDirectories(replacementStaging)
+            replacementStaging.createDirectories()
             txn.save(txnPath)
             backupExistingInstallation(oldMeta, packDir, backupDir)
             options.progressListener?.onProgress("Uninstalling ${oldMeta.identifier}", -1f)
@@ -97,7 +108,7 @@ class DlcPackInstaller(
         val identifier = metadata.identifier
         val packDir = packDir(identifier)
         val metaPath = packDir.resolve("meta.dc")
-        if (Files.exists(metaPath)) {
+        if (metaPath.exists()) {
             throw IOException("DLC Pack already installed: $identifier")
         }
         val plan = DlcPackInstallPlan.build(pack, instanceRoot, dlcRoot)
@@ -121,8 +132,8 @@ class DlcPackInstaller(
         try {
             checkCanceled(effectiveOptions.cancelChecker)
             effectiveOptions.progressListener?.onProgress("Preparing $identifier", 0f)
-            Files.createDirectories(staging)
-            Files.createDirectories(packDir)
+            staging.createDirectories()
+            packDir.createDirectories()
             archiveMetadata(pack, packDir)
             effectiveOptions.progressListener?.onProgress("Applying runtime changes", 0.05f)
             applyRuntimeChanges(dependencies, conflicts, txn, txnPath)
@@ -138,17 +149,17 @@ class DlcPackInstaller(
                 val relative = entry.relativePath
                 effectiveOptions.progressListener?.onProgress("Installing $relative", 0.95f + index / totalFiles.toFloat() * 0.03f)
                 val target = DlcPathUtil.resolveInside(instanceRoot, relative)
-                if (Files.exists(target)) {
+                if (target.exists()) {
                     val displaced = DlcPathUtil.resolveInside(packDir, relative)
                     txn.addMovedPath(relative)
                     txn.save(txnPath)
-                    Files.createDirectories(displaced.parent)
-                    Files.move(target, displaced, StandardCopyOption.REPLACE_EXISTING)
+                    displaced.ensureParentDirectories()
+                    target.moveTo(displaced, overwrite = true)
                 }
                 txn.addWrittenPath(relative)
                 txn.save(txnPath)
-                Files.createDirectories(target.parent)
-                Files.copy(entry.source, target, StandardCopyOption.REPLACE_EXISTING)
+                target.ensureParentDirectories()
+                entry.source.copyTo(target, overwrite = true)
                 meta.addInstalledPath(relative)
             }
             checkCanceled(effectiveOptions.cancelChecker)
@@ -194,12 +205,12 @@ class DlcPackInstaller(
         copyRecursive(packDir, backupPackDir)
         for (relative in oldMeta.installedPaths) {
             val source = DlcPathUtil.resolveInside(instanceRoot, relative)
-            if (!Files.isRegularFile(source)) {
+            if (!source.isRegularFile()) {
                 continue
             }
             val target = DlcPathUtil.resolveInside(backupInstalledDir, relative)
-            Files.createDirectories(target.parent)
-            Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING)
+            target.ensureParentDirectories()
+            source.copyTo(target, overwrite = true)
         }
     }
 
@@ -214,32 +225,32 @@ class DlcPackInstaller(
         copyRecursive(currentCacheBackup, packDir.resolve("cf_cache"))
         for (relative in oldMeta.installedPaths) {
             val source = DlcPathUtil.resolveInside(backupInstalledDir, relative)
-            if (!Files.isRegularFile(source)) {
+            if (!source.isRegularFile()) {
                 continue
             }
             val target = DlcPathUtil.resolveInside(instanceRoot, relative)
-            Files.createDirectories(target.parent)
-            Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING)
+            target.ensureParentDirectories()
+            source.copyTo(target, overwrite = true)
         }
     }
 
+    @OptIn(ExperimentalPathApi::class)
     private fun deleteArchivedTargetsFromInstance(backupPackDir: Path) {
-        if (!Files.isDirectory(backupPackDir)) {
+        if (!backupPackDir.isDirectory()) {
             return
         }
-        Files.walk(backupPackDir).use { stream ->
-            stream.filter { Files.isRegularFile(it) }
-                .sorted(Comparator.reverseOrder())
-                .forEach { archived ->
-                    val relative = DlcPathUtil.normalizeRelativePath(backupPackDir.relativize(archived).toString())
-                    if (relative == null || isPackRecordPath(relative)) {
-                        return@forEach
-                    }
-                    val target = DlcPathUtil.resolveInside(instanceRoot, relative)
-                    Files.deleteIfExists(target)
-                    pruneEmptyParents(target.parent, instanceRoot)
+        backupPackDir.walk()
+            .filter { it.isRegularFile() }
+            .sortedDescending()
+            .forEach { archived ->
+                val relative = DlcPathUtil.normalizeRelativePath(backupPackDir.relativize(archived).toString())
+                if (relative == null || isPackRecordPath(relative)) {
+                    return@forEach
                 }
-        }
+                val target = DlcPathUtil.resolveInside(instanceRoot, relative)
+                target.deleteIfExists()
+                pruneEmptyParents(target.parent, instanceRoot)
+            }
     }
 
     fun precheck(pack: DlcPackPackage?): PrecheckResult {
@@ -286,6 +297,7 @@ class DlcPackInstaller(
         return uninstall(identifier, null)
     }
 
+    @OptIn(ExperimentalPathApi::class)
     fun uninstall(identifier: String, progressListener: ProgressListener?): UninstallReport {
         if (!DlcPackMetadata.isValidIdentifier(identifier)) {
             throw IOException("Invalid DLC Pack identifier: $identifier")
@@ -298,29 +310,28 @@ class DlcPackInstaller(
         for ((index, relative) in meta.installedPaths.asReversed().withIndex()) {
             progressListener?.onProgress("Uninstalling $relative", index / deleteTotal.toFloat() * 0.5f)
             val target = DlcPathUtil.resolveInside(instanceRoot, relative)
-            if (Files.deleteIfExists(target)) {
+            if (target.deleteIfExists()) {
                 deleted++
                 pruneEmptyParents(target.parent, instanceRoot)
             }
         }
         var restored = 0
-        if (Files.isDirectory(packDir)) {
-            Files.walk(packDir).use { stream ->
-                val archivedFiles = stream.filter { Files.isRegularFile(it) }
-                    .sorted(Comparator.reverseOrder())
-                    .toList()
-                val restoreTotal = archivedFiles.size.coerceAtLeast(1)
-                for ((index, archived) in archivedFiles.withIndex()) {
-                    val relative = DlcPathUtil.normalizeRelativePath(packDir.relativize(archived).toString()) ?: continue
-                    progressListener?.onProgress("Restoring $relative", 0.5f + index / restoreTotal.toFloat() * 0.45f)
-                    if (isPackRecordPath(relative)) {
-                        continue
-                    }
-                    val target = DlcPathUtil.resolveInside(instanceRoot, relative)
-                    Files.createDirectories(target.parent)
-                    Files.move(archived, target, StandardCopyOption.REPLACE_EXISTING)
-                    restored++
+        if (packDir.isDirectory()) {
+            val archivedFiles = packDir.walk()
+                .filter { it.isRegularFile() }
+                .sortedDescending()
+                .toList()
+            val restoreTotal = archivedFiles.size.coerceAtLeast(1)
+            for ((index, archived) in archivedFiles.withIndex()) {
+                val relative = DlcPathUtil.normalizeRelativePath(packDir.relativize(archived).toString()) ?: continue
+                progressListener?.onProgress("Restoring $relative", 0.5f + index / restoreTotal.toFloat() * 0.45f)
+                if (isPackRecordPath(relative)) {
+                    continue
                 }
+                val target = DlcPathUtil.resolveInside(instanceRoot, relative)
+                target.ensureParentDirectories()
+                archived.moveTo(target, overwrite = true)
+                restored++
             }
         }
         deletePackInstallState(packDir)
@@ -373,8 +384,8 @@ class DlcPackInstaller(
     private fun collectRemoteTargetPaths(installedPaths: Set<String>): Set<String> {
         val targets = LinkedHashSet<String>()
         for (entry in DlcRemoteLoader.load(dlcRoot)) {
-            val configPath = entry.getConfigPath()
-            if (configPath == null || entry.getType() == DlcType.DLC_PACK) {
+            val configPath = entry.configPath
+            if (configPath == null || entry.type == DlcType.DLC_PACK) {
                 continue
             }
             val configRelative = toInstanceRelativePath(configPath)
@@ -432,7 +443,7 @@ class DlcPackInstaller(
         }
         for (relative in remoteTargetPaths) {
             val target = DlcPathUtil.resolveInside(instanceRoot, relative)
-            if (Files.deleteIfExists(target)) {
+            if (target.deleteIfExists()) {
                 pruneEmptyParents(target.parent, instanceRoot)
             }
         }
@@ -463,11 +474,11 @@ class DlcPackInstaller(
 
     private fun archiveMetadata(pack: DlcPackPackage, packDir: Path) {
         val metadataDir = packDir.resolve("metadata")
-        Files.createDirectories(metadataDir)
-        Files.copy(pack.packFile, metadataDir.resolve("pack.dc"), StandardCopyOption.REPLACE_EXISTING)
+        metadataDir.createDirectories()
+        pack.packFile.copyTo(metadataDir.resolve("pack.dc"), overwrite = true)
         val icon = pack.iconFile
-        if (icon != null && Files.isRegularFile(icon)) {
-            Files.copy(icon, metadataDir.resolve(icon.fileName.toString()), StandardCopyOption.REPLACE_EXISTING)
+        if (icon != null && icon.isRegularFile()) {
+            icon.copyTo(metadataDir.resolve(icon.name), overwrite = true)
         }
     }
 
@@ -475,7 +486,7 @@ class DlcPackInstaller(
         for (relative in txn.writtenPaths.asReversed()) {
             try {
                 val target = DlcPathUtil.resolveInside(instanceRoot, relative)
-                Files.deleteIfExists(target)
+                target.deleteIfExists()
                 pruneEmptyParents(target.parent, instanceRoot)
             } catch (_: Exception) {
             }
@@ -483,12 +494,12 @@ class DlcPackInstaller(
         for (relative in txn.movedPaths.asReversed()) {
             try {
                 val archived = DlcPathUtil.resolveInside(packDir, relative)
-                if (!Files.exists(archived)) {
+                if (!archived.exists()) {
                     continue
                 }
                 val target = DlcPathUtil.resolveInside(instanceRoot, relative)
-                Files.createDirectories(target.parent)
-                Files.move(archived, target, StandardCopyOption.REPLACE_EXISTING)
+                target.ensureParentDirectories()
+                archived.moveTo(target, overwrite = true)
             } catch (_: Exception) {
             }
         }
@@ -521,9 +532,9 @@ class DlcPackInstaller(
     private fun resolveCompatibility(metadata: DlcPackMetadata): CompatibilityResolution {
         val result = CompatibilityResolution()
         val version = DlcUpdateVersion.load(dlcRoot)
-        val currentModpack = version.getModpack()
-        val currentBase = version.getBase()
-        val currentDlc = version.getDlc()
+        val currentModpack = version.modpack
+        val currentBase = version.base
+        val currentDlc = version.dlc
         val currentPlatform = DlcPackMetadata.currentPlatform()
         val currentGameVersion = DlcPlatformServices.mcVersion()
         val currentModLoader = DlcPlatformServices.loaderName()
@@ -675,8 +686,8 @@ class DlcPackInstaller(
                 val displaced = DlcPathUtil.resolveInside(packDir, targetRelative)
                 txn.addMovedPath(targetRelative)
                 txn.save(txnPath)
-                Files.createDirectories(displaced.parent)
-                Files.move(target, displaced, StandardCopyOption.REPLACE_EXISTING)
+                displaced.ensureParentDirectories()
+                target.moveTo(displaced, overwrite = true)
             }
         }
     }
@@ -703,12 +714,12 @@ class DlcPackInstaller(
                 break
             }
             try {
-                Files.list(current).use { stream ->
-                    if (stream.findAny().isPresent) {
+                current.useDirectoryEntries { entries ->
+                    if (entries.any()) {
                         return
                     }
                 }
-                Files.deleteIfExists(current)
+                current.deleteIfExists()
             } catch (_: IOException) {
                 break
             }
@@ -717,38 +728,29 @@ class DlcPackInstaller(
     }
 
     private fun deleteRecursive(path: Path?) {
-        if (path == null || !Files.exists(path)) {
-            return
-        }
-        Files.walk(path).use { stream ->
-            stream.sorted(Comparator.reverseOrder()).forEach {
-                try {
-                    Files.deleteIfExists(it)
-                } catch (_: IOException) {
-                }
-            }
-        }
+        path?.deleteTreeQuietly()
     }
 
+    @OptIn(ExperimentalPathApi::class)
     private fun deletePackInstallState(packDir: Path?) {
-        if (packDir == null || !Files.exists(packDir)) {
+        if (packDir == null || !packDir.exists()) {
             return
         }
-        Files.walk(packDir).use { stream ->
-            stream.sorted(Comparator.reverseOrder()).forEach { path ->
+        packDir.walk(PathWalkOption.INCLUDE_DIRECTORIES)
+            .sortedDescending()
+            .forEach { path ->
                 if (path == packDir || isCfCachePath(packDir, path)) {
                     return@forEach
                 }
                 try {
-                    Files.deleteIfExists(path)
+                    path.deleteIfExists()
                 } catch (_: IOException) {
                 }
             }
-        }
         try {
             val cache = packDir.resolve("cf_cache")
-            if (!Files.exists(cache)) {
-                Files.deleteIfExists(packDir)
+            if (!cache.exists()) {
+                packDir.deleteIfExists()
             }
         } catch (_: IOException) {
         }
@@ -760,21 +762,10 @@ class DlcPackInstaller(
     }
 
     private fun copyRecursive(source: Path?, target: Path?) {
-        if (source == null || target == null || !Files.exists(source)) {
+        if (source == null || target == null || !source.exists()) {
             return
         }
-        Files.walk(source).use { stream ->
-            stream.sorted(Comparator.naturalOrder()).forEach { path ->
-                val relative = source.relativize(path)
-                val destination = target.resolve(relative).normalize()
-                if (Files.isDirectory(path)) {
-                    Files.createDirectories(destination)
-                } else if (Files.isRegularFile(path)) {
-                    Files.createDirectories(destination.parent)
-                    Files.copy(path, destination, StandardCopyOption.REPLACE_EXISTING)
-                }
-            }
-        }
+        source.copyTreeTo(target, replaceExisting = true)
     }
 
     private fun normalizeToken(token: String?): String? {

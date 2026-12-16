@@ -7,7 +7,6 @@ import com.cozooo.dlc_manager.core.control.DlcControlModels.DlcApplyOptions
 import com.cozooo.dlc_manager.core.control.DlcControlModels.DlcApplyReport
 import com.cozooo.dlc_manager.core.control.DlcControlService
 import com.cozooo.dlc_manager.platform.DlcPlatformServices
-import java.util.Collections
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -376,12 +375,12 @@ object DlcFtbQuestsLogic {
             putAliasIfPresent(presetAliasToId, preset.getName(), presetId)
             val rawEntry = DlcPresetRuntimeState.getPresetById(presetId)
             if (rawEntry != null) {
-                putAliasIfPresent(presetAliasToId, rawEntry.getFileName(), presetId)
-                val fileName = rawEntry.getFileName()
+                putAliasIfPresent(presetAliasToId, rawEntry.fileName, presetId)
+                val fileName = rawEntry.fileName
                 if (!fileName.isNullOrBlank()) {
                     putAliasIfPresent(presetAliasToId, "$fileName.dc", presetId)
                 }
-                for (localized in rawEntry.getDisplayNames().values) {
+                for (localized in rawEntry.displayNames.values) {
                     putAliasIfPresent(presetAliasToId, localized, presetId)
                 }
             }
@@ -616,9 +615,7 @@ object DlcFtbQuestsLogic {
         return raw.replace("-", "").trim().lowercase(Locale.ROOT)
     }
 
-    private fun immutableSet(values: Set<String>?): Set<String> =
-        if (values.isNullOrEmpty()) emptySet() else Collections.unmodifiableSet(LinkedHashSet(values))
+    private fun immutableSet(values: Set<String>?): Set<String> = values?.toSet().orEmpty()
 
-    private fun immutableMap(values: Map<String, String>?): Map<String, String> =
-        if (values.isNullOrEmpty()) emptyMap() else Collections.unmodifiableMap(LinkedHashMap(values))
+    private fun immutableMap(values: Map<String, String>?): Map<String, String> = values?.toMap().orEmpty()
 }

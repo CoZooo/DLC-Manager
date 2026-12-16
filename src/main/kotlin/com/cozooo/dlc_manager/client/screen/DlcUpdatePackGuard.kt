@@ -1,86 +1,55 @@
 package com.cozooo.dlc_manager.client.screen
 
-import com.cozooo.dlc_manager.platform.DlcTextCompat
-
 import com.cozooo.dlc_manager.client.pack.DlcPackUpdateGuard
-import com.cozooo.dlc_manager.client.update.DlcUpdateService
+import com.cozooo.dlc_manager.client.update.DlcUpdateManifest
 import com.cozooo.dlc_manager.client.update.DlcUpdatePackage
+import com.cozooo.dlc_manager.client.update.DlcUpdateRowPlanner.normalizeVersion
+import com.cozooo.dlc_manager.client.update.DlcUpdateService
 import com.cozooo.dlc_manager.core.DlcPaths
+import com.cozooo.dlc_manager.platform.DlcTextCompat
 import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.screens.Screen
-import net.minecraft.network.chat.Component
 
 object DlcUpdatePackGuard {
     fun confirmBeforeUpdate(
         returnScreen: Screen,
-        packages: List<DlcUpdatePackage?>?,
-        handler: DecisionHandler,
+        packages: List<DlcUpdatePackage?>,
+        proceed: (DlcPackUpdateGuard.CheckResult?, Boolean) -> Unit,
     ) {
-        if (packages.isNullOrEmpty()) { handler.proceed(null, false); return }
-        val unknown = DlcUpdateService.unknownParameters(packages)
+        if (packages.isEmpty()) return proceed(null, false)
+        val client = Minecraft.getInstance()
+        val chain = packages.filterNotNull()
+        val unknown = DlcUpdateService.unknownParameters(chain)
         if (unknown.isNotEmpty()) {
-            Minecraft.getInstance().setScreen(DlcUpdateCompatibilityScreen(returnScreen, unknown) { action ->
-                packages.orEmpty().filterNotNull().forEach { it.setCompatibilityAction(action) }
-                confirmBeforeUpdate(returnScreen, packages, handler)
+            client.setScreen(DlcUpdateCompatibilityScreen(returnScreen, unknown) { action ->
+                chain.forEach { it.compatibilityAction = action }
+                confirmBeforeUpdate(returnScreen, packages, proceed)
             })
             return
         }
-        val target = resolveTargetVersion(packages)
+        val target = resolveTargetVersion(chain)
         val check = DlcPackUpdateGuard.check(DlcPaths.dlcRoot(), target.base, target.dlc)
-        if (!check.hasInstalledPacks() || !check.hasIncompatiblePacks()) {
-            proceed(returnScreen, packages, handler, check, false)
-            return
+        fun chooseWorlds(uninstall: Boolean) {
+            chain.forEach { it.isAllowUninstallPacks = uninstall }
+            client.setScreen(DlcWorldBackupScreen(returnScreen, chain) { proceed(check, uninstall) })
         }
-        val title = DlcTextCompat.translatable("dlc_manager.pack.manager_title")
-        val message = DlcConfirmUtil.buildPackUpdateIncompatibleConfirmMessage(check)
-        Minecraft.getInstance().setScreen(
+        if (!check.hasInstalledPacks() || !check.hasIncompatiblePacks()) return chooseWorlds(false)
+        client.setScreen(
             DlcConfirmScreen({ accepted ->
-                if (accepted) {
-                    Minecraft.getInstance().setScreen(returnScreen)
-                    proceed(returnScreen, packages, handler, check, true)
-                } else {
-                    Minecraft.getInstance().setScreen(returnScreen)
-                }
-            }, title, message, DlcConfirmUtil.confirmYes(), DlcConfirmUtil.confirmNo()),
+                client.setScreen(returnScreen)
+                if (accepted) chooseWorlds(true)
+            }, DlcTextCompat.translatable("dlc_manager.pack.manager_title"),
+                DlcConfirmUtil.buildPackUpdateIncompatibleConfirmMessage(check), DlcConfirmUtil.confirmYes(), DlcConfirmUtil.confirmNo()),
         )
     }
 
-    private fun proceed(returnScreen: Screen, packages: List<DlcUpdatePackage?>?, handler: DecisionHandler, check: DlcPackUpdateGuard.CheckResult?, uninstall: Boolean) {
-        packages.orEmpty().filterNotNull().forEach { it.setAllowUninstallPacks(uninstall) }
-        Minecraft.getInstance().setScreen(DlcWorldBackupScreen(returnScreen, packages.orEmpty().filterNotNull()) { handler.proceed(check, uninstall) })
-    }
+    fun resolveTargetVersion(packages: List<DlcUpdatePackage?>?): TargetVersion =
+        targetVersion(packages?.asReversed()?.firstNotNullOfOrNull { it?.manifest?.version })
 
-    fun resolveTargetVersion(packages: List<DlcUpdatePackage?>?): TargetVersion {
-        var targetBase: String? = null
-        var targetDlc: String? = null
-        if (packages != null) {
-            for (pkg in packages) {
-                val version = pkg?.getManifest()?.getVersion() ?: continue
-                val base = normalize(version.getBase())
-                val dlcOld = normalize(version.getDlcOld())
-                val baseNew = normalize(version.getBaseNew())
-                val dlcNew = normalize(version.getDlcNew())
-                targetBase = baseNew ?: base
-                targetDlc = dlcNew ?: dlcOld
-            }
-        }
-        return TargetVersion(safeVersion(targetBase), safeVersion(targetDlc))
-    }
-
-    private fun normalize(value: String?): String? {
-        return value?.trim()?.takeUnless { it.isBlank() }
-    }
-
-    private fun safeVersion(value: String?): String {
-        return value?.trim()?.takeUnless { it.isBlank() } ?: "1.0.0"
-    }
-
-    fun interface DecisionHandler {
-        fun proceed(check: DlcPackUpdateGuard.CheckResult?, uninstallIncompatible: Boolean)
-    }
-
-    data class TargetVersion(
-        val base: String,
-        val dlc: String,
+    internal fun targetVersion(version: DlcUpdateManifest.VersionInfo?) = TargetVersion(
+        normalizeVersion(version?.baseNew?.takeIf { it.isNotBlank() } ?: version?.base),
+        normalizeVersion(version?.dlcNew?.takeIf { it.isNotBlank() } ?: version?.dlcOld),
     )
+
+    data class TargetVersion(val base: String, val dlc: String)
 }

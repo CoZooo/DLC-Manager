@@ -1,7 +1,5 @@
 package com.cozooo.dclanguage;
 
-import com.google.gson.JsonElement;
-import com.google.gson.JsonObject;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -17,18 +15,24 @@ public final class DcLanguage {
     public boolean caseSensitive() { return caseSensitive; }
     public DcCategory rootCategory() { return root; }
     public Map<String, DcCategory> categories() { return root.categories(); }
+
     public DcLanguage caseSensitive(boolean enabled) {
-        if (registered.size() > 1 || !root.fields().isEmpty()) throw new IllegalStateException("Set case policy before registering fields or categories");
+        if (registered.size() > 1 || !root.fields().isEmpty()) {
+            throw new IllegalStateException("Set case policy before registering fields or categories");
+        }
         caseSensitive = enabled;
         root.caseSensitive(enabled);
         return this;
     }
 
     public DcCategory registerMainCategory(String name, boolean required) { return registerCategory(root, name, required); }
+
     public DcCategory registerCategory(DcCategory parent, String name, boolean required) {
         owned(parent);
         if (name == null || name.isBlank()) throw new IllegalArgumentException("Category name is blank");
-        if (lookup(parent.categories(), name) != null || lookup(parent.fields(), name) != null) throw new IllegalArgumentException("Category already registered: " + name);
+        if (lookup(parent.categories(), name) != null || lookup(parent.fields(), name) != null) {
+            throw new IllegalArgumentException("Category already registered: " + name);
+        }
         List<String> path = new ArrayList<>(parent.path());
         path.add(name);
         DcCategory category = new DcCategory(path, required, caseSensitive);
@@ -40,13 +44,17 @@ public final class DcLanguage {
     public <T> DcField<T> addField(DcCategory category, DcField<T> field, boolean required) {
         owned(category);
         Objects.requireNonNull(field);
-        if (lookup(category.fields(), field.name()) != null || lookup(category.categories(), field.name()) != null) throw new IllegalArgumentException("Field already registered: " + field.name());
+        if (lookup(category.fields(), field.name()) != null || lookup(category.categories(), field.name()) != null) {
+            throw new IllegalArgumentException("Field already registered: " + field.name());
+        }
         category.addField(field, required);
         return field;
     }
 
     private void owned(DcCategory category) {
-        if (category == null || registered.get(category.path()) != category) throw new IllegalArgumentException("Category does not belong to this schema");
+        if (category == null || registered.get(category.path()) != category) {
+            throw new IllegalArgumentException("Category does not belong to this schema");
+        }
     }
 
     public DcValidationResult validate(DcDocument document) {
@@ -56,7 +64,7 @@ public final class DcLanguage {
         return new DcValidationResult(issues);
     }
 
-    private void validateCategory(DcCategory category, JsonObject values, List<DcIssue> issues) {
+    private void validateCategory(DcCategory category, DcObject values, List<DcIssue> issues) {
         String prefix = String.join(".", category.path());
         if (!caseSensitive) {
             List<String> declared = new ArrayList<>(category.fields().keySet());
@@ -68,7 +76,7 @@ public final class DcLanguage {
         }
         for (DcCategory.DcFieldRule rule : category.fields().values()) {
             DcField<?> field = rule.field();
-            JsonElement value = lookup(values.asMap(), field.name());
+            DcValue value = lookup(values.asMap(), field.name());
             String path = join(prefix, field.name());
             if (value == null) {
                 if (rule.required()) issues.add(new DcIssue(path, "Required field is missing"));
@@ -80,12 +88,15 @@ public final class DcLanguage {
             }
         }
         for (DcCategory child : category.categories().values()) {
-            JsonElement value = lookup(values.asMap(), child.name());
+            DcValue value = lookup(values.asMap(), child.name());
             String path = String.join(".", child.path());
             if (value == null) {
                 if (child.required()) issues.add(new DcIssue(path, "Required category is missing"));
-            } else if (!value.isJsonObject()) issues.add(new DcIssue(path, "Category must be an object"));
-            else validateCategory(child, value.getAsJsonObject(), issues);
+            } else if (!(value instanceof DcObject childObject)) {
+                issues.add(new DcIssue(path, "Category must be an object"));
+            } else {
+                validateCategory(child, childObject, issues);
+            }
         }
     }
 
@@ -95,5 +106,6 @@ public final class DcLanguage {
         for (var entry : values.entrySet()) if (entry.getKey().equalsIgnoreCase(name)) return entry.getValue();
         return null;
     }
+
     private static String join(String category, String field) { return category.isEmpty() ? field : category + "." + field; }
 }

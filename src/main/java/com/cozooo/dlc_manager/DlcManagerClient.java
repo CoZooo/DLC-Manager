@@ -7,6 +7,9 @@ import com.cozooo.dlc_manager.client.update.DlcUpdateService;
 import com.cozooo.dlc_manager.compat.ftbquests.DlcFtbQuestsClientNetwork;
 import dev.architectury.event.events.client.ClientLifecycleEvent;
 import dev.architectury.platform.Platform;
+//? if >=26.1 {
+//import dev.architectury.platform.client.ConfigurationScreenRegistry;
+//?}
 
 public class DlcManagerClient {
     public static void init() {
@@ -24,7 +27,9 @@ public class DlcManagerClient {
     }
 
     private static void registerConfigScreen() {
-        //? if <26.1 {
+        //? if >=26.1 {
+        //ConfigurationScreenRegistry.register(Platform.getMod(DlcManager.MOD_ID), DlcConfigScreen::new);
+        //?} else {
         Platform.getMod(DlcManager.MOD_ID).registerConfigurationScreen(DlcConfigScreen::new);
         //?}
     }

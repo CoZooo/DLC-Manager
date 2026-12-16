@@ -1,6 +1,5 @@
 package com.cozooo.dclanguage;
 
-import com.google.gson.JsonObject;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -24,7 +23,7 @@ class DcSectionWriteTest {
         assertTrue(written.contains("# first\r\n"));
         assertTrue(written.contains("future = {\"setting\": 2}\r\n"));
         assertTrue(written.contains("[extension]\r\nvalue = 'unchanged' # untouched\r\n"));
-        assertEquals(document.toJson(), DcDocuments.readText(written).toJson());
+        assertEquals(document.toObject(), DcDocuments.readText(written).toObject());
     }
 
     @Test
@@ -36,7 +35,7 @@ class DcSectionWriteTest {
         assertTrue(written.contains("[basic.future]\n"));
         assertTrue(written.contains("# keep"));
         assertTrue(written.contains("other = 'value'"));
-        assertEquals(document.toJson(), DcDocuments.readText(written).toJson());
+        assertEquals(document.toObject(), DcDocuments.readText(written).toObject());
     }
 
     @Test
@@ -55,34 +54,34 @@ class DcSectionWriteTest {
         assertTrue(written.contains("[options.nested]"));
         assertTrue(written.contains("options = {\"unchanged\": 1}"));
         assertTrue(written.contains("other = 'keep'"));
-        assertEquals(document.toJson(), DcDocuments.readText(written).toJson());
+        assertEquals(document.toObject(), DcDocuments.readText(written).toObject());
     }
 
     @Test
     void replacesLegacyArrayWithSectionAndRetainsItsComments() throws Exception {
         var document = DcDocuments.readText("conflicts = [\n  'old', # keep array note\n] # keep field note\nother = true\n");
-        JsonObject relation = new JsonObject();
-        relation.addProperty("old", "old");
-        document.root().add("conflicts", relation);
+        DcObject relation = new DcObject();
+        relation.put("old", "old");
+        document.root().put("conflicts", relation);
         document.asSection("conflicts");
         String written = document.toText();
         assertFalse(written.contains("conflicts ="));
         assertTrue(written.contains("[conflicts]"));
         assertTrue(written.contains("# keep array note"));
         assertTrue(written.contains("# keep field note"));
-        assertEquals(document.toJson(), DcDocuments.readText(written).toJson());
+        assertEquals(document.toObject(), DcDocuments.readText(written).toObject());
     }
 
     @Test
     void createsEmptySectionAndResolvesQuotedPaths() throws Exception {
         var document = DcDocuments.readText("other = true\n");
-        JsonObject parent = new JsonObject();
-        parent.add("name.with.dots", new JsonObject());
-        document.root().add("parent", parent);
+        DcObject parent = new DcObject();
+        parent.put("name.with.dots", new DcObject());
+        document.root().put("parent", parent);
         document.asSection("parent", "name.with.dots");
         String written = document.toText();
         assertTrue(written.contains("[parent.\"name.with.dots\"]"));
-        assertEquals(document.toJson(), DcDocuments.readText(written).toJson());
+        assertEquals(document.toObject(), DcDocuments.readText(written).toObject());
     }
 
     @Test
@@ -93,7 +92,7 @@ class DcSectionWriteTest {
         assertThrows(IllegalArgumentException.class, () -> document.asSection("field"));
         assertThrows(IllegalArgumentException.class, () -> document.asSection("basic", ""));
         document.asSection("basic");
-        document.root().addProperty("basic", true);
+        document.root().put("basic", true);
         assertThrows(IllegalArgumentException.class, document::toText);
     }
 }

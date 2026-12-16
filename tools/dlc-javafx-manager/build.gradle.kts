@@ -154,6 +154,7 @@ val reusedCommonJavaFiles = listOf(
     "com/cozooo/dlc_manager/core/DlcDcConfigIO.java",
     "com/cozooo/dlc_manager/core/DlcDcFormatUtil.java",
     "com/cozooo/dlc_manager/core/DlcDcDefinition.java",
+    "com/cozooo/dlc_manager/core/DlcDcJsonBridge.java",
     "com/cozooo/dlc_manager/core/DlcItem.java",
     "com/cozooo/dlc_manager/core/DlcPathUtil.java",
     "com/cozooo/dlc_manager/core/DlcPaths.java",
@@ -216,7 +217,7 @@ val javafxRuntimeConfigurations = javafxFatJarPlatforms.mapKeys { (platformName,
 }
 
 dependencies {
-    implementation("com.cozooo:dclanguage:0.1.1")
+    implementation("com.cozooo:dclanguage:0.2.0")
     implementation("com.google.code.gson:gson:2.10.1")
     implementation("org.commonmark:commonmark:0.21.0")
     implementation("org.commonmark:commonmark-ext-gfm-strikethrough:0.21.0")

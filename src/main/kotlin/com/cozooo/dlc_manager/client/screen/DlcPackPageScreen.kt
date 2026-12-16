@@ -1,7 +1,6 @@
 package com.cozooo.dlc_manager.client.screen
 
 import com.sighs.apricityui.init.Element
-import net.minecraft.client.gui.components.Button
 import net.minecraft.client.gui.screens.Screen
 import net.minecraft.network.chat.Component
 import java.util.Locale
@@ -10,7 +9,7 @@ abstract class DlcPackPageScreen(page: DlcUiPage, parent: Screen?, title: Compon
     protected constructor(parent: Screen?, title: Component) : this(DlcUiPage.PAGE, parent, title)
     protected data class PackDetails(val name: Component, val description: Component, val authors: List<String>, val version: String, val icon: String?, val selectedKey: String)
     protected data class PackVersion(val key: String, val label: String)
-    protected data class PackAction(val label: String, val danger: Boolean, val run: Runnable)
+    protected data class PackAction(val label: String, val danger: Boolean, val execute: () -> Unit)
     protected interface PackAdapter<G> {
         fun details(group: G): PackDetails
         fun versions(group: G): List<PackVersion>
@@ -48,18 +47,10 @@ abstract class DlcPackPageScreen(page: DlcUiPage, parent: Screen?, title: Compon
             rich(node(copy, "div", "pack-description"), pack.description)
             val controls = node(line, "div", "row-controls")
             for (choice in adapter.actions(group)) {
-                val button = action(controls, choice.label) { if (canEditPacks()) choice.run.run() }
+                val button = action(controls, choice.label) { if (canEditPacks()) choice.execute() }
                 button.setEnabled(canEditPacks())
                 if (choice.danger) button.getElement().setAttribute("class", "button danger")
             }
         }
-    }
-
-    protected fun renderPackFooter(importButton: Button?, urlButton: Button?, cancelButton: Button?, applyButton: Button?, pending: Boolean) {
-        footerLeading.setAttribute("style", "display:flex")
-        importButton?.let { mount(footerLeading, it) }
-        urlButton?.let { mount(footerLeading, it) }
-        if (pending) cancelButton?.let { mount(footer, it) }
-        applyButton?.let { mount(footer, it).getElement().setAttribute("class", "button primary") }
     }
 }

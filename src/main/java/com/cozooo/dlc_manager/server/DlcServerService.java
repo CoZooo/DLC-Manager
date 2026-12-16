@@ -25,10 +25,12 @@ import com.cozooo.dlc_manager.client.update.DlcUpdateMeta;
 import com.cozooo.dlc_manager.client.update.DlcUpdatePackage;
 import com.cozooo.dlc_manager.client.update.DlcUpdateService;
 import com.cozooo.dlc_manager.client.update.DlcUpdateVersion;
+import com.cozooo.dclanguage.DcObject;
 import com.cozooo.dlc_manager.core.DlcApplyMode;
 import com.cozooo.dlc_manager.core.DlcApplier;
 import com.cozooo.dlc_manager.core.DlcItem;
 import com.cozooo.dlc_manager.core.DlcConfig;
+import com.cozooo.dlc_manager.core.DlcDcJsonBridge;
 import com.cozooo.dlc_manager.core.DlcPaths;
 import com.cozooo.dlc_manager.core.DlcRuntimeState;
 import com.cozooo.dlc_manager.core.DlcScanner;
@@ -66,7 +68,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
@@ -77,7 +78,7 @@ public class DlcServerService {
     private static final int FILE_CHUNK_SIZE = 64 * 1024;
     private static final Set<String> LOGGED_CONNECTION_KEYS = ConcurrentHashMap.newKeySet();
     private static final Object PACK_APPLY_LOCK = new Object();
-    private static volatile PackApplyJob packApplyJob;
+    private static PackApplyJob packApplyJob;
     private static volatile MinecraftServer currentServer;
     private static final java.util.concurrent.ScheduledExecutorService SYNC_HEARTBEATS = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(task -> {
         Thread thread = new Thread(task, "dlc-sync-heartbeat"); thread.setDaemon(true); return thread;
@@ -226,16 +227,9 @@ public class DlcServerService {
                         handlePackImportUrl(request, writer);
                     } else if ("pack_order".equals(type)) {
                         handlePackOrder(request, writer);
-                    } else if ("pack_apply_start".equals(type)) {
-                        handlePackApplyStart(request, writer);
-                    } else if ("pack_apply_status".equals(type)) {
-                        handlePackApplyStatus(writer);
-                    } else if ("pack_apply_pause".equals(type)) {
-                        handlePackApplyPause(writer);
-                    } else if ("pack_apply_resume".equals(type)) {
-                        handlePackApplyResume(writer);
-                    } else if ("pack_apply_cancel".equals(type)) {
-                        handlePackApplyCancel(writer);
+                    } else if ("pack_apply_start".equals(type) || "pack_apply_status".equals(type)
+                        || "pack_apply_pause".equals(type) || "pack_apply_resume".equals(type) || "pack_apply_cancel".equals(type)) {
+                        handlePackApply(type, request, writer);
                     } else if ("set".equals(type)) {
                         handleSet(request, overrides, writer);
                     } else if ("apply".equals(type)) {
@@ -1001,85 +995,36 @@ public class DlcServerService {
         writeLine(writer, response);
     }
 
-    private static void handlePackApplyStart(JsonObject request, BufferedWriter writer) throws IOException {
-        List<String> order = readStringList(request, "order");
-        List<String> uninstallIdentifiers = readStringList(request, "uninstallIdentifiers");
-        List<String> installArchives = readStringList(request, "installArchives");
-        DlcServerPackApplyStatus status = startPackApplyJob(order, uninstallIdentifiers, installArchives);
+    private static void handlePackApply(String type, JsonObject request, BufferedWriter writer) throws IOException {
+        DlcServerPackApplyStatus status;
+        synchronized (PACK_APPLY_LOCK) {
+            PackApplyJob job = packApplyJob;
+            if ("pack_apply_start".equals(type) && (job == null || !job.isRunning())) {
+                job = new PackApplyJob(readStringList(request, "order"), readStringList(request, "uninstallIdentifiers"),
+                    readStringList(request, "installArchives"));
+                packApplyJob = job;
+                Thread thread = new Thread(job::run, "dlc-server-pack-apply");
+                thread.setDaemon(true);
+                thread.start();
+            } else if (job != null) {
+                switch (type) {
+                    case "pack_apply_pause" -> job.pause();
+                    case "pack_apply_resume" -> job.resume();
+                    case "pack_apply_cancel" -> job.cancel();
+                }
+            }
+            if (job == null) {
+                status = new DlcServerPackApplyStatus();
+                status.finished = true;
+                status.success = true;
+                status.progress = 1.0F;
+            } else status = job.toStatus();
+        }
         JsonObject response = new JsonObject();
-        response.addProperty("type", "pack_apply_start");
+        response.addProperty("type", type);
         response.addProperty("ok", true);
         response.add("status", GSON.toJsonTree(status));
         writeLine(writer, response);
-    }
-
-    private static void handlePackApplyStatus(BufferedWriter writer) throws IOException {
-        JsonObject response = new JsonObject();
-        response.addProperty("type", "pack_apply_status");
-        response.add("status", GSON.toJsonTree(currentPackApplyStatus()));
-        writeLine(writer, response);
-    }
-
-    private static void handlePackApplyPause(BufferedWriter writer) throws IOException {
-        PackApplyJob job = packApplyJob;
-        if (job != null) {
-            job.pause();
-        }
-        JsonObject response = new JsonObject();
-        response.addProperty("type", "pack_apply_pause");
-        response.add("status", GSON.toJsonTree(currentPackApplyStatus()));
-        writeLine(writer, response);
-    }
-
-    private static void handlePackApplyResume(BufferedWriter writer) throws IOException {
-        PackApplyJob job = packApplyJob;
-        if (job != null) {
-            job.resume();
-        }
-        JsonObject response = new JsonObject();
-        response.addProperty("type", "pack_apply_resume");
-        response.add("status", GSON.toJsonTree(currentPackApplyStatus()));
-        writeLine(writer, response);
-    }
-
-    private static void handlePackApplyCancel(BufferedWriter writer) throws IOException {
-        PackApplyJob job = packApplyJob;
-        if (job != null) {
-            job.cancel();
-        }
-        JsonObject response = new JsonObject();
-        response.addProperty("type", "pack_apply_cancel");
-        response.add("status", GSON.toJsonTree(currentPackApplyStatus()));
-        writeLine(writer, response);
-    }
-
-    private static DlcServerPackApplyStatus startPackApplyJob(List<String> order, List<String> uninstallIdentifiers, List<String> installArchives) {
-        synchronized (PACK_APPLY_LOCK) {
-            PackApplyJob existing = packApplyJob;
-            if (existing != null && existing.isRunning()) {
-                return existing.toStatus();
-            }
-            PackApplyJob job = new PackApplyJob(order, uninstallIdentifiers, installArchives);
-            packApplyJob = job;
-            Thread thread = new Thread(job::run, "dlc-server-pack-apply");
-            thread.setDaemon(true);
-            thread.start();
-            return job.toStatus();
-        }
-    }
-
-    private static DlcServerPackApplyStatus currentPackApplyStatus() {
-        PackApplyJob job = packApplyJob;
-        if (job != null) {
-            return job.toStatus();
-        }
-        DlcServerPackApplyStatus status = new DlcServerPackApplyStatus();
-        status.finished = true;
-        status.success = true;
-        status.totalCount = 0;
-        status.completedCount = 0;
-        status.progress = 1.0F;
-        return status;
     }
 
     private static List<DlcServerPackInfo> scanServerPackArchives(String lang) {
@@ -1108,7 +1053,7 @@ public class DlcServerService {
     private static DlcServerPackInfo inspectServerPackArchive(Path archive, Path packRoot, Map<String, DlcPackMeta> installed, String lang) {
         Path staging = null;
         try {
-            staging = DlcPackArchive.extractToStaging(archive, DlcConfig.getDlcRoot()).stagingDir;
+            staging = DlcPackArchive.extractPreviewToStaging(archive, DlcConfig.getDlcRoot(), true).stagingDir;
             DlcPackPackage.Result result = DlcPackPackage.inspect(staging);
             if (!result.valid || result.pack == null) {
                 return null;
@@ -1137,20 +1082,22 @@ public class DlcServerService {
         }
     }
 
-    private static UpdatePackActionResult installServerPack(String archivePath) {
+    private static UpdatePackActionResult installServerPack(String archivePath) throws IOException {
         return installServerPack(archivePath, null, null);
     }
 
     private static UpdatePackActionResult installServerPack(String archivePath, DlcPackInstaller.ProgressListener progressListener,
-                                                            DlcDownloadService.CancelChecker cancelChecker) {
+                                                            DlcDownloadService.CancelChecker cancelChecker) throws DlcDownloadService.DownloadCanceledException {
         Path archive = resolvePackArchive(archivePath);
         if (archive == null || !Files.isRegularFile(archive)) {
             return UpdatePackActionResult.fail("invalid pack archive");
         }
         Path staging = null;
         try {
+            DlcDownloadService.checkCanceled(cancelChecker);
             staging = DlcPackArchive.extractToStaging(archive, DlcConfig.getDlcRoot()).stagingDir;
             DlcPackPackage.Result result = DlcPackPackage.inspect(staging);
+            DlcDownloadService.checkCanceled(cancelChecker);
             if (!result.valid || result.pack == null) {
                 return UpdatePackActionResult.fail(result.error == null ? "invalid DLC Pack" : result.error);
             }
@@ -1164,8 +1111,12 @@ public class DlcServerService {
                 ? DlcPackInstaller.InstallOptions.applyConfirmedRuntimeChanges()
                 : DlcPackInstaller.InstallOptions.strict();
             options = options.withProgressListener(progressListener).withCancelChecker(cancelChecker);
+            DlcDownloadService.checkCanceled(cancelChecker);
             installer.install(result.pack, replace, options);
             return UpdatePackActionResult.ok("installed");
+        } catch (DlcDownloadService.DownloadCanceledException ex) {
+            if (cancelChecker != null) throw ex;
+            return UpdatePackActionResult.fail(ex.getMessage() == null ? "canceled" : ex.getMessage());
         } catch (Exception ex) {
             return UpdatePackActionResult.fail(ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage());
         } finally {
@@ -1699,16 +1650,16 @@ public class DlcServerService {
         JsonObject response = new JsonObject();
         response.addProperty("type", "config_get");
         response.addProperty("ok", true);
-        response.add("config", DlcConfig.buildServerConfigJson());
+        response.add("config", DlcDcJsonBridge.toGsonObject(DlcConfig.buildServerConfig()));
         writeLine(writer, response);
     }
 
     private static void handleConfigSet(JsonObject request, BufferedWriter writer) throws IOException {
         boolean ok = false;
         if (request.has("config") && request.get("config").isJsonObject()) {
-            JsonObject config = request.getAsJsonObject("config");
-            DlcConfig.applySharedConfigJson(config);
-            DlcConfig.applyServerConfigJson(config);
+            DcObject config = DlcDcJsonBridge.fromGsonObject(request.getAsJsonObject("config"));
+            DlcConfig.applySharedConfig(config);
+            DlcConfig.applyServerConfig(config);
             DlcConfig.saveShared();
             DlcConfig.saveServer();
             ok = true;
@@ -1837,172 +1788,101 @@ public class DlcServerService {
         private final List<String> order;
         private final List<String> uninstallIdentifiers;
         private final List<String> installArchives;
-        private final AtomicBoolean cancelRequested = new AtomicBoolean(false);
-        private final AtomicBoolean pauseRequested = new AtomicBoolean(false);
-        private final Object pauseLock = new Object();
-        private volatile boolean running = true;
-        private volatile boolean finished;
-        private volatile boolean success;
-        private volatile boolean canceled;
-        private volatile boolean paused;
-        private volatile int totalCount;
-        private volatile int completedCount;
-        private volatile float progress;
-        private volatile String message = "dlc_manager.pack.operation_applying";
-        private volatile String detail;
-        private volatile String error;
+        private enum Phase { ACTIVE, PAUSED, CANCELING, SUCCESS, CANCELED, FAILED }
+
+        private Phase phase = Phase.ACTIVE;
+        private int completedCount;
+        private float progress;
+        private String message = "dlc_manager.pack.operation_applying";
+        private String detail;
+        private String error;
 
         private PackApplyJob(List<String> order, List<String> uninstallIdentifiers, List<String> installArchives) {
-            this.order = order == null ? List.of() : order;
-            this.uninstallIdentifiers = uninstallIdentifiers == null ? List.of() : uninstallIdentifiers;
-            this.installArchives = installArchives == null ? List.of() : installArchives;
-            this.totalCount = Math.max(1, this.uninstallIdentifiers.size() + this.installArchives.size());
+            this.order = order;
+            this.uninstallIdentifiers = uninstallIdentifiers;
+            this.installArchives = installArchives;
         }
 
-        private boolean isRunning() {
-            return running;
+        private synchronized boolean isRunning() {
+            return phase == Phase.ACTIVE || phase == Phase.PAUSED || phase == Phase.CANCELING;
         }
 
-        private void cancel() {
-            cancelRequested.set(true);
-            message = "dlc_manager.pack.canceling";
-            detail = null;
-            synchronized (pauseLock) {
-                pauseLock.notifyAll();
+        private synchronized void cancel() {
+            if (!isRunning()) return;
+            phase = Phase.CANCELING;
+            notifyAll();
+        }
+
+        private synchronized void pause() {
+            if (phase == Phase.ACTIVE) phase = Phase.PAUSED;
+        }
+
+        private synchronized void resume() {
+            if (phase != Phase.PAUSED) return;
+            phase = Phase.ACTIVE;
+            notifyAll();
+        }
+
+        private synchronized boolean cancellationRequested() {
+            while (phase == Phase.PAUSED) {
+                try {
+                    wait();
+                } catch (InterruptedException ignored) {
+                }
             }
-        }
-
-        private void pause() {
-            if (!running || finished) {
-                return;
-            }
-            pauseRequested.set(true);
-            paused = true;
-            message = "dlc_manager.pack.paused";
-            detail = null;
-        }
-
-        private void resume() {
-            pauseRequested.set(false);
-            paused = false;
-            synchronized (pauseLock) {
-                pauseLock.notifyAll();
-            }
+            return phase == Phase.CANCELING;
         }
 
         private void run() {
             try {
-                checkCanceled();
-                message = "dlc_manager.pack.operation_applying";
-                detail = null;
-                progress = 0.0F;
-                if (!DlcPackOrder.save(packOrderPath(), order)) {
-                    throw new IOException("save order failed");
-                }
-                boolean hasUninstallPhase = !uninstallIdentifiers.isEmpty();
-                boolean hasInstallPhase = !installArchives.isEmpty();
-                float uninstallTotalSpan = hasUninstallPhase && hasInstallPhase ? 0.35F : hasUninstallPhase ? 1.0F : 0.0F;
-                float installTotalSpan = hasUninstallPhase && hasInstallPhase ? 0.65F : hasInstallPhase ? 1.0F : 0.0F;
-                float uninstallSpan = uninstallIdentifiers.isEmpty() ? 0.0F : uninstallTotalSpan / (float) uninstallIdentifiers.size();
-                float installSpan = installArchives.isEmpty() ? 0.0F : installTotalSpan / (float) installArchives.size();
-                float phaseOffset = 0.0F;
-                for (String identifier : uninstallIdentifiers) {
-                    checkCanceled();
-                    float offset = phaseOffset;
-                    runStep("dlc_manager.pack.operation_uninstalling", offset, uninstallSpan, progressUpdater -> {
-                        UpdatePackActionResult result = uninstallServerPack(identifier, (status, value) -> {
-                            waitIfPaused();
-                            detail = status;
-                            progressUpdater.update(normalizeProgressStatus(status, "dlc_manager.pack.operation_uninstalling"), value);
-                        });
-                        if (!result.ok) {
-                            throw new IOException(result.message);
-                        }
-                    });
-                    phaseOffset += uninstallSpan;
-                }
-                for (String archive : installArchives) {
-                    checkCanceled();
-                    float offset = phaseOffset;
-                    runStep("dlc_manager.pack.operation_installing", offset, installSpan, progressUpdater -> {
-                        UpdatePackActionResult result = installServerPack(
-                            archive,
-                            (status, value) -> {
-                                waitIfPaused();
-                                detail = status;
-                                progressUpdater.update(normalizeProgressStatus(status, "dlc_manager.pack.operation_installing"), value);
-                            },
-                            () -> {
-                                waitIfPaused();
-                                return cancelRequested.get();
-                            }
-                        );
-                        if (!result.ok) {
-                            throw new IOException(result.message);
-                        }
-                    });
-                    phaseOffset += installSpan;
-                }
-                success = true;
-                progress = 1.0F;
-                message = "dlc_manager.pack.apply_success";
-                detail = null;
+                DlcDownloadService.checkCanceled(this::cancellationRequested);
+                if (!DlcPackOrder.save(packOrderPath(), order)) throw new IOException("save order failed");
+                float split = uninstallIdentifiers.isEmpty() ? 0f : installArchives.isEmpty() ? 1f : 0.35f;
+                applySteps(uninstallIdentifiers, "dlc_manager.pack.operation_uninstalling", 0f, split,
+                    DlcServerService::uninstallServerPack);
+                applySteps(installArchives, "dlc_manager.pack.operation_installing", split, 1f - split,
+                    (archive, listener) -> installServerPack(archive, listener, this::cancellationRequested));
+                finish(Phase.SUCCESS, null);
             } catch (DlcDownloadService.DownloadCanceledException ex) {
-                canceled = true;
-                error = "canceled";
-                message = "dlc_manager.pack.canceled";
-                detail = null;
-            } catch (Exception ex) {
-                error = ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage();
-                message = error;
-            } finally {
-                running = false;
-                finished = true;
+                finish(Phase.CANCELED, "canceled");
+            } catch (Exception | Error ex) {
+                finish(Phase.FAILED, ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage());
+                if (ex instanceof Error error) throw error;
+                if (ex instanceof java.util.concurrent.CancellationException canceled) throw canceled;
             }
         }
 
-        private void runStep(String label, float offset, float span, ThrowingStep action) throws Exception {
-            waitIfPaused();
-            message = label;
-            detail = null;
-            updateProgress(offset, span, -1.0F);
-            action.run((status, value) -> {
-                waitIfPaused();
-                message = status;
-                updateProgress(offset, span, value);
-            });
-            completedCount++;
-            updateProgress(offset, span, 1.0F);
+        private synchronized void finish(Phase outcome, String reason) {
+            phase = outcome;
+            error = reason;
+            notifyAll();
         }
 
-        private void updateProgress(float offset, float span, float stepProgress) {
-            if (stepProgress < 0.0F) {
-                progress = -1.0F;
-                return;
-            }
-            progress = Math.max(0.0F, Math.min(1.0F, offset + Math.max(0.0F, Math.min(1.0F, stepProgress)) * span));
-        }
-
-        private void checkCanceled() throws DlcDownloadService.DownloadCanceledException {
-            waitIfPaused();
-            if (cancelRequested.get()) {
-                throw new DlcDownloadService.DownloadCanceledException("canceled");
-            }
-        }
-
-        private void waitIfPaused() {
-            while (pauseRequested.get() && !cancelRequested.get()) {
-                paused = true;
-                message = "dlc_manager.pack.paused";
-                detail = null;
-                synchronized (pauseLock) {
-                    try {
-                        pauseLock.wait(200L);
-                    } catch (InterruptedException ignored) {
+        private void applySteps(List<String> entries, String label, float start, float span, PackAction action) throws IOException {
+            if (entries.isEmpty()) return;
+            float weight = span / entries.size();
+            for (int index = 0; index < entries.size(); index++) {
+                DlcDownloadService.checkCanceled(this::cancellationRequested);
+                float offset = start + index * weight;
+                synchronized (this) {
+                    message = label;
+                    detail = null;
+                    progress = -1f;
+                }
+                UpdatePackActionResult result = action.run(entries.get(index), (status, value) -> {
+                    synchronized (this) {
+                        if (cancellationRequested()) return;
+                        message = normalizeProgressStatus(status, label);
+                        detail = status;
+                        progress = value < 0f ? -1f : Math.min(1f, offset + Math.min(1f, value) * weight);
                     }
+                });
+                if (!result.ok) throw new IOException(result.message);
+                synchronized (this) {
+                    completedCount++;
+                    progress = Math.min(1f, offset + weight);
                 }
             }
-            paused = false;
         }
 
         private String normalizeProgressStatus(String status, String fallback) {
@@ -2033,29 +1913,32 @@ public class DlcServerService {
             return fallback;
         }
 
-        private DlcServerPackApplyStatus toStatus() {
+        private synchronized DlcServerPackApplyStatus toStatus() {
             DlcServerPackApplyStatus status = new DlcServerPackApplyStatus();
-            status.running = running;
-            status.finished = finished;
-            status.success = success;
-            status.canceled = canceled;
-            status.paused = paused;
-            status.totalCount = totalCount;
+            status.running = isRunning();
+            status.finished = !status.running;
+            status.success = phase == Phase.SUCCESS;
+            status.canceled = phase == Phase.CANCELED;
+            status.paused = phase == Phase.PAUSED;
+            status.totalCount = Math.max(1, uninstallIdentifiers.size() + installArchives.size());
             status.completedCount = completedCount;
-            status.progress = progress;
-            status.message = message;
-            status.detail = detail;
+            status.progress = status.success ? 1f : progress;
+            status.message = switch (phase) {
+                case ACTIVE -> message;
+                case PAUSED -> "dlc_manager.pack.paused";
+                case CANCELING -> "dlc_manager.pack.canceling";
+                case SUCCESS -> "dlc_manager.pack.apply_success";
+                case CANCELED -> "dlc_manager.pack.canceled";
+                case FAILED -> error;
+            };
+            status.detail = phase == Phase.ACTIVE ? detail : null;
             status.error = error;
             return status;
         }
     }
 
-    private interface ProgressUpdater {
-        void update(String status, float progress);
-    }
-
-    private interface ThrowingStep {
-        void run(ProgressUpdater progressUpdater) throws Exception;
+    private interface PackAction {
+        UpdatePackActionResult run(String entry, DlcPackInstaller.ProgressListener listener) throws IOException;
     }
 
     private static class UpdatePackActionResult {

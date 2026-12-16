@@ -4,12 +4,20 @@ import com.cozooo.dlc_manager.client.core.DlcZipUtil
 import com.cozooo.dlc_manager.client.preset.DlcPresetRuntimeState
 import com.cozooo.dlc_manager.core.DlcPathUtil
 import com.cozooo.dlc_manager.core.DlcRuntimeState
+import com.cozooo.dlc_manager.core.copyTreeTo
+import com.cozooo.dlc_manager.core.ensureParentDirectories
 import java.io.IOException
-import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption
-import java.util.Comparator
 import java.util.Locale
+import kotlin.io.path.ExperimentalPathApi
+import kotlin.io.path.copyTo
+import kotlin.io.path.deleteIfExists
+import kotlin.io.path.exists
+import kotlin.io.path.isDirectory
+import kotlin.io.path.isRegularFile
+import kotlin.io.path.moveTo
+import kotlin.io.path.useDirectoryEntries
+import kotlin.io.path.walk
 
 object DlcPackRecovery {
     @JvmStatic
@@ -19,16 +27,15 @@ object DlcPackRecovery {
             return report
         }
         val stagingRoot = dlcRoot.resolve("tmp").resolve("_staging").toAbsolutePath().normalize()
-        if (!Files.isDirectory(stagingRoot)) {
+        if (!stagingRoot.isDirectory()) {
             return report
         }
         try {
-            Files.list(stagingRoot).use { stream ->
-                stream.filter { Files.isDirectory(it) }
-                    .toList()
+            stagingRoot.useDirectoryEntries { entries ->
+                entries.filter { it.isDirectory() }
                     .mapNotNull { staging ->
                         val txnPath = staging.resolve("txn.dc")
-                        if (!Files.exists(txnPath)) {
+                        if (!txnPath.exists()) {
                             report.unknown++
                             return@mapNotNull null
                         }
@@ -52,7 +59,7 @@ object DlcPackRecovery {
         report.transactions++
         if (txn.status == DlcPackTransaction.Status.RUNNING) {
             val packDir = packDir(dlcRoot, txn.identifier)
-            if (Files.exists(packDir.resolve("meta.dc"))) {
+            if (packDir.resolve("meta.dc").exists()) {
                 report.cleaned++
                 DlcZipUtil.deleteRecursive(staging)
                 return
@@ -76,7 +83,7 @@ object DlcPackRecovery {
         val backupDir = staging.resolve("replacement_backup")
         var backupPackDir = backupDir.resolve("pack_dir")
         var installedSnapshot = backupDir.resolve("installed")
-        if (!Files.isDirectory(backupPackDir)) {
+        if (!backupPackDir.isDirectory()) {
             backupPackDir = staging.resolve("pack_dir")
             installedSnapshot = staging.resolve("installed")
         }
@@ -88,7 +95,7 @@ object DlcPackRecovery {
             copyRecursive(backupPackDir, packDir)
             for (relative in oldMeta.installedPaths) {
                 val source = DlcPathUtil.resolveInside(installedSnapshot, relative)
-                if (!Files.exists(source)) {
+                if (!source.exists()) {
                     continue
                 }
                 val target = DlcPathUtil.resolveInside(instanceRoot, relative)
@@ -103,7 +110,7 @@ object DlcPackRecovery {
         for (relative in txn.writtenPaths.asReversed()) {
             try {
                 val target = DlcPathUtil.resolveInside(instanceRoot, relative)
-                if (Files.deleteIfExists(target)) {
+                if (target.deleteIfExists()) {
                     report.deletedWritten++
                 }
                 pruneEmptyParents(target.parent, instanceRoot)
@@ -117,12 +124,12 @@ object DlcPackRecovery {
         for (relative in toRestore) {
             try {
                 val archived = DlcPathUtil.resolveInside(packDir, relative)
-                if (!Files.exists(archived)) {
+                if (!archived.exists()) {
                     continue
                 }
                 val target = DlcPathUtil.resolveInside(instanceRoot, relative)
-                Files.createDirectories(target.parent)
-                Files.move(archived, target, StandardCopyOption.REPLACE_EXISTING)
+                target.ensureParentDirectories()
+                archived.moveTo(target, overwrite = true)
                 report.restored++
             } catch (_: Exception) {
             }
@@ -130,67 +137,56 @@ object DlcPackRecovery {
         restoreRuntimeChanges(txn)
     }
 
+    @OptIn(ExperimentalPathApi::class)
     private fun archivedRelativePaths(packDir: Path): MutableSet<String> {
         val paths = LinkedHashSet<String>()
-        if (!Files.isDirectory(packDir)) {
+        if (!packDir.isDirectory()) {
             return paths
         }
         try {
-            Files.walk(packDir).use { stream ->
-                stream.filter { Files.isRegularFile(it) }
-                    .sorted(Comparator.reverseOrder())
-                    .forEach { archived ->
-                        val relative = DlcPathUtil.normalizeRelativePath(packDir.relativize(archived).toString())
-                        if (relative != null && !isPackRecordPath(relative)) {
-                            paths.add(relative)
-                        }
+            packDir.walk()
+                .filter { it.isRegularFile() }
+                .sortedDescending()
+                .forEach { archived ->
+                    val relative = DlcPathUtil.normalizeRelativePath(packDir.relativize(archived).toString())
+                    if (relative != null && !isPackRecordPath(relative)) {
+                        paths.add(relative)
                     }
-            }
+                }
         } catch (_: IOException) {
         }
         return paths
     }
 
+    @OptIn(ExperimentalPathApi::class)
     private fun deleteArchivedTargetsFromInstance(instanceRoot: Path, backupPackDir: Path) {
-        if (!Files.isDirectory(backupPackDir)) {
+        if (!backupPackDir.isDirectory()) {
             return
         }
-        Files.walk(backupPackDir).use { stream ->
-            stream.filter { Files.isRegularFile(it) }
-                .sorted(Comparator.reverseOrder())
-                .forEach { archived ->
-                    val relative = DlcPathUtil.normalizeRelativePath(backupPackDir.relativize(archived).toString())
-                    if (relative == null || isPackRecordPath(relative)) {
-                        return@forEach
-                    }
-                    val target = DlcPathUtil.resolveInside(instanceRoot, relative)
-                    Files.deleteIfExists(target)
-                    pruneEmptyParents(target.parent, instanceRoot)
+        backupPackDir.walk()
+            .filter { it.isRegularFile() }
+            .sortedDescending()
+            .forEach { archived ->
+                val relative = DlcPathUtil.normalizeRelativePath(backupPackDir.relativize(archived).toString())
+                if (relative == null || isPackRecordPath(relative)) {
+                    return@forEach
                 }
-        }
+                val target = DlcPathUtil.resolveInside(instanceRoot, relative)
+                target.deleteIfExists()
+                pruneEmptyParents(target.parent, instanceRoot)
+            }
     }
 
     private fun copyRecursive(source: Path?, target: Path?) {
-        if (source == null || target == null || !Files.exists(source)) {
+        if (source == null || target == null || !source.exists()) {
             return
         }
-        if (Files.isRegularFile(source)) {
-            Files.createDirectories(target.parent)
-            Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING)
+        if (source.isRegularFile()) {
+            target.ensureParentDirectories()
+            source.copyTo(target, overwrite = true)
             return
         }
-        Files.walk(source).use { stream ->
-            stream.sorted(Comparator.naturalOrder()).forEach { path ->
-                val relative = source.relativize(path)
-                val destination = target.resolve(relative).normalize()
-                if (Files.isDirectory(path)) {
-                    Files.createDirectories(destination)
-                } else if (Files.isRegularFile(path)) {
-                    Files.createDirectories(destination.parent)
-                    Files.copy(path, destination, StandardCopyOption.REPLACE_EXISTING)
-                }
-            }
-        }
+        source.copyTreeTo(target, replaceExisting = true)
     }
 
     private fun restoreRuntimeChanges(txn: DlcPackTransaction) {
@@ -240,12 +236,12 @@ object DlcPackRecovery {
                 break
             }
             try {
-                Files.list(current).use { stream ->
-                    if (stream.findAny().isPresent) {
+                current.useDirectoryEntries { entries ->
+                    if (entries.any()) {
                         return
                     }
                 }
-                Files.deleteIfExists(current)
+                current.deleteIfExists()
             } catch (_: IOException) {
                 break
             }

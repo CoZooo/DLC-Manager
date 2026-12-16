@@ -1,287 +1,136 @@
 package com.cozooo.dlc_manager.client.screen
 
-import com.cozooo.dlc_manager.client.screen.DlcScreenCompat
-
-import com.cozooo.dlc_manager.platform.DlcTextCompat
-
 import com.cozooo.dlc_manager.client.server.DlcServerConnection
 import com.cozooo.dlc_manager.client.server.DlcServerEntry
 import com.cozooo.dlc_manager.client.server.DlcServerList
-import com.cozooo.dlc_manager.client.server.DlcServerRconInfo
+import com.cozooo.dlc_manager.platform.DlcTextCompat
 import com.cozooo.dlc_manager.server.DlcRconClient
+import com.sighs.apricityui.init.Element
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import net.minecraft.client.Minecraft
-import net.minecraft.client.gui.components.Button
-import net.minecraft.client.gui.components.EditBox
 import net.minecraft.client.gui.screens.Screen
-import net.minecraft.network.chat.Component
-import java.util.concurrent.CompletableFuture
 
 class DlcServerRconScreen(
-    private val parent: Screen?,
+    parent: Screen?,
     private val entry: DlcServerEntry?,
 ) : DlcPageScreen(DlcUiPage.SERVER_RCON, parent, DlcTextCompat.translatable("dlc_manager.server.rcon_title")) {
-    private var portField: EditBox? = null
-    private var passwordField: EditBox? = null
-    private var connectButton: Button? = null
-    private var backButton: Button? = null
-    private var playersButton: Button? = null
-    private var consoleButton: Button? = null
-    private var quickButton: Button? = null
-
-    private var rconEnabled = false
-    private var passwordSet = false
-    private var connected = false
-    private var loadingInfo = false
-    private var connectOnly = true
-    private var autoConnectAttempted = false
-    private var connectingRcon = false
-    private var statusText: String? = null
-
-    private var rconPort = 25575
-    private var rconPassword = ""
-
-    private fun initControls() {
-        clearWidgets()
-        loadSavedRcon()
-        if (connectOnly) {
-            initConnectPanel()
-        } else {
-            initHubPanel()
-        }
+    private sealed interface State {
+        data object Ready : State
+        data object Connecting : State
+        class Connected(val port: Int, val password: String) : State
     }
 
-    private fun initConnectPanel() {
-        val centerX = width / 2
-        val topY = 60
-        val fieldWidth = kotlin.math.min(220, width - 80)
-        val fieldX = centerX - fieldWidth / 2
+    private var state: State = State.Ready
+    private var port = (entry?.rconPort?.takeIf { it > 0 } ?: 25575).toString()
+    private var password = entry?.rconPassword.orEmpty().take(256)
+    private var portEdited = false
+    private var portInput: Element? = null
+    private var connectButton: DlcUiButton? = null
+    private var info: Job? = null
+    private var autoConnectAttempted = false
+    private var message: String? = null
 
-        val port = EditBox(font, fieldX, topY + 18, fieldWidth, 20, DlcTextCompat.translatable("dlc_manager.server.rcon_port"))
-        val password = EditBox(font, fieldX, topY + 44, fieldWidth, 20, DlcTextCompat.translatable("dlc_manager.server.rcon_password"))
-        port.setMaxLength(16)
-        password.setMaxLength(256)
-        port.value = rconPort.toString()
-        password.value = rconPassword
-        portField = port
-        passwordField = password
-        addRenderableWidget(port)
-        addRenderableWidget(password)
-
-        val buttonY = topY + 76
-        val buttonWidth = 90
-        val gap = 8
-        val totalWidth = buttonWidth * 2 + gap
-        val startX = centerX - totalWidth / 2
-        val connect = DlcScreenCompat.buttonBuilder(DlcTextCompat.translatable("dlc_manager.server.rcon_connect")) { connect() }
-            .bounds(startX, buttonY, buttonWidth, 20)
-            .build()
-        val back = DlcScreenCompat.buttonBuilder(DlcTextCompat.translatable("gui.back")) { Minecraft.getInstance().setScreen(parent) }
-            .bounds(startX + buttonWidth + gap, buttonY, buttonWidth, 20)
-            .build()
-        connectButton = connect
-        backButton = back
-        addRenderableWidget(connect)
-        addRenderableWidget(back)
-
-        loadRconInfo()
-        updateButtonStates()
-        if (!autoConnectAttempted && rconPassword.isNotBlank()) {
+    override fun buildPage() {
+        val body = node(content, "div", "page-dialog")
+        text(body, tr("dlc_manager.server.rcon_host") + "  " + entry?.host.orEmpty(), "page-description")
+        live(body, { message }, "page-message")
+        val session = state as? State.Connected
+        if (session != null) {
+            fun tool(key: String, screen: () -> Screen) {
+                val label = tr("dlc_manager.server.rcon_$key")
+                action(row(body, label, ""), label) { Minecraft.getInstance().setScreen(screen()) }
+            }
+            tool("players") { DlcServerRconPlayersScreen(this, entry, session.port, session.password) }
+            tool("console") { DlcServerRconConsoleScreen(this, entry, session.port, session.password) }
+            tool("common") { DlcServerRconQuickScreen(this, entry, session.port, session.password) }
+            return
+        }
+        portInput = input(body, tr("dlc_manager.server.rcon_port"), port, "text") {
+            portEdited = true
+            port = it.take(16)
+        }.apply { setAttribute("maxlength", "16") }
+        input(body, tr("dlc_manager.server.rcon_password"), password, "password") {
+            password = it.take(256)
+        }.setAttribute("maxlength", "256")
+        connectButton = action(footer, tr("dlc_manager.server.rcon_connect"), ::connect).apply {
+            getElement().setAttribute("class", "button primary")
+            setEnabled(state == State.Ready)
+        }
+        if (info == null) loadInfo()
+        if (!autoConnectAttempted && password.isNotBlank()) {
             autoConnectAttempted = true
             connect()
         }
     }
 
-    private fun initHubPanel() {
-        val centerX = width / 2
-        val startY = 80
-        val buttonWidth = 140
-        val buttonHeight = 20
-        val gap = 8
-        val players = DlcScreenCompat.buttonBuilder(DlcTextCompat.translatable("dlc_manager.server.rcon_players")) { openPlayers() }
-            .bounds(centerX - buttonWidth / 2, startY, buttonWidth, buttonHeight)
-            .build()
-        val console = DlcScreenCompat.buttonBuilder(DlcTextCompat.translatable("dlc_manager.server.rcon_console")) { openConsole() }
-            .bounds(centerX - buttonWidth / 2, startY + buttonHeight + gap, buttonWidth, buttonHeight)
-            .build()
-        val quick = DlcScreenCompat.buttonBuilder(DlcTextCompat.translatable("dlc_manager.server.rcon_common")) { openQuickCommands() }
-            .bounds(centerX - buttonWidth / 2, startY + (buttonHeight + gap) * 2, buttonWidth, buttonHeight)
-            .build()
-        val back = DlcScreenCompat.buttonBuilder(DlcTextCompat.translatable("gui.back")) { Minecraft.getInstance().setScreen(parent) }
-            .bounds(centerX - buttonWidth / 2, startY + (buttonHeight + gap) * 3 + 6, buttonWidth, buttonHeight)
-            .build()
-        playersButton = players
-        consoleButton = console
-        quickButton = quick
-        backButton = back
-        addRenderableWidget(players)
-        addRenderableWidget(console)
-        addRenderableWidget(quick)
-        addRenderableWidget(back)
-
-        updateButtonStates()
+    private fun loadInfo() {
+        info = pageTasks.launch {
+            val result = serverRequest { DlcServerConnection.fetchRconInfo(entry, 8000) }
+            if (result != null && !portEdited && state !is State.Connected) {
+                port = result.port.toString()
+                portInput?.setValue(port)
+            }
+            if (message == null) {
+                message = when {
+                    result?.enabled != true -> tr("dlc_manager.server.rcon_disabled")
+                    !result.passwordSet -> tr("dlc_manager.server.rcon_password_missing")
+                    else -> tr("dlc_manager.server.rcon_disconnected")
+                }
+            }
+        }
     }
 
     private fun connect() {
-        val host = entry?.host ?: ""
-        val port = parsePort()
-        val password = passwordField?.value ?: ""
-        if (host.isBlank()) {
-            return
-        }
-        connectingRcon = true
-        rconPort = port
-        rconPassword = password
-        updateButtonStates()
-        CompletableFuture
-            .supplyAsync { DlcRconClient.execute(host, port, password, "list", 8000) }
-            .whenComplete { response, _ ->
-                Minecraft.getInstance().execute {
-                    connectingRcon = false
-                    if (response == null) {
-                        connected = false
-                        statusText = DlcTextCompat.translatable("dlc_manager.server.rcon_connect_failed").string
-                        DlcScreenCompat.addOrUpdatePeriodicNotification(
-                            DlcScreenCompat.toastManager(Minecraft.getInstance()),
-                            DlcTextCompat.translatable("dlc_manager.server.rcon_connect_failed"),
-                            DlcTextCompat.empty(),
-                        )
-                    } else {
-                        connected = true
-                        statusText = DlcTextCompat.translatable("dlc_manager.server.rcon_connected").string
-                        saveRconConfig()
-                        connectOnly = false
-                        refreshPage()
-                    }
-                    updateButtonStates()
-                }
+        val server = entry ?: return
+        val host = server.host?.takeIf(String::isNotBlank) ?: return
+        if (state != State.Ready) return
+        val number = (portInput?.getValue() ?: port).take(16).trim().toIntOrNull()?.takeIf { it in 1..65535 } ?: 25575
+        val secret = password
+        state = State.Connecting
+        connectButton?.setEnabled(false)
+        pageTasks.launch {
+            val response = serverRequest { DlcRconClient.execute(host, number, secret, "list", 8000) }
+            if (response == null) {
+                state = State.Ready
+                connectButton?.setEnabled(true)
+                message = tr("dlc_manager.server.rcon_connect_failed")
+                serverNotification("dlc_manager.server.rcon_connect_failed")
+                return@launch
             }
-    }
-
-    private fun openPlayers() {
-        Minecraft.getInstance().setScreen(DlcServerRconPlayersScreen(this, entry, rconPort, rconPassword))
-    }
-
-    private fun openConsole() {
-        Minecraft.getInstance().setScreen(DlcServerRconConsoleScreen(this, entry, rconPort, rconPassword))
-    }
-
-    private fun openQuickCommands() {
-        Minecraft.getInstance().setScreen(DlcServerRconQuickScreen(this, entry, rconPort, rconPassword))
-    }
-
-    private fun parsePort(): Int {
-        val field = portField ?: return rconPort
-        val text = field.value.trim()
-        var port = 25575
-        try {
-            port = text.toInt()
-        } catch (_: NumberFormatException) {
-        }
-        if (port < 1 || port > 65535) {
-            port = 25575
-        }
-        return port
-    }
-
-    private fun loadRconInfo() {
-        if (loadingInfo) {
-            return
-        }
-        loadingInfo = true
-        CompletableFuture
-            .supplyAsync { fetchRconInfo() }
-            .whenComplete { info, _ ->
-                Minecraft.getInstance().execute {
-                    loadingInfo = false
-                    if (info != null) {
-                        rconEnabled = info.enabled
-                        passwordSet = info.passwordSet
-                        portField?.value = info.port.toString()
-                    }
-                    statusText = if (!rconEnabled) {
-                        DlcTextCompat.translatable("dlc_manager.server.rcon_disabled").string
-                    } else if (!passwordSet) {
-                        DlcTextCompat.translatable("dlc_manager.server.rcon_password_missing").string
-                    } else if (!connected) {
-                        DlcTextCompat.translatable("dlc_manager.server.rcon_disconnected").string
-                    } else {
-                        statusText
-                    }
-                    updateButtonStates()
-                }
-            }
-    }
-
-    private fun fetchRconInfo(): DlcServerRconInfo? {
-        return try {
-            DlcServerConnection.fetchRconInfo(entry, 8000)
-        } catch (_: Exception) {
-            null
+            state = State.Connected(number, secret)
+            message = tr("dlc_manager.server.rcon_connected")
+            server.rconPort = number
+            server.rconPassword = secret
+            DlcServerList.rememberRcon(server)
+            refreshPage()
         }
     }
 
-    private fun updateButtonStates() {
-        if (connectOnly) {
-            connectButton?.active = !connectingRcon
-            return
-        }
-        val enable = connected
-        playersButton?.active = enable
-        consoleButton?.active = enable
-        quickButton?.active = enable
+    override fun removed() {
+        info = null
+        if (state == State.Connecting) state = State.Ready
+        super.removed()
     }
+}
 
-    private fun loadSavedRcon() {
-        val current = entry ?: return
-        if (current.rconPort > 0) {
-            rconPort = current.rconPort
-        }
-        if (current.rconPassword != null) {
-            rconPassword = current.rconPassword ?: ""
-        }
+abstract class DlcRconPageScreen(
+    page: DlcUiPage,
+    parent: Screen?,
+    titleKey: String,
+    private val entry: DlcServerEntry?,
+    private val port: Int,
+    password: String?,
+) : DlcPageScreen(page, parent, DlcTextCompat.translatable(titleKey)) {
+    private val password = password.orEmpty()
+
+    protected fun execute(
+        command: String,
+        timeout: Int = 15000,
+        failed: () -> Unit = { serverNotification("dlc_manager.server.rcon_exec_failed") },
+        success: (String) -> Unit,
+    ) = pageTasks.launch {
+        val reply = serverRequest { DlcRconClient.execute(entry?.host.orEmpty(), port, password, command, timeout) }
+        if (reply == null) failed() else success(reply)
     }
-
-    private fun saveRconConfig() {
-        val current = entry ?: return
-        current.rconPort = rconPort
-        current.rconPassword = rconPassword
-        DlcServerList.load()
-        val list = ArrayList(DlcServerList.getEntries())
-        var updated = false
-        for (item in list) {
-            if (item != null && current.getKey() == item.getKey()) {
-                item.rconPort = rconPort
-                item.rconPassword = rconPassword
-                updated = true
-                break
-            }
-        }
-        if (!updated) {
-            list.add(current)
-        }
-        DlcServerList.setEntries(list)
-        DlcServerList.save()
-    }
-
-    override fun buildPage() {
-        val portDraft = portField?.value
-        val passwordDraft = passwordField?.value
-        initControls()
-        if (portDraft != null) portField?.value = portDraft
-        if (passwordDraft != null) passwordField?.value = passwordDraft
-        val body = node(content, "div", "page-dialog")
-        text(body, tr("dlc_manager.server.rcon_host") + "  " + entry?.host.orEmpty(), "page-description")
-        live(body, { statusText }, "page-message")
-        if (connectOnly) {
-            portField?.let { mount(body, it, tr("dlc_manager.server.rcon_port"), "text") }
-            passwordField?.let { mount(body, it, tr("dlc_manager.server.rcon_password"), "password") }
-            connectButton?.let { mount(footer, it).getElement().setAttribute("class", "button primary") }
-        } else {
-            playersButton?.let { mount(row(body, tr("dlc_manager.server.rcon_players"), ""), it) }
-            consoleButton?.let { mount(row(body, tr("dlc_manager.server.rcon_console"), ""), it) }
-            quickButton?.let { mount(row(body, tr("dlc_manager.server.rcon_common"), ""), it) }
-        }
-    }
-    override fun updatePage() { updateButtonStates() }
-
 }

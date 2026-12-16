@@ -1,10 +1,13 @@
 package com.cozooo.dlc_manager.client.update;
 
+import com.cozooo.dclanguage.DcArray;
+import com.cozooo.dclanguage.DcBoolean;
 import com.cozooo.dclanguage.DcDocuments;
+import com.cozooo.dclanguage.DcObject;
+import com.cozooo.dclanguage.DcString;
+import com.cozooo.dclanguage.DcValue;
 import com.cozooo.dlc_manager.core.DlcDcFormatUtil;
 import com.cozooo.dlc_manager.core.DlcPaths;
-import com.google.gson.JsonArray;
-import com.google.gson.JsonObject;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -18,10 +21,10 @@ public final class DlcUpdateJournal implements AutoCloseable {
     private static final ThreadLocal<Boolean> SYNC = new ThreadLocal<>();
     private final Path game;
     private final Path directory;
-    private final JsonArray entries;
+    private final DcArray entries;
     private final List<Path> roots;
 
-    private DlcUpdateJournal(Path game, Path directory, JsonArray entries, List<Path> roots) {
+    private DlcUpdateJournal(Path game, Path directory, DcArray entries, List<Path> roots) {
         this.game = game.toAbsolutePath().normalize();
         this.directory = directory.toAbsolutePath().normalize();
         this.entries = entries;
@@ -37,12 +40,14 @@ public final class DlcUpdateJournal implements AutoCloseable {
     public static DlcUpdateJournal open(Path game, Path directory) throws IOException {
         SYNC.remove();
         Path log = directory.resolve("recovery.dc");
-        JsonObject saved = Files.exists(log) ? DcDocuments.read(log).toJson() : new JsonObject();
-        JsonArray entries = saved.has("entries") ? saved.getAsJsonArray("entries") : new JsonArray();
+        DcObject saved = Files.exists(log) ? DcDocuments.read(log).toObject() : new DcObject();
+        DcArray entries = saved.has("entries") ? saved.getArray("entries") : new DcArray();
         List<Path> roots = new java.util.ArrayList<>(com.cozooo.dlc_manager.core.DlcConfig.getDlcRoots());
         if (saved.has("roots")) {
+            DcArray savedRoots = saved.getArray("roots");
+            if (savedRoots == null) throw new IOException("Invalid pending update recovery journal");
             roots.clear();
-            for (var root : saved.getAsJsonArray("roots")) roots.add(resolveRelativePath(game, root.getAsString()));
+            for (var root : savedRoots) roots.add(resolveRelativePath(game, root.asString()));
         }
         if (entries == null) throw new IOException("Invalid pending update recovery journal");
         DlcUpdateJournal journal = new DlcUpdateJournal(game, directory, entries, roots);
@@ -101,24 +106,24 @@ public final class DlcUpdateJournal implements AutoCloseable {
             if (Files.isSymbolicLink(part)) throw new IOException("Cannot update symbolic link: " + target);
         }
         for (var value : entries) {
-            Path previous = resolve(value.getAsJsonObject().get("path").getAsString());
+            Path previous = resolve(value.asObject().getString("path"));
             if (normalized.startsWith(previous)) return;
         }
         String relative = relativePath(game, normalized);
-        JsonArray trusted = new JsonArray();
+        DcArray trusted = new DcArray();
         for (Path root : roots) trusted.add(relativePath(game, root));
         String name = Integer.toString(entries.size());
         boolean exists = Files.exists(normalized, LinkOption.NOFOLLOW_LINKS);
         if (exists) copy(normalized, directory.resolve("backups").resolve(name));
-        JsonObject entry = new JsonObject();
-        entry.addProperty("path", relative);
-        entry.addProperty("backup", name);
-        entry.addProperty("existed", exists);
+        DcObject entry = new DcObject();
+        entry.put("path", relative);
+        entry.put("backup", name);
+        entry.put("existed", exists);
         entries.add(entry);
-        JsonObject root = new JsonObject();
-        root.add("entries", entries);
-        root.add("roots", trusted);
-        DlcDcFormatUtil.writeDocument(directory.resolve("recovery.dc"), DcDocuments.fromJson(root));
+        DcObject root = new DcObject();
+        root.put("entries", entries);
+        root.put("roots", trusted);
+        DlcDcFormatUtil.writeDocument(directory.resolve("recovery.dc"), DcDocuments.fromObject(root));
     }
 
     public static String relativePath(Path base, Path path) throws IOException {
@@ -139,14 +144,15 @@ public final class DlcUpdateJournal implements AutoCloseable {
         ACTIVE.remove();
         IOException failure = null;
         for (int index = entries.size() - 1; index >= 0; index--) {
-            JsonObject entry = entries.get(index).getAsJsonObject();
+            DcObject entry = entries.get(index).asObject();
             try {
-                Path target = resolve(entry.get("path").getAsString());
-                Path backup = directory.resolve("backups").resolve(entry.get("backup").getAsString()).normalize();
+                Path target = resolve(entry.getString("path"));
+                Path backup = directory.resolve("backups").resolve(entry.getString("backup")).normalize();
                 if (!backup.startsWith(directory.resolve("backups"))) throw new IOException("Invalid recovery backup");
-                if (entry.get("existed").getAsBoolean() && !Files.exists(backup)) throw new IOException("Missing recovery backup: " + backup);
+                boolean existed = readBoolean(entry, "existed");
+                if (existed && !Files.exists(backup)) throw new IOException("Missing recovery backup: " + backup);
                 remove(target);
-                if (entry.get("existed").getAsBoolean()) copy(backup, target);
+                if (existed) copy(backup, target);
             } catch (IOException exception) {
                 if (failure == null) failure = exception; else failure.addSuppressed(exception);
             }
@@ -189,6 +195,14 @@ public final class DlcUpdateJournal implements AutoCloseable {
         try (var paths = Files.walk(target)) {
             for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(path);
         }
+    }
+
+    private static boolean readBoolean(DcObject obj, String key) {
+        if (obj == null) return false;
+        DcValue value = obj.get(key);
+        if (value instanceof DcBoolean b) return b.value();
+        if (value instanceof DcString s) return Boolean.parseBoolean(s.value());
+        return false;
     }
 
     @Override public void close() {

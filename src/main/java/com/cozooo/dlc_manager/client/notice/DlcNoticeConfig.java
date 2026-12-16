@@ -1,11 +1,12 @@
 package com.cozooo.dlc_manager.client.notice;
 
+import com.cozooo.dclanguage.DcBoolean;
+import com.cozooo.dclanguage.DcObject;
+import com.cozooo.dclanguage.DcString;
+import com.cozooo.dclanguage.DcValue;
 import com.cozooo.dlc_manager.core.DlcConfig;
 import com.cozooo.dlc_manager.core.DlcDcConfigIO;
 import com.cozooo.dlc_manager.core.DlcPaths;
-import com.google.gson.JsonElement;
-import com.google.gson.JsonObject;
-import com.google.gson.JsonPrimitive;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -108,7 +109,7 @@ public class DlcNoticeConfig {
             return config;
         }
         config.exists = true;
-        JsonObject obj = DlcDcConfigIO.read(resolvedPath, DlcDcConfigIO.Layout.GENERIC);
+        DcObject obj = DlcDcConfigIO.read(resolvedPath, DlcDcConfigIO.Layout.GENERIC);
         if (obj == null) {
             config.noticeEnabled = false;
             return config;
@@ -117,7 +118,7 @@ public class DlcNoticeConfig {
         config.neverShow = config.dlcRoot != null && DlcNoticeStateStore.isNeverShow(config.dlcRoot);
         config.showFrequency = ShowFrequency.fromString(getString(obj, "ShowFrequency"));
         config.title.values.putAll(readLocalized(DlcDcConfigIO.getObjectIgnoreCase(obj, "Title")));
-        JsonObject subheadObj = DlcDcConfigIO.getObjectIgnoreCase(obj, "Subhead");
+        DcObject subheadObj = DlcDcConfigIO.getObjectIgnoreCase(obj, "Subhead");
         if (subheadObj != null) {
             config.subhead.enabled = getBoolean(subheadObj, "enabled", true);
             config.subhead.text.values.putAll(readLocalized(subheadObj));
@@ -131,17 +132,17 @@ public class DlcNoticeConfig {
         if (path == null || !exists || !Files.exists(path)) {
             return;
         }
-        JsonObject existing = DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.GENERIC);
+        DcObject existing = DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.GENERIC);
         if (existing == null) {
             return;
         }
-        JsonObject obj = existing.deepCopy();
-        putPreservingKey(obj, "isNoticeEnabled", new JsonPrimitive(noticeEnabled));
-        putPreservingKey(obj, "ShowFrequency", new JsonPrimitive(showFrequency.getKey()));
+        DcObject obj = existing.deepCopy();
+        putPreservingKey(obj, "isNoticeEnabled", DcBoolean.of(noticeEnabled));
+        putPreservingKey(obj, "ShowFrequency", DcString.of(showFrequency.getKey()));
         mergeLocalizedSection(obj, "Title", title, false);
-        JsonObject existingSubhead = DlcDcConfigIO.getObjectIgnoreCase(obj, "Subhead");
-        JsonObject subheadObj = existingSubhead != null ? existingSubhead.deepCopy() : new JsonObject();
-        putPreservingKey(subheadObj, "enabled", new JsonPrimitive(subhead.enabled));
+        DcObject existingSubhead = DlcDcConfigIO.getObjectIgnoreCase(obj, "Subhead");
+        DcObject subheadObj = existingSubhead != null ? existingSubhead.deepCopy() : new DcObject();
+        putPreservingKey(subheadObj, "enabled", DcBoolean.of(subhead.enabled));
         mergeLocalizedKeys(subheadObj, subhead.text, true);
         putPreservingKey(obj, "Subhead", subheadObj);
         if (!contentUrls.values.isEmpty()) {
@@ -245,38 +246,37 @@ public class DlcNoticeConfig {
         return path;
     }
 
-    private static Map<String, String> readLocalized(JsonObject obj) {
+    private static Map<String, String> readLocalized(DcObject obj) {
         Map<String, String> values = new HashMap<>();
         if (obj == null) {
             return values;
         }
-        for (Map.Entry<String, JsonElement> entry : obj.entrySet()) {
-            if (entry.getValue().isJsonPrimitive() && !"enabled".equalsIgnoreCase(entry.getKey())) {
-                values.put(DlcDcConfigIO.normalizeLangKey(entry.getKey()), entry.getValue().getAsString());
+        for (Map.Entry<String, DcValue> entry : obj.entrySet()) {
+            if (entry.getValue().isScalar() && !"enabled".equalsIgnoreCase(entry.getKey())) {
+                values.put(DlcDcConfigIO.normalizeLangKey(entry.getKey()), entry.getValue().asString());
             }
         }
         return values;
     }
 
-    private static Map<String, String> readLocalizedUrlValues(JsonElement element) {
+    private static Map<String, String> readLocalizedUrlValues(DcValue element) {
         Map<String, String> values = new HashMap<>();
         if (element == null) {
             return values;
         }
-        if (element.isJsonPrimitive()) {
-            String url = normalizeUrl(element.getAsString());
+        if (element.isScalar()) {
+            String url = normalizeUrl(element.asString());
             if (!url.isBlank()) {
                 values.put("en_us", url);
             }
             return values;
         }
-        if (!element.isJsonObject()) {
+        if (!(element instanceof DcObject obj)) {
             return values;
         }
-        JsonObject obj = element.getAsJsonObject();
-        for (Map.Entry<String, JsonElement> entry : obj.entrySet()) {
-            if (entry.getValue().isJsonPrimitive()) {
-                String url = normalizeUrl(entry.getValue().getAsString());
+        for (Map.Entry<String, DcValue> entry : obj.entrySet()) {
+            if (entry.getValue().isScalar()) {
+                String url = normalizeUrl(entry.getValue().asString());
                 if (!url.isBlank()) {
                     values.put(DlcDcConfigIO.normalizeLangKey(entry.getKey()), url);
                 }
@@ -285,22 +285,22 @@ public class DlcNoticeConfig {
         return values;
     }
 
-    private static JsonObject writeLocalized(LocalizedText text) {
-        JsonObject obj = new JsonObject();
+    private static DcObject writeLocalized(LocalizedText text) {
+        DcObject obj = new DcObject();
         for (Map.Entry<String, String> entry : text.getValues().entrySet()) {
-            obj.addProperty(entry.getKey(), entry.getValue());
+            obj.put(entry.getKey(), entry.getValue());
         }
         return obj;
     }
 
-    private static void mergeLocalizedSection(JsonObject parent, String sectionKey, LocalizedText text, boolean preserveEnabled) {
-        JsonObject existing = DlcDcConfigIO.getObjectIgnoreCase(parent, sectionKey);
-        JsonObject sectionObj = existing != null ? existing.deepCopy() : new JsonObject();
+    private static void mergeLocalizedSection(DcObject parent, String sectionKey, LocalizedText text, boolean preserveEnabled) {
+        DcObject existing = DlcDcConfigIO.getObjectIgnoreCase(parent, sectionKey);
+        DcObject sectionObj = existing != null ? existing.deepCopy() : new DcObject();
         mergeLocalizedKeys(sectionObj, text, preserveEnabled);
         putPreservingKey(parent, sectionKey, sectionObj);
     }
 
-    private static void mergeLocalizedKeys(JsonObject target, LocalizedText text, boolean preserveEnabled) {
+    private static void mergeLocalizedKeys(DcObject target, LocalizedText text, boolean preserveEnabled) {
         Map<String, String> desired = text.getValues();
         List<String> keys = new ArrayList<>(target.keySet());
         for (String existingKey : keys) {
@@ -313,29 +313,29 @@ public class DlcNoticeConfig {
             }
         }
         for (Map.Entry<String, String> entry : desired.entrySet()) {
-            putPreservingKey(target, entry.getKey(), new JsonPrimitive(entry.getValue()));
+            putPreservingKey(target, entry.getKey(), DcString.of(entry.getValue()));
         }
     }
 
-    private static void putPreservingKey(JsonObject obj, String canonicalKey, JsonElement value) {
+    private static void putPreservingKey(DcObject obj, String canonicalKey, DcValue value) {
         if (obj.has(canonicalKey)) {
-            obj.add(canonicalKey, value);
+            obj.put(canonicalKey, value);
             return;
         }
         for (String candidate : obj.keySet()) {
             if (candidate != null && candidate.equalsIgnoreCase(canonicalKey)) {
-                obj.add(candidate, value);
+                obj.put(candidate, value);
                 return;
             }
         }
-        obj.add(canonicalKey, value);
+        obj.put(canonicalKey, value);
     }
 
-    private static boolean getBoolean(JsonObject obj, String key, boolean fallback) {
+    private static boolean getBoolean(DcObject obj, String key, boolean fallback) {
         return DlcDcConfigIO.getBooleanIgnoreCase(obj, key, fallback);
     }
 
-    private static String getString(JsonObject obj, String key) {
+    private static String getString(DcObject obj, String key) {
         return DlcDcConfigIO.getStringIgnoreCase(obj, key);
     }
 

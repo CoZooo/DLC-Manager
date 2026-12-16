@@ -12,24 +12,17 @@ import com.cozooo.dlc_manager.core.DlcDcConfigIO;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.network.chat.Component;
-import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 
 public class DlcServerRemoteDownloadScreen extends DlcRemotePageScreen {
 
-
-
-    private static final String ALL_MARKER = "__ALL__";
-
     private final Screen parent;
     private final DlcServerEntry serverEntry;
-    private final Set<String> selectedKeys = new HashSet<>(Set.of(ALL_MARKER));
+    private DlcServerRemoteSelection selection = new DlcServerRemoteSelection(List.of());
+    private volatile int generation;
     private final Map<String, Float> progressByKey = new ConcurrentHashMap<>();
     private volatile List<DlcServerRemoteItem> items = List.of();
 
@@ -65,18 +58,21 @@ public class DlcServerRemoteDownloadScreen extends DlcRemotePageScreen {
     }
 
     private void loadMissingList() {
+        int request = ++generation;
         loading = true;
         errorText = null;
         downloadButton.active = false;
         CompletableFuture
             .supplyAsync(this::fetchMissing)
             .whenComplete((list, throwable) -> Minecraft.getInstance().execute(() -> {
+                if (request != generation) return;
                 loading = false;
                 if (list == null) {
                     errorText = DlcTextCompat.translatable("dlc_manager.server.remote_missing_failed").getString();
                     return;
                 }
                 items = list;
+                selection = new DlcServerRemoteSelection(list);
                 if (items.isEmpty()) {
                     Minecraft.getInstance().setScreen(parent);
                     return;
@@ -97,41 +93,45 @@ public class DlcServerRemoteDownloadScreen extends DlcRemotePageScreen {
         if (downloading || loading) {
             return;
         }
+        List<String> keys = selection.requestKeys();
+        if (keys == null) return;
+        int request = ++generation;
+        pollingGeneration = request;
         downloading = true;
         errorText = null;
+        status = null;
+        lastTotalProgress = 0;
+        progressByKey.clear();
         downloadButton.active = false;
-        CompletableFuture
-            .supplyAsync(() -> startDownload())
-            .whenComplete((started, throwable) -> {
-                if (started == null) {
-                    Minecraft.getInstance().execute(this::recoverDownload);
-                    return;
-                }
-                startPolling();
-            });
+        CompletableFuture.supplyAsync(() -> {
+            try {
+                return DlcServerConnection.startRemoteDownload(serverEntry, 8000, keys);
+            } catch (Exception ignored) {
+                return null;
+            }
+        }).whenComplete((started, throwable) -> {
+            if (request != generation) return;
+            if (started == null) {
+                Minecraft.getInstance().execute(() -> recoverDownload(request));
+            } else {
+                startPolling(started, request);
+            }
+        });
     }
 
-    private DlcServerRemoteStatus startDownload() {
-        try {
-            List<String> keys = resolveSelectionKeys();
-            return DlcServerConnection.startRemoteDownload(serverEntry, 8000, keys);
-        } catch (Exception ignored) {
-            return null;
-        }
-    }
-
-    private void startPolling() {
+    private void startPolling(DlcServerRemoteStatus initial, int request) {
         new Thread(() -> {
             int failedPolls = 0;
-            while (downloading) {
-                DlcServerRemoteStatus next = fetchStatus();
+            DlcServerRemoteStatus next = initial != null ? initial : fetchStatus();
+            while (downloading && request == generation) {
                 if (next != null) {
                     failedPolls = 0;
                     updateStatus(next);
                     if (next.finished) {
-                        downloading = false;
                         boolean ok = isStatusOk(next);
                         Minecraft.getInstance().execute(() -> {
+                            if (request != generation) return;
+                            downloading = false;
                             if (ok) {
                                 DlcScreenCompat.addOrUpdatePeriodicNotification(DlcScreenCompat.toastManager(Minecraft.getInstance()),
                                     DlcTextCompat.translatable("dlc_manager.server.remote_missing_success"), DlcTextCompat.empty());
@@ -150,14 +150,18 @@ public class DlcServerRemoteDownloadScreen extends DlcRemotePageScreen {
                     }
                 }
                 if (next == null && ++failedPolls >= 3) {
-                    Minecraft.getInstance().execute(this::recoverDownload);
+                    Minecraft.getInstance().execute(() -> recoverDownload(request));
                     break;
                 }
-                try {
-                    Thread.sleep(200L);
-                } catch (InterruptedException ignored) {
-                    break;
+                if (next != initial || initial == null) {
+                    try {
+                        Thread.sleep(200L);
+                    } catch (InterruptedException ignored) {
+                        return;
+                    }
                 }
+                if (request != generation) return;
+                next = fetchStatus();
             }
         }, "dlc-server-remote-poll").start();
     }
@@ -268,61 +272,28 @@ public class DlcServerRemoteDownloadScreen extends DlcRemotePageScreen {
         return 0f;
     }
 
-    private boolean isAllSelected() {
-        return selectedKeys.contains(ALL_MARKER);
-    }
-
-    private void toggleSelectAll() {
-        if (isAllSelected()) {
-            selectedKeys.clear();
-            return;
-        }
-        selectedKeys.clear();
-        selectedKeys.add(ALL_MARKER);
-    }
-
-    private void toggleSelection(DlcServerRemoteItem item) {
-        if (item == null || item.key == null || item.key.isBlank()) {
-            return;
-        }
-        if (isAllSelected()) {
-            selectedKeys.clear();
-            for (DlcServerRemoteItem entry : items) {
-                if (entry != null && entry.key != null && !entry.key.equals(item.key)) {
-                    selectedKeys.add(entry.key);
-                }
-            }
-            return;
-        }
-        if (selectedKeys.contains(item.key)) {
-            selectedKeys.remove(item.key);
-        } else {
-            selectedKeys.add(item.key);
-        }
-        if (!items.isEmpty() && selectedKeys.size() == items.size()) {
-            selectedKeys.clear();
-            selectedKeys.add(ALL_MARKER);
-        }
-    }
-
-    private List<String> resolveSelectionKeys() {
-        if (isAllSelected()) {
-            return List.of();
-        }
-        return new ArrayList<>(selectedKeys);
+    @Override public void removed() {
+        generation++;
+        if (loading) controlsReady = false;
+        super.removed();
     }
 
     private boolean controlsReady;
     private int pageRevision;
+    private int pollingGeneration;
     @Override protected void buildPage() {
         if (!controlsReady) { controlsReady = true; initControls(); }
+        if (downloading && pollingGeneration != generation) {
+            pollingGeneration = generation;
+            startPolling(null, generation);
+        }
         pageRevision = java.util.Objects.hash(items, downloading, loading);
-        var list = remoteList(this::isAllSelected, () -> !downloading && !loading, this::toggleSelectAll);
+        var list = remoteList(selection::isAllSelected, () -> !downloading && !loading && !items.isEmpty(), selection::toggleAll);
         for (var item : items) {
-            var line = remoteRow(list, resolveDisplayName(item), () -> isAllSelected() || selectedKeys.contains(item.key),
-                () -> !downloading && !loading, () -> toggleSelection(item));
+            var line = remoteRow(list, resolveDisplayName(item), () -> selection.contains(item.key),
+                () -> !downloading && !loading, () -> selection.toggle(item.key));
             remoteTip(line, resolveDisplayName(item), item.tips);
-            if (downloading && progressByKey.containsKey(item.key)) remoteProgress(line, () -> progressByKey.getOrDefault(item.key, 0f));
+            if (downloading && selection.contains(item.key)) remoteProgress(line, () -> progressByKey.getOrDefault(item.key, 0f));
         }
         var summary = remoteStatus();
         if (!loading && errorText != null && items.isEmpty()) action(summary, tr("dlc_manager.server.files_refresh"), this::loadMissingList);
@@ -335,11 +306,13 @@ public class DlcServerRemoteDownloadScreen extends DlcRemotePageScreen {
     }
     @Override protected void updatePage() {
         backButton.active = !downloading && !loading;
+        downloadButton.active = backButton.active && selection.hasSelection();
         if (pageRevision != java.util.Objects.hash(items, downloading, loading)) refreshPage();
         updateRemoteSelections();
     }
 
-    private void recoverDownload() {
+    private void recoverDownload(int request) {
+        if (generation != request) return;
         downloading = false;
         errorText = tr("dlc_manager.server.remote_missing_failed");
         downloadButton.active = !items.isEmpty();

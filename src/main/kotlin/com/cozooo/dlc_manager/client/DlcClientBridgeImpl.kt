@@ -10,7 +10,6 @@ import net.minecraft.client.player.LocalPlayer
 import net.minecraft.network.chat.Component
 
 object DlcClientBridgeImpl : DlcClientBridge.Handler {
-    @JvmStatic
     fun register() {
         DlcClientBridge.register(this)
     }

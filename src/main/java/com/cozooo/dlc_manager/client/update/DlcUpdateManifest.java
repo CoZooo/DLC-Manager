@@ -1,11 +1,16 @@
 package com.cozooo.dlc_manager.client.update;
 
+import com.cozooo.dclanguage.DcArray;
+import com.cozooo.dclanguage.DcBoolean;
+import com.cozooo.dclanguage.DcNull;
+import com.cozooo.dclanguage.DcNumber;
+import com.cozooo.dclanguage.DcObject;
+import com.cozooo.dclanguage.DcValue;
 import com.cozooo.dlc_manager.core.DlcDcConfigIO;
+import com.cozooo.dlc_manager.core.DlcDcFormatUtil;
+import com.cozooo.dlc_manager.core.DlcDcJsonBridge;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
-import com.google.gson.JsonArray;
-import com.google.gson.JsonElement;
-import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import com.google.gson.stream.JsonReader;
 import java.io.IOException;
@@ -37,35 +42,22 @@ public class DlcUpdateManifest {
         if (updateJson == null || !Files.exists(updateJson)) {
             return null;
         }
-        JsonObject obj = null;
-        String fileName = updateJson.getFileName() == null ? "" : updateJson.getFileName().toString().toLowerCase(Locale.ROOT);
-        if (fileName.endsWith(".dc")) {
-            try {
-                String text = Files.readString(updateJson);
-                String trimmed = text == null ? "" : text.stripLeading();
-                if (trimmed.startsWith("{")) {
-                    obj = GSON.fromJson(trimmed, JsonObject.class);
-                } else {
-                    obj = DlcUpdateDcParser.parse(text);
-                }
-            } catch (IOException | com.google.gson.JsonParseException ignored) {
-                return null;
-            }
-            return fromJsonObject(obj);
+        String fileName = updateJson.getFileName() == null ? null : updateJson.getFileName().toString();
+        if (DlcDcFormatUtil.isDcName(fileName)) {
+            return fromDcObject(DlcUpdateDcParser.parse(updateJson));
         }
-        if (obj == null) {
-            try (Reader reader = Files.newBufferedReader(updateJson)) {
-                JsonReader jsonReader = new JsonReader(reader);
-                jsonReader.setLenient(true);
-                obj = GSON.fromJson(jsonReader, JsonObject.class);
-            } catch (IOException ignored) {
-                return null;
-            }
+        JsonObject obj;
+        try (Reader reader = Files.newBufferedReader(updateJson)) {
+            JsonReader jsonReader = new JsonReader(reader);
+            jsonReader.setLenient(true);
+            obj = GSON.fromJson(jsonReader, JsonObject.class);
+        } catch (IOException ignored) {
+            return null;
         }
-        return fromJsonObject(obj);
+        return fromDcObject(DlcDcJsonBridge.fromGsonObject(obj));
     }
 
-    public static DlcUpdateManifest fromJsonObject(JsonObject obj) {
+    public static DlcUpdateManifest fromDcObject(DcObject obj) {
         if (obj == null) {
             return null;
         }
@@ -77,7 +69,7 @@ public class DlcUpdateManifest {
         UpdateDLCMConfig updateDLCMConfig = parseUpdateDLCM(DlcDcConfigIO.getIgnoreCase(obj, "UpdateDLCM"));
         manifest.updateDLCM = updateDLCMConfig.enabled;
         manifest.updateDLCMVersion = updateDLCMConfig.version;
-        JsonObject fileObj = DlcDcConfigIO.getObjectIgnoreCase(obj, "file");
+        DcObject fileObj = DlcDcConfigIO.getObjectIgnoreCase(obj, "file");
         manifest.fileOps = parseFileOps(fileObj);
         manifest.updateOps = parseUpdateOps(DlcDcConfigIO.getIgnoreCase(obj, "update"));
         manifest.changelog = parseChangelog(DlcDcConfigIO.getIgnoreCase(obj, "changelog"));
@@ -131,7 +123,7 @@ public class DlcUpdateManifest {
         return changelog.values().stream().findFirst().orElse("");
     }
 
-    private static VersionInfo parseVersion(JsonObject obj) {
+    private static VersionInfo parseVersion(DcObject obj) {
         VersionInfo info = new VersionInfo();
         if (obj == null) {
             return info;
@@ -152,23 +144,22 @@ public class DlcUpdateManifest {
         return primary == null || primary.isBlank() ? fallback : primary;
     }
 
-    private static Map<String, String> parseChangelog(JsonElement element) {
+    private static Map<String, String> parseChangelog(DcValue element) {
         Map<String, String> values = new java.util.LinkedHashMap<>();
-        if (element == null || element.isJsonNull()) {
+        if (element == null || element.isNull()) {
             return values;
         }
-        if (element.isJsonPrimitive()) {
-            String raw = element.getAsString();
+        if (element.isScalar()) {
+            String raw = element.asString();
             if (raw != null && !raw.isBlank()) {
                 values.put("en_us", raw);
             }
             return values;
         }
-        if (element.isJsonObject()) {
-            JsonObject obj = element.getAsJsonObject();
+        if (element instanceof DcObject obj) {
             for (var entry : obj.entrySet()) {
-                if (entry.getValue() != null && entry.getValue().isJsonPrimitive()) {
-                    String raw = entry.getValue().getAsString();
+                if (entry.getValue() != null && entry.getValue().isScalar()) {
+                    String raw = entry.getValue().asString();
                     if (raw != null && !raw.isBlank()) {
                         values.put(DlcDcConfigIO.normalizeLangKey(entry.getKey()), raw);
                     }
@@ -178,19 +169,16 @@ public class DlcUpdateManifest {
         return values;
     }
 
-    private static UpdateDLCMConfig parseUpdateDLCM(JsonElement element) {
+    private static UpdateDLCMConfig parseUpdateDLCM(DcValue element) {
         UpdateDLCMConfig config = new UpdateDLCMConfig();
-        if (element == null || element.isJsonNull()) {
+        if (element == null || element.isNull() || !element.isScalar()) {
             return config;
         }
-        if (!element.isJsonPrimitive()) {
+        if (element instanceof DcBoolean boolVal) {
+            config.enabled = boolVal.value();
             return config;
         }
-        if (element.getAsJsonPrimitive().isBoolean()) {
-            config.enabled = element.getAsBoolean();
-            return config;
-        }
-        String raw = element.getAsString();
+        String raw = element.asString();
         if (raw == null) {
             return config;
         }
@@ -207,18 +195,18 @@ public class DlcUpdateManifest {
         return config;
     }
 
-    private static FileOps parseFileOps(JsonObject obj) {
+    private static FileOps parseFileOps(DcObject obj) {
         FileOps ops = new FileOps();
         if (obj == null) {
             return ops;
         }
         if (DlcDcConfigIO.hasIgnoreCase(obj, "del")) {
-            JsonElement deletes = DlcDcConfigIO.getIgnoreCase(obj, "del");
-            if (deletes != null && deletes.isJsonObject()) {
-                for (var entry : deletes.getAsJsonObject().entrySet()) {
+            DcValue deletes = DlcDcConfigIO.getIgnoreCase(obj, "del");
+            if (deletes instanceof DcObject delObj) {
+                for (var entry : delObj.entrySet()) {
                     ops.del.add(entry.getKey());
-                    if (entry.getValue().isJsonObject()) {
-                        String hash = DlcDcConfigIO.getStringIgnoreCase(entry.getValue().getAsJsonObject(), "hash");
+                    if (entry.getValue() instanceof DcObject childObj) {
+                        String hash = DlcDcConfigIO.getStringIgnoreCase(childObj, "hash");
                         if (hash != null) ops.deleteHashes.put(entry.getKey(), hash);
                     }
                 }
@@ -227,9 +215,8 @@ public class DlcUpdateManifest {
             }
         }
         if (DlcDcConfigIO.hasIgnoreCase(obj, "add")) {
-            JsonElement addEl = DlcDcConfigIO.getIgnoreCase(obj, "add");
-            if (addEl != null && addEl.isJsonObject()) {
-                JsonObject addObj = addEl.getAsJsonObject();
+            DcValue addEl = DlcDcConfigIO.getIgnoreCase(obj, "add");
+            if (addEl instanceof DcObject addObj) {
                 for (var entry : addObj.entrySet()) {
                     String key = entry.getKey();
                     if (key == null || key.isBlank()) {
@@ -243,19 +230,18 @@ public class DlcUpdateManifest {
             }
         }
         if (DlcDcConfigIO.hasIgnoreCase(obj, "move")) {
-            JsonElement moveEl = DlcDcConfigIO.getIgnoreCase(obj, "move");
-            if (moveEl != null && moveEl.isJsonObject()) {
-                JsonObject moveObj = moveEl.getAsJsonObject();
+            DcValue moveEl = DlcDcConfigIO.getIgnoreCase(obj, "move");
+            if (moveEl instanceof DcObject moveObj) {
                 for (var entry : moveObj.entrySet()) {
                     String from = entry.getKey();
                     if (from == null || from.isBlank()) {
                         continue;
                     }
-                    JsonElement value = entry.getValue();
-                    if (value == null || !value.isJsonPrimitive()) {
+                    DcValue value = entry.getValue();
+                    if (value == null || !value.isScalar()) {
                         continue;
                     }
-                    String to = value.getAsString();
+                    String to = value.asString();
                     if (to == null || to.isBlank()) {
                         continue;
                     }
@@ -264,13 +250,12 @@ public class DlcUpdateManifest {
             }
         }
         if (DlcDcConfigIO.hasIgnoreCase(obj, "modify")) {
-            JsonElement modEl = DlcDcConfigIO.getIgnoreCase(obj, "modify");
-            if (modEl.isJsonObject()) {
-                JsonObject modObj = modEl.getAsJsonObject();
+            DcValue modEl = DlcDcConfigIO.getIgnoreCase(obj, "modify");
+            if (modEl instanceof DcObject modObj) {
                 for (var entry : modObj.entrySet()) {
-                    JsonElement value = entry.getValue();
-                    if (value != null && value.isJsonArray()) {
-                        for (JsonElement child : value.getAsJsonArray()) {
+                    DcValue value = entry.getValue();
+                    if (value instanceof DcArray array) {
+                        for (DcValue child : array) {
                             ModifyEntry mod = parseModifyEntry(entry.getKey(), child);
                             if (mod != null) {
                                 ops.modify.add(mod);
@@ -283,12 +268,11 @@ public class DlcUpdateManifest {
                         }
                     }
                 }
-            } else if (modEl.isJsonArray()) {
-                for (JsonElement element : modEl.getAsJsonArray()) {
-                    if (!element.isJsonObject()) {
+            } else if (modEl instanceof DcArray array) {
+                for (DcValue element : array) {
+                    if (!(element instanceof DcObject modObj)) {
                         continue;
                     }
-                    JsonObject modObj = element.getAsJsonObject();
                     String path = getString(modObj, "path");
                     if (path == null || path.isBlank()) {
                         continue;
@@ -303,13 +287,12 @@ public class DlcUpdateManifest {
         return ops;
     }
 
-    private static UpdateOps parseUpdateOps(JsonElement element) {
+    private static UpdateOps parseUpdateOps(DcValue element) {
         UpdateOps ops = new UpdateOps();
-        if (element == null || element.isJsonNull() || !element.isJsonObject()) {
+        if (!(element instanceof DcObject obj)) {
             return ops;
         }
-        JsonObject obj = element.getAsJsonObject();
-        JsonObject infoObj = DlcDcConfigIO.getObjectIgnoreCase(obj, "info");
+        DcObject infoObj = DlcDcConfigIO.getObjectIgnoreCase(obj, "info");
         if (infoObj != null) {
             for (var entry : infoObj.entrySet()) {
                 String key = entry.getKey();
@@ -322,7 +305,7 @@ public class DlcUpdateManifest {
                 }
             }
         }
-        JsonObject remoteObj = DlcDcConfigIO.getObjectIgnoreCase(obj, "remote");
+        DcObject remoteObj = DlcDcConfigIO.getObjectIgnoreCase(obj, "remote");
         if (remoteObj != null) {
             for (var entry : remoteObj.entrySet()) {
                 String key = entry.getKey();
@@ -335,7 +318,7 @@ public class DlcUpdateManifest {
                 }
             }
         }
-        JsonObject requiredObj = DlcDcConfigIO.getObjectIgnoreCase(obj, "required");
+        DcObject requiredObj = DlcDcConfigIO.getObjectIgnoreCase(obj, "required");
         if (requiredObj != null) {
             for (var entry : requiredObj.entrySet()) {
                 String key = entry.getKey();
@@ -348,7 +331,7 @@ public class DlcUpdateManifest {
                 }
             }
         }
-        JsonObject presetObj = DlcDcConfigIO.getObjectIgnoreCase(obj, "preset");
+        DcObject presetObj = DlcDcConfigIO.getObjectIgnoreCase(obj, "preset");
         if (presetObj != null) {
             for (var entry : presetObj.entrySet()) {
                 String key = entry.getKey();
@@ -364,16 +347,15 @@ public class DlcUpdateManifest {
         return ops;
     }
 
-    private static UpdateEntry parseUpdateEntry(JsonElement element) {
-        if (element == null || element.isJsonNull() || !element.isJsonObject()) {
+    private static UpdateEntry parseUpdateEntry(DcValue element) {
+        if (!(element instanceof DcObject obj)) {
             return null;
         }
-        JsonObject obj = element.getAsJsonObject();
         String curseforge = getString(obj, "curseforge");
         String modrinth = getString(obj, "modrinth");
-        JsonElement directUrl = DlcDcConfigIO.getIgnoreCase(obj, "directUrl");
-        Map<String, JsonElement> extraFields = new LinkedHashMap<>();
-        for (Map.Entry<String, JsonElement> entry : obj.entrySet()) {
+        DcValue directUrl = DlcDcConfigIO.getIgnoreCase(obj, "directUrl");
+        Map<String, DcValue> extraFields = new LinkedHashMap<>();
+        for (Map.Entry<String, DcValue> entry : obj.entrySet()) {
             String key = entry.getKey();
             if (key == null || key.isBlank()) {
                 continue;
@@ -400,24 +382,23 @@ public class DlcUpdateManifest {
         return entry;
     }
 
-    private static void flattenUpdateField(String key, JsonElement value, Map<String, JsonElement> out) {
+    private static void flattenUpdateField(String key, DcValue value, Map<String, DcValue> out) {
         if (key == null || key.isBlank() || out == null) {
             return;
         }
-        if (value == null || value.isJsonNull()) {
-            out.putIfAbsent(key, JsonNull.INSTANCE);
+        if (value == null || value.isNull()) {
+            out.putIfAbsent(key, DcNull.INSTANCE);
             return;
         }
-        if (!value.isJsonObject()) {
+        if (!(value instanceof DcObject obj)) {
             out.putIfAbsent(key, value.deepCopy());
             return;
         }
-        JsonObject obj = value.getAsJsonObject();
-        if (obj.entrySet().isEmpty()) {
-            out.putIfAbsent(key, new JsonObject());
+        if (obj.isEmpty()) {
+            out.putIfAbsent(key, new DcObject());
             return;
         }
-        for (Map.Entry<String, JsonElement> child : obj.entrySet()) {
+        for (Map.Entry<String, DcValue> child : obj.entrySet()) {
             String childKey = child.getKey();
             if (childKey == null || childKey.isBlank()) {
                 continue;
@@ -426,11 +407,10 @@ public class DlcUpdateManifest {
         }
     }
 
-    private static AddEntry parseAddEntry(String key, JsonElement element) {
-        if (element == null || !element.isJsonObject()) {
+    private static AddEntry parseAddEntry(String key, DcValue element) {
+        if (!(element instanceof DcObject obj)) {
             return null;
         }
-        JsonObject obj = element.getAsJsonObject();
         AddEntry entry = new AddEntry();
         entry.sourcePath = key;
         entry.appliedTarget = getString(obj, "target");
@@ -439,11 +419,10 @@ public class DlcUpdateManifest {
         return entry;
     }
 
-    private static ModifyEntry parseModifyEntry(String path, JsonElement element) {
-        if (path == null || path.isBlank() || element == null || !element.isJsonObject()) {
+    private static ModifyEntry parseModifyEntry(String path, DcValue element) {
+        if (path == null || path.isBlank() || !(element instanceof DcObject obj)) {
             return null;
         }
-        JsonObject obj = element.getAsJsonObject();
         String find = getString(obj, "find");
         String replace = getString(obj, "replace");
         if (find == null || replace == null) {
@@ -473,69 +452,64 @@ public class DlcUpdateManifest {
         return find.trim();
     }
 
-    private static OverrideMode parseOverride(JsonElement element) {
-        if (element == null || element.isJsonNull()) {
+    private static OverrideMode parseOverride(DcValue element) {
+        if (element == null || element.isNull() || !element.isScalar()) {
             return OverrideMode.TRUE;
         }
-        if (element.isJsonPrimitive()) {
-            if (element.getAsJsonPrimitive().isBoolean()) {
-                return element.getAsBoolean() ? OverrideMode.TRUE : OverrideMode.FALSE;
-            }
-            String raw = element.getAsString();
-            if (raw == null) {
-                return OverrideMode.TRUE;
-            }
-            String value = raw.trim().toLowerCase(Locale.ROOT);
-            return switch (value) {
-                case "all" -> OverrideMode.ALL;
-                case "none" -> OverrideMode.NONE;
-                case "false" -> OverrideMode.FALSE;
-                default -> OverrideMode.TRUE;
-            };
+        if (element instanceof DcBoolean boolVal) {
+            return boolVal.value() ? OverrideMode.TRUE : OverrideMode.FALSE;
         }
-        return OverrideMode.TRUE;
+        String raw = element.asString();
+        if (raw == null) {
+            return OverrideMode.TRUE;
+        }
+        String value = raw.trim().toLowerCase(Locale.ROOT);
+        return switch (value) {
+            case "all" -> OverrideMode.ALL;
+            case "none" -> OverrideMode.NONE;
+            case "false" -> OverrideMode.FALSE;
+            default -> OverrideMode.TRUE;
+        };
     }
 
-    private static WhichSpec parseWhich(JsonElement element) {
-        if (element == null || element.isJsonNull()) {
+    private static WhichSpec parseWhich(DcValue element) {
+        if (element == null || element.isNull()) {
             return WhichSpec.all();
         }
-        if (element.isJsonPrimitive()) {
-            if (element.getAsJsonPrimitive().isNumber()) {
-                int value = element.getAsInt();
+        if (element.isScalar()) {
+            if (element instanceof DcNumber numberVal) {
+                int value = numberVal.asInt();
                 return value == -1 ? WhichSpec.last() : WhichSpec.indexes(List.of(value));
             }
-            String raw = element.getAsString();
+            String raw = element.asString();
             if (raw == null) {
                 return WhichSpec.all();
             }
             return parseWhichString(raw);
         }
-        if (element.isJsonArray()) {
+        if (element instanceof DcArray array) {
             List<Integer> indexes = new ArrayList<>();
             boolean last = false;
-            for (JsonElement child : element.getAsJsonArray()) {
-                if (child == null || child.isJsonNull()) {
+            for (DcValue child : array) {
+                if (child == null || !child.isScalar()) {
                     continue;
                 }
-                if (child.isJsonPrimitive()) {
-                    if (child.getAsJsonPrimitive().isNumber()) {
-                        int value = child.getAsInt();
-                        if (value == -1) {
-                            last = true;
-                        } else {
-                            indexes.add(value);
-                        }
+                if (child instanceof DcNumber numberVal) {
+                    int value = numberVal.asInt();
+                    if (value == -1) {
+                        last = true;
                     } else {
-                        WhichSpec spec = parseWhichString(child.getAsString());
-                        if (spec.all) {
-                            return WhichSpec.all();
-                        }
-                        if (spec.last) {
-                            last = true;
-                        }
-                        indexes.addAll(spec.indexes);
+                        indexes.add(value);
                     }
+                } else {
+                    WhichSpec spec = parseWhichString(child.asString());
+                    if (spec.all) {
+                        return WhichSpec.all();
+                    }
+                    if (spec.last) {
+                        last = true;
+                    }
+                    indexes.addAll(spec.indexes);
                 }
             }
             if (last) {
@@ -581,34 +555,33 @@ public class DlcUpdateManifest {
         return WhichSpec.indexes(indexes);
     }
 
-    private static List<String> readStringArray(JsonElement element) {
+    private static List<String> readStringArray(DcValue element) {
         List<String> values = new ArrayList<>();
-        if (element == null || element.isJsonNull()) {
+        if (element == null || element.isNull()) {
             return values;
         }
-        if (element.isJsonPrimitive()) {
-            values.add(element.getAsString());
+        if (element.isScalar()) {
+            values.add(element.asString());
             return values;
         }
-        if (element.isJsonArray()) {
-            JsonArray array = element.getAsJsonArray();
-            for (JsonElement child : array) {
-                if (child == null || child.isJsonNull()) {
+        if (element instanceof DcArray array) {
+            for (DcValue child : array) {
+                if (child == null || child.isNull()) {
                     continue;
                 }
-                if (child.isJsonPrimitive()) {
-                    values.add(child.getAsString());
+                if (child.isScalar()) {
+                    values.add(child.asString());
                 }
             }
         }
         return values;
     }
 
-    private static String getString(JsonObject obj, String key) {
+    private static String getString(DcObject obj, String key) {
         return DlcDcConfigIO.getStringIgnoreCase(obj, key);
     }
 
-    private static boolean getBoolean(JsonObject obj, String key, boolean fallback) {
+    private static boolean getBoolean(DcObject obj, String key, boolean fallback) {
         return DlcDcConfigIO.getBooleanIgnoreCase(obj, key, fallback);
     }
 
@@ -643,7 +616,6 @@ public class DlcUpdateManifest {
             return base;
         }
 
-        /** Canonical public name; getBase remains for source compatibility. */
         public String getVersion() {
             return base;
         }
@@ -652,7 +624,6 @@ public class DlcUpdateManifest {
             return baseNew;
         }
 
-        /** Canonical public name; getBaseNew remains for source compatibility. */
         public String getVersionNew() {
             return baseNew;
         }
@@ -720,7 +691,7 @@ public class DlcUpdateManifest {
     public static class UpdateEntry {
         private String curseforge;
         private String modrinth;
-        private final Map<String, JsonElement> fields = new LinkedHashMap<>();
+        private final Map<String, DcValue> fields = new LinkedHashMap<>();
 
         public String getCurseforge() {
             return curseforge;
@@ -730,7 +701,7 @@ public class DlcUpdateManifest {
             return modrinth;
         }
 
-        public Map<String, JsonElement> getFields() {
+        public Map<String, DcValue> getFields() {
             return fields;
         }
     }

@@ -14,7 +14,6 @@ import dev.architectury.event.events.common.PlayerEvent
 import dev.architectury.networking.NetworkManager
 import io.netty.buffer.Unpooled
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.function.Consumer
 import kotlin.math.min
 import net.minecraft.network.FriendlyByteBuf
 import net.minecraft.server.level.ServerPlayer
@@ -34,10 +33,10 @@ object DlcFtbQuestsNetwork {
     private val CLIENT_REGISTERED = AtomicBoolean(false)
 
     @Volatile
-    private var onSnapshotReceived: Consumer<ServerPlayer>? = null
+    private var onSnapshotReceived: ((ServerPlayer) -> Unit)? = null
 
     @Volatile
-    private var onServerDlcChanged: Runnable? = null
+    private var onServerDlcChanged: (() -> Unit)? = null
 
     //? if >=26.1 {
     /*private fun createChannelId(path: String): net.minecraft.resources.Identifier =
@@ -56,12 +55,12 @@ object DlcFtbQuestsNetwork {
     //?}
 
     @JvmStatic
-    fun setOnSnapshotReceived(callback: Consumer<ServerPlayer>?) {
+    fun setOnSnapshotReceived(callback: ((ServerPlayer) -> Unit)?) {
         onSnapshotReceived = callback
     }
 
     @JvmStatic
-    fun setOnServerDlcChanged(callback: Runnable?) {
+    fun setOnServerDlcChanged(callback: (() -> Unit)?) {
         onServerDlcChanged = callback
     }
 
@@ -119,7 +118,7 @@ object DlcFtbQuestsNetwork {
     }
 
     @JvmStatic
-    fun registerClientActionReceiver(handler: Consumer<RewardRequest>?) {
+    fun registerClientActionReceiver(handler: ((RewardRequest) -> Unit)?) {
         if (handler == null || !CLIENT_REGISTERED.compareAndSet(false, true)) {
             return
         }
@@ -127,12 +126,12 @@ object DlcFtbQuestsNetwork {
             //? if >=1.21.1 {
             /*NetworkManager.registerReceiver(NetworkManager.Side.S2C, ActionPayload.TYPE, ActionPayload.CODEC) { payload, ctx ->
                 val request = payload?.request ?: return@registerReceiver
-                ctx.queue { handler.accept(request) }
+                ctx.queue { handler(request) }
             }
             *///?} else {
             NetworkManager.registerReceiver(NetworkManager.Side.S2C, ACTION_CHANNEL) { buf, ctx ->
                 val request = readRewardRequest(buf)
-                ctx.queue { handler.accept(request) }
+                ctx.queue { handler(request) }
             }
             //?}
         } catch (error: Throwable) {
@@ -202,12 +201,12 @@ object DlcFtbQuestsNetwork {
         val player = ctx?.player
         if (player is ServerPlayer) {
             DlcFtbQuestsLogic.updateSnapshot(player.uuid, snapshot)
-            onSnapshotReceived?.accept(player)
+            onSnapshotReceived?.invoke(player)
         }
     }
 
     private fun notifyServerDlcChanged() {
-        onServerDlcChanged?.run()
+        onServerDlcChanged?.invoke()
     }
 
     @JvmStatic

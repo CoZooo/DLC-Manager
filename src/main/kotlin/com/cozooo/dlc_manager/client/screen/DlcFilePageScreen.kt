@@ -5,37 +5,30 @@ import com.sighs.apricityui.init.Element
 import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.screens.Screen
 import net.minecraft.network.chat.Component
-import java.util.function.BooleanSupplier
-import java.util.function.Supplier
 
 abstract class DlcFilePageScreen(page: DlcUiPage, parent: Screen?, title: Component) : DlcPageScreen(page, parent, title) {
     protected constructor(parent: Screen?, title: Component) : this(DlcUiPage.PAGE, parent, title)
-    private val selections = mutableListOf<Runnable>()
+    private val selections = mutableListOf<() -> Unit>()
 
     protected fun fileList(title: String?): Element {
         selections.clear()
         return section(title, null)
     }
 
-    protected fun fileRow(list: Element, name: String, description: String?, checked: Supplier<String>,
-                          enabled: BooleanSupplier, select: Runnable, open: Runnable?) {
-        fileRowLine(list, name, description, checked, enabled, select, open)
+    protected fun fileRow(list: Element, name: String, description: String?, checked: () -> String,
+                          enabled: () -> Boolean, select: () -> Unit, open: (() -> Unit)?) {
+        fileRowLine(list, name, description, checked, enabled, select, open, false)
     }
 
-    protected fun fileRowLine(list: Element, name: String, description: String?, checked: Supplier<String>,
-                              enabled: BooleanSupplier, select: Runnable, open: Runnable?): Element {
-        return fileRowLine(list, name, description, checked, enabled, select, open, false)
-    }
-
-    protected fun managerRowLine(list: Element, name: String, checked: Supplier<String>, enabled: BooleanSupplier, select: Runnable): Element {
+    protected fun managerRowLine(list: Element, name: String, checked: () -> String, enabled: () -> Boolean, select: () -> Unit): Element {
         return fileRowLine(list, name, null, checked, enabled, select, null, true)
     }
 
-    private fun fileRowLine(list: Element, name: String, description: String?, checked: Supplier<String>,
-                            enabled: BooleanSupplier, select: Runnable, open: Runnable?, managerStyle: Boolean): Element {
+    private fun fileRowLine(list: Element, name: String, description: String?, checked: () -> String,
+                            enabled: () -> Boolean, select: () -> Unit, open: (() -> Unit)?, managerStyle: Boolean): Element {
         val line = if (managerStyle) list.appendChild(pageDocument.createElement("div")) else node(list, "div", "page-row file-row")
         val button = action(line, "") {
-            if (enabled.asBoolean) { select.run(); syncSelections() }
+            if (enabled()) { select(); syncSelections() }
         }
         val box = button.getElement()
         box.setAttribute("class", "button file-checkbox")
@@ -56,27 +49,27 @@ abstract class DlcFilePageScreen(page: DlcUiPage, parent: Screen?, title: Compon
             line.addEventListener("dblclick") { event ->
                 val target = event.target
                 if (target is Element && box.contains(target)) return@addEventListener
-                if (enabled.asBoolean && Minecraft.getInstance().screen === this
+                if (enabled() && Minecraft.getInstance().screen === this
                     && document === getLinkedDocument() && document.isCurrentGeneration(generation)) {
                     event.preventDefault()
-                    Document.runWithContext(document, open)
+                    Document.runWithContext(document) { open() }
                 }
             }
         }
         var previous: String? = null
-        val sync = Runnable {
-            val state = checked.get()
+        val sync: () -> Unit = {
+            val state = checked()
             if (state != previous) {
                 previous = state
                 box.setAttribute("aria-checked", state)
             }
-            button.setEnabled(enabled.asBoolean)
+            button.setEnabled(enabled())
         }
         selections.add(sync)
-        sync.run()
+        sync()
         return line
     }
 
-    protected fun syncSelections() { selections.forEach { it.run() } }
+    protected fun syncSelections() { selections.forEach { it() } }
     override fun updatePage() { syncSelections() }
 }

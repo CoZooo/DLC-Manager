@@ -1,19 +1,16 @@
 package com.cozooo.dlc_manager.core;
 
-import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
-import com.google.gson.JsonArray;
-import com.google.gson.JsonElement;
-import com.google.gson.JsonObject;
+import com.cozooo.dclanguage.DcArray;
+import com.cozooo.dclanguage.DcObject;
+import com.cozooo.dclanguage.DcString;
+import com.cozooo.dclanguage.DcValue;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
-import com.cozooo.dlc_manager.core.DlcDcConfigIO;
 
 public class DlcTooltipLoader {
-    private static final Gson GSON = new GsonBuilder().create();
     private static final Map<String, DlcType> TYPE_MAP = Map.of(
         "mod", DlcType.MOD,
         "resourcepack", DlcType.RESOURCE_PACK,
@@ -79,7 +76,7 @@ public class DlcTooltipLoader {
             return;
         }
         path = DlcDcFormatUtil.resolveConfigPath(infoDir, dlcName);
-        JsonObject obj = buildOrderedTooltipObject(
+        DcObject obj = buildOrderedTooltipObject(
             null,
             dlcName,
             dlcName,
@@ -89,10 +86,10 @@ public class DlcTooltipLoader {
             null,
             false,
             true,
-            new com.google.gson.JsonPrimitive(""),
-            new com.google.gson.JsonPrimitive(""),
+            DcString.of(""),
+            DcString.of(""),
             false,
-            new JsonObject()
+            new DcObject()
         );
         writeTooltipObject(path, obj);
     }
@@ -116,12 +113,12 @@ public class DlcTooltipLoader {
     }
 
     private void updateTooltipFile(Path path, String dlcName, DlcType type, boolean updateExistingType) {
-        JsonObject obj = readTooltipObject(path);
+        DcObject obj = readTooltipObject(path);
         if (obj == null) {
             return;
         }
-        JsonObject displayName = localizedObjectFromAny(obj, "DisplayName");
-        if (displayName.entrySet().isEmpty()) {
+        DcObject displayName = localizedObjectFromAny(obj, "DisplayName");
+        if (displayName.isEmpty()) {
             displayName = buildDefaultDisplayName(dlcName);
         }
         String identifier = getIdentifier(obj);
@@ -135,10 +132,10 @@ public class DlcTooltipLoader {
         }
         boolean hidden = getBoolean(obj, "hidden", false);
         boolean allowEnableByAll = getBoolean(obj, "AllowEnableByAll", true);
-        JsonElement dependencies = normalizeRelationElement(DlcDcConfigIO.getIgnoreCase(obj, "dependencies"));
-        JsonElement conflicts = normalizeRelationElement(DlcDcConfigIO.getIgnoreCase(obj, "conflicts"));
+        DcValue dependencies = normalizeRelationElement(DlcDcConfigIO.getIgnoreCase(obj, "dependencies"));
+        DcValue conflicts = normalizeRelationElement(DlcDcConfigIO.getIgnoreCase(obj, "conflicts"));
         boolean alarm = getBoolean(obj, "alarm", false);
-        JsonObject tip = localizedObjectFromAny(obj, "tip");
+        DcObject tip = localizedObjectFromAny(obj, "tip");
         String appliedTarget = getString(obj, "target");
 
         String redirectUrl = getString(obj, "RedirectUrl");
@@ -148,7 +145,7 @@ public class DlcTooltipLoader {
     }
 
     private TooltipEntry readEntry(Path path) {
-        JsonObject obj = readTooltipObject(path);
+        DcObject obj = readTooltipObject(path);
         if (obj == null) {
             return null;
         }
@@ -201,14 +198,14 @@ public class DlcTooltipLoader {
                 entry.configType = "config".equalsIgnoreCase(type.trim());
             }
         }
-        JsonObject tipObj = localizedObjectFromAny(obj, "tip");
-        if (tipObj != null && !tipObj.entrySet().isEmpty()) {
+        DcObject tipObj = localizedObjectFromAny(obj, "tip");
+        if (tipObj != null && !tipObj.isEmpty()) {
             Map<String, String> tips = new HashMap<>();
-            for (Map.Entry<String, JsonElement> e : tipObj.entrySet()) {
-                if (e.getValue().isJsonPrimitive()) {
+            for (Map.Entry<String, DcValue> e : tipObj.entrySet()) {
+                if (e.getValue().isScalar()) {
                     String key = DlcDcConfigIO.normalizeLangKey(e.getKey());
                     if (key != null) {
-                        tips.put(key, e.getValue().getAsString());
+                        tips.put(key, e.getValue().asString());
                     }
                 }
             }
@@ -218,7 +215,7 @@ public class DlcTooltipLoader {
         return entry;
     }
 
-    private boolean isTooltipConfigObject(JsonObject obj) {
+    private boolean isTooltipConfigObject(DcObject obj) {
         if (obj == null) {
             return false;
         }
@@ -238,66 +235,51 @@ public class DlcTooltipLoader {
             || DlcDcConfigIO.hasIgnoreCase(obj, "Alarm");
     }
 
-    private JsonObject readTooltipObject(Path path) {
+    private DcObject readTooltipObject(Path path) {
         if (path == null || path.getFileName() == null) {
             return null;
         }
         return DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.DLC_STRUCTURED);
     }
 
-    private void writeTooltipObject(Path path, JsonObject obj) {
+    private void writeTooltipObject(Path path, DcObject obj) {
         if (path == null) {
             return;
         }
         DlcDcConfigIO.write(path, obj, DlcDcConfigIO.Layout.DLC_STRUCTURED);
     }
 
-    private boolean needsDcLayoutMigration(Path path) {
-        if (path == null || path.getFileName() == null || !DlcDcFormatUtil.isDcName(path.getFileName().toString())) {
-            return false;
-        }
-        try {
-            String text = Files.readString(path);
-            if (text == null || text.isBlank()) {
-                return false;
-            }
-            return !text.contains("[basic]");
-        } catch (IOException ignored) {
-            return false;
-        }
-    }
-
-    private String getString(JsonObject obj, String key) {
+    private String getString(DcObject obj, String key) {
         return DlcDcConfigIO.getStringIgnoreCase(obj, key);
     }
 
-    private String getIdentifier(JsonObject obj) {
+    private String getIdentifier(DcObject obj) {
         return getString(obj, "identifier");
     }
 
-    private String getFileName(JsonObject obj) {
+    private String getFileName(DcObject obj) {
         return getString(obj, "source");
     }
 
-    private boolean getBoolean(JsonObject obj, String key, boolean fallback) {
+    private boolean getBoolean(DcObject obj, String key, boolean fallback) {
         return DlcDcConfigIO.getBooleanIgnoreCase(obj, key, fallback);
     }
 
-    private boolean isValidDependencyElement(JsonElement element) {
-        if (element == null || element.isJsonNull()) {
+    private boolean isValidDependencyElement(DcValue element) {
+        if (element == null || element.isNull()) {
             return false;
         }
-        return element.isJsonPrimitive() || element.isJsonArray() || element.isJsonObject();
+        return element.isScalar() || element.isArray() || element.isObject();
     }
 
-    private boolean needsKeyMigration(JsonObject obj) {
+    private boolean needsKeyMigration(DcObject obj) {
         if (obj == null) {
             return false;
         }
         return !DlcDcConfigIO.hasIgnoreCase(obj, "source") || !DlcDcConfigIO.hasIgnoreCase(obj, "identifier");
     }
 
-    private boolean hasLegacyDownloadKeys(JsonObject obj) {
+    private boolean hasLegacyDownloadKeys(DcObject obj) {
         if (obj == null) {
             return false;
         }
@@ -309,29 +291,29 @@ public class DlcTooltipLoader {
             || DlcDcConfigIO.hasIgnoreCase(obj, "priority");
     }
 
-    private JsonElement normalizeRelationElement(JsonElement element) {
-        if (element == null || element.isJsonNull()) {
-            return new com.google.gson.JsonPrimitive("");
+    private DcValue normalizeRelationElement(DcValue element) {
+        if (element == null || element.isNull()) {
+            return DcString.of("");
         }
-        if (element.isJsonPrimitive()) {
+        if (element.isScalar()) {
             return element.deepCopy();
         }
-        if (element.isJsonArray()) {
-            JsonArray array = new JsonArray();
-            for (JsonElement child : element.getAsJsonArray()) {
+        if (element instanceof DcArray sourceArray) {
+            DcArray array = new DcArray();
+            for (DcValue child : sourceArray) {
                 array.add(normalizeRelationElement(child));
             }
             return array;
         }
-        JsonObject obj = element.getAsJsonObject();
+        DcObject obj = element.asObject();
         if (isIdentifierOnlyRelationObject(obj)) {
-            JsonObject normalized = new JsonObject();
+            DcObject normalized = new DcObject();
             String identifier = resolveRelationIdentifier(obj);
-            normalized.addProperty("identifier", identifier == null ? "" : identifier);
+            normalized.put("identifier", identifier == null ? "" : identifier);
             return normalized;
         }
-        JsonObject normalized = new JsonObject();
-        for (Map.Entry<String, JsonElement> entry : obj.entrySet()) {
+        DcObject normalized = new DcObject();
+        for (Map.Entry<String, DcValue> entry : obj.entrySet()) {
             String key = entry.getKey();
             if (key == null) {
                 continue;
@@ -343,17 +325,17 @@ public class DlcTooltipLoader {
             if (normalized.has(targetKey)) {
                 continue;
             }
-            normalized.add(targetKey, normalizeRelationElement(entry.getValue()));
+            normalized.put(targetKey, normalizeRelationElement(entry.getValue()));
         }
         return normalized;
     }
 
-    private boolean isIdentifierOnlyRelationObject(JsonObject obj) {
-        if (obj == null || obj.entrySet().isEmpty()) {
+    private boolean isIdentifierOnlyRelationObject(DcObject obj) {
+        if (obj == null || obj.isEmpty()) {
             return false;
         }
         boolean hasIdField = false;
-        for (Map.Entry<String, JsonElement> entry : obj.entrySet()) {
+        for (Map.Entry<String, DcValue> entry : obj.entrySet()) {
             String key = entry.getKey();
             if (key == null) {
                 continue;
@@ -367,7 +349,7 @@ public class DlcTooltipLoader {
         return hasIdField;
     }
 
-    private String resolveRelationIdentifier(JsonObject obj) {
+    private String resolveRelationIdentifier(DcObject obj) {
         return getString(obj, "identifier");
     }
 
@@ -375,33 +357,33 @@ public class DlcTooltipLoader {
         return "identifier".equalsIgnoreCase(key);
     }
 
-    private JsonObject buildOrderedTooltipObject(JsonObject source, String dlcName, String dlcIdentifier, JsonObject displayName, String type,
+    private DcObject buildOrderedTooltipObject(DcObject source, String dlcName, String dlcIdentifier, DcObject displayName, String type,
         String appliedTarget, String redirectUrl,
-        boolean hidden, boolean allowEnableByAll, JsonElement dependencies, JsonElement conflicts, boolean alarm, JsonObject tip) {
-        JsonObject ordered = new JsonObject();
+        boolean hidden, boolean allowEnableByAll, DcValue dependencies, DcValue conflicts, boolean alarm, DcObject tip) {
+        DcObject ordered = new DcObject();
         String sourceValue = getString(source, "source");
-        ordered.addProperty("source", sourceValue == null ? dlcName : sourceValue);
-        ordered.addProperty("identifier", dlcIdentifier == null ? dlcName : dlcIdentifier);
-        JsonObject normalizedDisplay = displayName;
-        if (normalizedDisplay == null || normalizedDisplay.entrySet().isEmpty()) {
+        ordered.put("source", sourceValue == null ? dlcName : sourceValue);
+        ordered.put("identifier", dlcIdentifier == null ? dlcName : dlcIdentifier);
+        DcObject normalizedDisplay = displayName;
+        if (normalizedDisplay == null || normalizedDisplay.isEmpty()) {
             normalizedDisplay = buildDefaultDisplayName(dlcName);
         }
-        ordered.add("DisplayName", normalizedDisplay);
-        ordered.addProperty("type", type);
+        ordered.put("DisplayName", normalizedDisplay);
+        ordered.put("type", type);
         if (appliedTarget != null && !appliedTarget.isBlank()) {
-            ordered.addProperty("target", appliedTarget);
+            ordered.put("target", appliedTarget);
         }
         if (redirectUrl != null && !redirectUrl.isBlank()) {
-            ordered.addProperty("RedirectUrl", redirectUrl);
+            ordered.put("RedirectUrl", redirectUrl);
         }
-        ordered.addProperty("hidden", hidden);
-        ordered.addProperty("AllowEnableByAll", allowEnableByAll);
-        ordered.add("dependencies", dependencies == null ? new com.google.gson.JsonPrimitive("") : dependencies);
-        ordered.add("conflicts", conflicts == null ? new com.google.gson.JsonPrimitive("") : conflicts);
-        ordered.addProperty("alarm", alarm);
-        ordered.add("tip", tip == null ? new JsonObject() : tip);
+        ordered.put("hidden", hidden);
+        ordered.put("AllowEnableByAll", allowEnableByAll);
+        ordered.put("dependencies", dependencies == null ? DcString.of("") : dependencies);
+        ordered.put("conflicts", conflicts == null ? DcString.of("") : conflicts);
+        ordered.put("alarm", alarm);
+        ordered.put("tip", tip == null ? new DcObject() : tip);
         if (source != null) {
-            for (Map.Entry<String, JsonElement> entry : source.entrySet()) {
+            for (Map.Entry<String, DcValue> entry : source.entrySet()) {
                 String key = entry.getKey();
                 if (key == null || ordered.has(key)) {
                     continue;
@@ -414,90 +396,90 @@ public class DlcTooltipLoader {
                     || "priority".equalsIgnoreCase(key)) {
                     continue;
                 }
-                ordered.add(key, entry.getValue());
+                ordered.put(key, entry.getValue());
             }
         }
         return ordered;
     }
 
-    private JsonObject buildDefaultDisplayName(String dlcName) {
-        JsonObject obj = new JsonObject();
+    private DcObject buildDefaultDisplayName(String dlcName) {
+        DcObject obj = new DcObject();
         if (dlcName != null) {
-            obj.addProperty("en_us", dlcName);
+            obj.put("en_us", dlcName);
         }
         return obj;
     }
 
-    private Map<String, String> readLocalized(JsonObject obj) {
+    private Map<String, String> readLocalized(DcObject obj) {
         Map<String, String> values = new HashMap<>();
         if (obj == null) {
             return values;
         }
-        for (Map.Entry<String, JsonElement> entry : obj.entrySet()) {
-            if (entry.getValue().isJsonPrimitive()) {
+        for (Map.Entry<String, DcValue> entry : obj.entrySet()) {
+            if (entry.getValue().isScalar()) {
                 String key = DlcDcConfigIO.normalizeLangKey(entry.getKey());
                 if (key != null) {
-                    values.put(key, entry.getValue().getAsString());
+                    values.put(key, entry.getValue().asString());
                 }
             }
         }
         return values;
     }
 
-    private JsonObject sanitizeLocalized(JsonObject obj) {
-        JsonObject result = new JsonObject();
+    private DcObject sanitizeLocalized(DcObject obj) {
+        DcObject result = new DcObject();
         if (obj == null) {
             return result;
         }
-        for (Map.Entry<String, JsonElement> entry : obj.entrySet()) {
-            if (entry.getValue().isJsonPrimitive()) {
+        for (Map.Entry<String, DcValue> entry : obj.entrySet()) {
+            if (entry.getValue().isScalar()) {
                 String key = DlcDcConfigIO.normalizeLangKey(entry.getKey());
                 if (key != null) {
-                    result.addProperty(key, entry.getValue().getAsString());
+                    result.put(key, entry.getValue().asString());
                 }
             }
         }
         return result;
     }
 
-    private JsonObject localizedObjectFromAny(JsonObject obj, String key) {
-        JsonObject localized = sanitizeLocalized(DlcDcConfigIO.getObjectIgnoreCase(obj, key));
-        if (!localized.entrySet().isEmpty()) {
+    private DcObject localizedObjectFromAny(DcObject obj, String key) {
+        DcObject localized = sanitizeLocalized(DlcDcConfigIO.getObjectIgnoreCase(obj, key));
+        if (!localized.isEmpty()) {
             return localized;
         }
         String single = DlcDcConfigIO.getStringIgnoreCase(obj, key);
         if (single != null && !single.isBlank()) {
-            localized.addProperty("en_us", single);
+            localized.put("en_us", single);
         }
         return localized;
     }
 
-    private java.util.List<String> parseDependencyNames(JsonElement element) {
+    private java.util.List<String> parseDependencyNames(DcValue element) {
         java.util.LinkedHashSet<String> result = new java.util.LinkedHashSet<>();
         collectDependencyNames(element, result);
         return new java.util.ArrayList<>(result);
     }
 
-    private java.util.List<String> parseFileNames(JsonElement element) {
+    private java.util.List<String> parseFileNames(DcValue element) {
         java.util.LinkedHashSet<String> result = new java.util.LinkedHashSet<>();
         collectFileNames(element, result);
         return new java.util.ArrayList<>(result);
     }
 
-    private java.util.List<String> parseStringList(JsonElement element) {
+    private java.util.List<String> parseStringList(DcValue element) {
         java.util.LinkedHashSet<String> result = new java.util.LinkedHashSet<>();
-        if (element == null || element.isJsonNull()) return new java.util.ArrayList<>(result);
-        if (element.isJsonPrimitive()) {
-            addStringListValue(result, element.getAsString());
-        } else if (element.isJsonArray()) {
-            for (JsonElement child : element.getAsJsonArray()) if (child.isJsonPrimitive()) addStringListValue(result, child.getAsString());
-        } else if (element.isJsonObject()) {
-            for (Map.Entry<String, JsonElement> entry : element.getAsJsonObject().entrySet()) {
-                if (entry.getValue().isJsonPrimitive()) {
-                    String value = entry.getValue().getAsString();
+        if (element == null || element.isNull()) return new java.util.ArrayList<>(result);
+        if (element.isScalar()) {
+            addStringListValue(result, element.asString());
+        } else if (element instanceof DcArray array) {
+            for (DcValue child : array) if (child.isScalar()) addStringListValue(result, child.asString());
+        } else if (element instanceof DcObject obj) {
+            for (Map.Entry<String, DcValue> entry : obj.entrySet()) {
+                if (entry.getValue().isScalar()) {
+                    String value = entry.getValue().asString();
                     addStringListValue(result, value.isBlank() ? entry.getKey() : value);
                 }
-                else if (entry.getValue().isJsonNull()) result.add(entry.getKey().trim());
+                else if (entry.getValue().isNull()) result.add(entry.getKey().trim());
             }
         }
         return new java.util.ArrayList<>(result);
@@ -511,24 +493,24 @@ public class DlcTooltipLoader {
         }
     }
 
-    private java.util.List<JsonObject> parseRemoteEntries(JsonObject remote) {
-        java.util.List<JsonObject> result = new java.util.ArrayList<>();
+    private java.util.List<DcObject> parseRemoteEntries(DcObject remote) {
+        java.util.List<DcObject> result = new java.util.ArrayList<>();
         if (remote == null) return result;
-        for (Map.Entry<String, JsonElement> entry : remote.entrySet()) {
-            if (!entry.getValue().isJsonObject()) continue;
-            JsonObject copy = entry.getValue().getAsJsonObject().deepCopy();
-            if (!copy.has("identifier")) copy.addProperty("identifier", entry.getKey());
+        for (Map.Entry<String, DcValue> entry : remote.entrySet()) {
+            if (!(entry.getValue() instanceof DcObject obj)) continue;
+            DcObject copy = obj.deepCopy();
+            if (!copy.has("identifier")) copy.put("identifier", entry.getKey());
             result.add(copy);
         }
         return result;
     }
 
-    private void collectFileNames(JsonElement element, java.util.Set<String> result) {
-        if (element == null || element.isJsonNull()) {
+    private void collectFileNames(DcValue element, java.util.Set<String> result) {
+        if (element == null || element.isNull()) {
             return;
         }
-        if (element.isJsonPrimitive()) {
-            String raw = element.getAsString();
+        if (element.isScalar()) {
+            String raw = element.asString();
             for (String part : raw.split("[\\n\\r,]+")) {
                 String trimmed = part.trim();
                 if (!trimmed.isEmpty()) {
@@ -537,26 +519,25 @@ public class DlcTooltipLoader {
             }
             return;
         }
-        if (element.isJsonArray()) {
-            for (JsonElement child : element.getAsJsonArray()) {
+        if (element instanceof DcArray array) {
+            for (DcValue child : array) {
                 collectFileNames(child, result);
             }
             return;
         }
-        if (element.isJsonObject()) {
-            JsonObject obj = element.getAsJsonObject();
-            for (Map.Entry<String, JsonElement> entry : obj.entrySet()) {
+        if (element instanceof DcObject obj) {
+            for (Map.Entry<String, DcValue> entry : obj.entrySet()) {
                 collectFileNames(entry.getValue(), result);
             }
         }
     }
 
-    private void collectDependencyNames(JsonElement element, java.util.Set<String> result) {
-        if (element == null || element.isJsonNull()) {
+    private void collectDependencyNames(DcValue element, java.util.Set<String> result) {
+        if (element == null || element.isNull()) {
             return;
         }
-        if (element.isJsonPrimitive()) {
-            String raw = element.getAsString();
+        if (element.isScalar()) {
+            String raw = element.asString();
             for (String part : raw.split("[\\n\\r,]+")) {
                 String trimmed = part.trim();
                 if (!trimmed.isEmpty()) {
@@ -565,24 +546,23 @@ public class DlcTooltipLoader {
             }
             return;
         }
-        if (element.isJsonArray()) {
-            for (JsonElement child : element.getAsJsonArray()) {
+        if (element instanceof DcArray array) {
+            for (DcValue child : array) {
                 collectDependencyNames(child, result);
             }
             return;
         }
-        if (element.isJsonObject()) {
-            JsonObject obj = element.getAsJsonObject();
+        if (element instanceof DcObject obj) {
             String name = getString(obj, "identifier");
             if (name != null && !name.isBlank()) {
                 result.add(name.trim());
                 collectDependencyNames(DlcDcConfigIO.getIgnoreCase(obj, "dependencies"), result);
                 return;
             }
-            for (Map.Entry<String, JsonElement> entry : obj.entrySet()) {
+            for (Map.Entry<String, DcValue> entry : obj.entrySet()) {
                 int before = result.size();
                 collectDependencyNames(entry.getValue(), result);
-                if (result.size() == before && entry.getValue() != null && entry.getValue().isJsonObject()
+                if (result.size() == before && entry.getValue() != null && entry.getValue().isObject()
                     && entry.getKey() != null && !entry.getKey().isBlank()) {
                     result.add(entry.getKey().trim());
                 }
@@ -611,7 +591,7 @@ public class DlcTooltipLoader {
         Map<String, String> alarmTips = java.util.Map.of();
         String matchMode = "hash";
         java.util.List<String> includes = java.util.List.of();
-        java.util.List<JsonObject> remoteEntries = java.util.List.of();
+        java.util.List<DcObject> remoteEntries = java.util.List.of();
     }
 
     public static class TooltipData {
@@ -634,7 +614,7 @@ public class DlcTooltipLoader {
         private Map<String, String> alarmTips = java.util.Map.of();
         private String matchMode = "hash";
         private java.util.List<String> includes = java.util.List.of();
-        private java.util.List<JsonObject> remoteEntries = java.util.List.of();
+        private java.util.List<DcObject> remoteEntries = java.util.List.of();
         public String getMatchMode() { return matchMode; }
         public void setMatchMode(String value) { matchMode = DlcFileMatch.mode(value); }
 
@@ -740,8 +720,8 @@ public class DlcTooltipLoader {
 
         public java.util.List<String> getIncludes() { return includes; }
         public void setIncludes(java.util.List<String> values) { includes = values == null ? java.util.List.of() : values; }
-        public java.util.List<JsonObject> getRemoteEntries() { return remoteEntries; }
-        public void setRemoteEntries(java.util.List<JsonObject> values) { remoteEntries = values == null ? java.util.List.of() : values; }
+        public java.util.List<DcObject> getRemoteEntries() { return remoteEntries; }
+        public void setRemoteEntries(java.util.List<DcObject> values) { remoteEntries = values == null ? java.util.List.of() : values; }
     }
 
     public static DlcType parseTypeString(String raw) {

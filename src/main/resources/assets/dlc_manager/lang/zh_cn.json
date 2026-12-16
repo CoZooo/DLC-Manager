@@ -531,6 +531,7 @@
   "dlc_manager.server.files_save": "保存",
   "dlc_manager.server.files_delete": "删除",
   "dlc_manager.server.files_loading": "加载中...",
+  "dlc_manager.server.files_load_failed": "文件列表加载失败。",
   "dlc_manager.server.files_save_success": "保存成功。",
   "dlc_manager.server.files_save_failed": "保存失败。",
   "dlc_manager.server.files_upload_failed": "上传失败。",

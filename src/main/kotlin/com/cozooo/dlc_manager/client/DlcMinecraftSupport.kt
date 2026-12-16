@@ -4,7 +4,6 @@ import net.minecraft.client.Minecraft
 import net.minecraft.server.packs.repository.PackRepository
 
 object DlcMinecraftSupport {
-    @JvmStatic
     fun isResourcePackSelected(fileName: String?): Boolean {
         if (fileName.isNullOrBlank()) {
             return false

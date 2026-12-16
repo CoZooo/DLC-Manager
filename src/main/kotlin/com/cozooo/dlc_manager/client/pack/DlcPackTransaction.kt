@@ -1,10 +1,12 @@
 package com.cozooo.dlc_manager.client.pack
 
+import com.cozooo.dclanguage.DcArray
+import com.cozooo.dclanguage.DcBoolean
+import com.cozooo.dclanguage.DcObject
+import com.cozooo.dclanguage.DcString
 import com.cozooo.dlc_manager.core.DlcDcConfigIO
-import com.google.gson.JsonArray
-import com.google.gson.JsonObject
-import java.nio.file.Files
 import java.nio.file.Path
+import kotlin.io.path.exists
 
 class DlcPackTransaction @JvmOverloads constructor(
     @JvmField var status: Status,
@@ -69,17 +71,17 @@ class DlcPackTransaction @JvmOverloads constructor(
         if (path == null) {
             return false
         }
-        val obj = JsonObject()
-        obj.addProperty("status", status.name.lowercase())
-        obj.addProperty("identifier", identifier)
-        obj.addProperty("staging", stagingId)
-        obj.add("moved", toArray(movedPaths))
-        obj.add("written", toArray(writtenPaths))
-        obj.add("enabled_dlc", toArray(enabledDlc))
-        obj.add("disabled_dlc", toArray(disabledDlc))
-        obj.add("enabled_presets", toArray(enabledPresets))
-        obj.add("disabled_presets", toArray(disabledPresets))
-        obj.addProperty("replacement", replacement)
+        val obj = DcObject()
+        obj.put("status", status.name.lowercase())
+        obj.put("identifier", identifier)
+        obj.put("staging", stagingId)
+        obj.put("moved", toArray(movedPaths))
+        obj.put("written", toArray(writtenPaths))
+        obj.put("enabled_dlc", toArray(enabledDlc))
+        obj.put("disabled_dlc", toArray(disabledDlc))
+        obj.put("enabled_presets", toArray(enabledPresets))
+        obj.put("disabled_presets", toArray(disabledPresets))
+        obj.put("replacement", replacement)
         return DlcPackDcFiles.writeAtomic(path, obj)
     }
 
@@ -91,7 +93,7 @@ class DlcPackTransaction @JvmOverloads constructor(
 
         @JvmStatic
         fun load(path: Path?): DlcPackTransaction? {
-            if (path == null || !Files.exists(path)) {
+            if (path == null || !path.exists()) {
                 return null
             }
             val obj = DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.GENERIC) ?: return null
@@ -120,7 +122,7 @@ class DlcPackTransaction @JvmOverloads constructor(
             if (value.isNullOrBlank()) {
                 return null
             }
-            return Status.entries.firstOrNull { it.name.equals(value.trim(), ignoreCase = true) }
+            return Status.values().firstOrNull { it.name.equals(value.trim(), ignoreCase = true) }
         }
 
         private fun addAll(target: MutableList<String>, paths: Collection<String>?) {
@@ -145,36 +147,36 @@ class DlcPackTransaction @JvmOverloads constructor(
             }
         }
 
-        private fun toArray(paths: List<String>): JsonArray {
-            val array = JsonArray()
+        private fun toArray(paths: List<String>): DcArray {
+            val array = DcArray()
             for (path in paths) {
                 array.add(path)
             }
             return array
         }
 
-        private fun readArray(array: JsonArray?): List<String> {
+        private fun readArray(array: DcArray?): List<String> {
             if (array == null) {
                 return emptyList()
             }
             val out = ArrayList<String>()
             array.forEach { element ->
-                if (element != null && element.isJsonPrimitive) {
-                    DlcPackMeta.normalizeRelativePath(element.asString)?.let { out.add(it) }
+                if (element != null && element.isScalar) {
+                    DlcPackMeta.normalizeRelativePath(element.asString())?.let { out.add(it) }
                 }
             }
             return out
         }
 
-        private fun readTokenArray(array: JsonArray?): List<String> {
+        private fun readTokenArray(array: DcArray?): List<String> {
             if (array == null) {
                 return emptyList()
             }
             val out = ArrayList<String>()
             array.forEach { element ->
-                if (element != null && element.isJsonPrimitive) {
+                if (element != null && element.isScalar) {
                     val value = try {
-                        element.asString?.trim()
+                        element.asString().trim()
                     } catch (_: Exception) {
                         null
                     }
@@ -186,15 +188,11 @@ class DlcPackTransaction @JvmOverloads constructor(
             return out
         }
 
-        private fun getBoolean(obj: JsonObject, key: String): Boolean {
-            val value = DlcDcConfigIO.getIgnoreCase(obj, key)
-            if (value == null || !value.isJsonPrimitive) {
-                return false
-            }
-            return try {
-                value.asBoolean
-            } catch (_: Exception) {
-                false
+        private fun getBoolean(obj: DcObject, key: String): Boolean {
+            return when (val value = DlcDcConfigIO.getIgnoreCase(obj, key)) {
+                is DcBoolean -> value.value()
+                is DcString -> value.value().toBoolean()
+                else -> false
             }
         }
     }

@@ -1,6 +1,6 @@
 package com.cozooo.dlc_manager.client.notice
 
-import com.cozooo.dlc_manager.client.notice.DlcNoticeConfig
+import com.cozooo.dlc_manager.client.notice.DlcNoticeConfig.ShowFrequency
 
 object DlcNoticeRuntime {
     private var shownOnGameLaunch = false
@@ -14,54 +14,32 @@ object DlcNoticeRuntime {
         shownOnceInSession = false
     }
 
+    private fun automaticNotice() = forceNoticeConfig()?.takeUnless { it.isNeverShow() }
+
     @JvmStatic
     fun consumeTitleNoticeConfig(): DlcNoticeConfig? {
-        val config = DlcNoticeConfig.load()
-        if (!config.isNoticeEnabled() || config.isNeverShow()) {
-            return null
-        }
-        if (config.getShowFrequency() != DlcNoticeConfig.ShowFrequency.PER_LAUNCH_GAME) {
-            return null
-        }
-        if (shownOnGameLaunch) {
-            return null
-        }
+        val config = automaticNotice() ?: return null
+        if (shownOnGameLaunch || config.showFrequency != ShowFrequency.PER_LAUNCH_GAME) return null
         shownOnGameLaunch = true
         return config
     }
 
     @JvmStatic
     fun consumeManagerNoticeConfig(): DlcNoticeConfig? {
-        val config = DlcNoticeConfig.load()
-        if (!config.isNoticeEnabled() || config.isNeverShow()) {
-            return null
-        }
-        if (config.getShowFrequency() == DlcNoticeConfig.ShowFrequency.PER_LAUNCH_MANAGER) {
-            return config
-        }
-        if (config.getShowFrequency() == DlcNoticeConfig.ShowFrequency.PER_GAME_SESSION) {
-            if (shownOnManagerOpen) {
-                return null
+        val config = automaticNotice() ?: return null
+        return when (config.showFrequency) {
+            ShowFrequency.PER_LAUNCH_GAME -> null
+            ShowFrequency.PER_LAUNCH_MANAGER -> config
+            ShowFrequency.PER_GAME_SESSION -> config.takeUnless { shownOnManagerOpen }?.also { shownOnManagerOpen = true }
+            ShowFrequency.ONCE -> config.takeUnless { shownOnceInSession }?.also {
+                shownOnceInSession = true
+                it.persistNeverShow(true)
             }
-            shownOnManagerOpen = true
-            return config
         }
-        if (config.getShowFrequency() == DlcNoticeConfig.ShowFrequency.ONCE) {
-            if (shownOnceInSession) {
-                return null
-            }
-            shownOnceInSession = true
-            config.persistNeverShow(true)
-            return config
-        }
-        return null
     }
 
     @JvmStatic
-    fun forceNoticeConfig(): DlcNoticeConfig? {
-        val config = DlcNoticeConfig.load()
-        return if (config.isNoticeEnabled()) config else null
-    }
+    fun forceNoticeConfig(): DlcNoticeConfig? = DlcNoticeConfig.load().takeIf { it.isNoticeEnabled() }
 
     @JvmStatic
     fun isNoticeEnabled(): Boolean {

@@ -1,12 +1,21 @@
 package com.cozooo.dlc_manager.core
 
+import com.cozooo.dclanguage.DcBoolean
+import com.cozooo.dclanguage.DcNumber
+import com.cozooo.dclanguage.DcObject
+import com.cozooo.dclanguage.DcString
+import com.cozooo.dclanguage.DcValue
 import com.cozooo.dlc_manager.platform.DlcPlatformServices
-import com.google.gson.JsonElement
-import com.google.gson.JsonObject
 import java.io.IOException
-import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Locale
+import kotlin.io.path.ExperimentalPathApi
+import kotlin.io.path.createDirectories
+import kotlin.io.path.exists
+import kotlin.io.path.isDirectory
+import kotlin.io.path.isRegularFile
+import kotlin.io.path.name
+import kotlin.io.path.walk
 
 object DlcConfig {
     const val MOD_ID: String = "dlc_manager"
@@ -152,76 +161,75 @@ object DlcConfig {
     @JvmStatic fun saveShared() = saveClientToDisk()
 
     @JvmStatic
-    fun buildServerConfigJson(): JsonObject {
-        val root = JsonObject()
+    fun buildServerConfig(): DcObject {
+        val root = DcObject()
         writeShared(root)
         writeServer(root)
         return root
     }
 
-    @JvmStatic fun buildSyncConfigJson(source: JsonObject?): JsonObject {
-        val defaults = JsonObject()
-        val paths = JsonObject()
-        paths.addProperty("dlcRoot", DEFAULT_DLC_ROOT)
-        paths.addProperty("taczRoot", DEFAULT_TACZ_ROOT)
-        paths.addProperty("resourcepackRoot", DEFAULT_RESOURCEPACK_ROOT)
-        paths.addProperty("datapackRoot", DEFAULT_DATAPACK_ROOT)
-        defaults.add("paths", paths)
-        val ui = JsonObject()
-        ui.addProperty("isEnableAllButtonShown", DEFAULT_ENABLE_ALL_SHOWN)
-        ui.addProperty("isUpdateManagerOn", DEFAULT_UPDATE_MANAGER_ON)
-        ui.addProperty("isSelfUpdateAutoCheckOn", DEFAULT_SELF_UPDATE_AUTO_CHECK_ON)
-        ui.addProperty("isPresetFuncOn", DEFAULT_PRESET_FUNC_ON)
-        ui.addProperty("waitingTime", DEFAULT_ALARM_WAITING_TIME)
-        defaults.add("ui", ui)
-        val downloads = JsonObject()
-        downloads.addProperty("maxConcurrentDownloads", DEFAULT_MAX_CONCURRENT_DOWNLOADS)
-        downloads.addProperty("maxSegmentsPerFile", DEFAULT_MAX_SEGMENTS_PER_FILE)
-        downloads.addProperty("minSegmentMB", DEFAULT_MIN_SEGMENT_MB)
-        downloads.addProperty("maxRetryCount", DEFAULT_MAX_RETRY)
-        downloads.addProperty("connectTimeoutSeconds", DEFAULT_CONNECT_TIMEOUT_SECONDS)
-        downloads.addProperty("taskTimeoutSeconds", DEFAULT_TASK_TIMEOUT_SECONDS)
-        downloads.addProperty("downloadMirrorMode", DEFAULT_DOWNLOAD_MIRROR_MODE)
-        defaults.add("downloads", downloads)
-        val modpack = JsonObject()
-        modpack.addProperty("modpack", DEFAULT_MODPACK)
-        modpack.addProperty("modpackUrl", DEFAULT_MODPACK_URL)
-        modpack.addProperty("updateGitRepo", DEFAULT_UPDATE_GIT_REPO_URL)
-        modpack.addProperty("autoUpdate", DEFAULT_MODPACK_AUTO_UPDATE)
-        modpack.addProperty("forceUpdate", DEFAULT_MODPACK_FORCE_UPDATE)
-        modpack.addProperty("packUpdateChannel", DEFAULT_PACK_UPDATE_CHANNEL)
-        defaults.add("modpack", modpack)
+    @JvmStatic fun buildSyncConfig(source: DcObject?): DcObject {
+        val defaults = DcObject()
+        val paths = DcObject()
+        paths.put("dlcRoot", DEFAULT_DLC_ROOT)
+        paths.put("taczRoot", DEFAULT_TACZ_ROOT)
+        paths.put("resourcepackRoot", DEFAULT_RESOURCEPACK_ROOT)
+        paths.put("datapackRoot", DEFAULT_DATAPACK_ROOT)
+        defaults.put("paths", paths)
+        val ui = DcObject()
+        ui.put("isEnableAllButtonShown", DEFAULT_ENABLE_ALL_SHOWN)
+        ui.put("isUpdateManagerOn", DEFAULT_UPDATE_MANAGER_ON)
+        ui.put("isSelfUpdateAutoCheckOn", DEFAULT_SELF_UPDATE_AUTO_CHECK_ON)
+        ui.put("isPresetFuncOn", DEFAULT_PRESET_FUNC_ON)
+        ui.put("waitingTime", DEFAULT_ALARM_WAITING_TIME)
+        defaults.put("ui", ui)
+        val downloads = DcObject()
+        downloads.put("maxConcurrentDownloads", DEFAULT_MAX_CONCURRENT_DOWNLOADS)
+        downloads.put("maxSegmentsPerFile", DEFAULT_MAX_SEGMENTS_PER_FILE)
+        downloads.put("minSegmentMB", DEFAULT_MIN_SEGMENT_MB)
+        downloads.put("maxRetryCount", DEFAULT_MAX_RETRY)
+        downloads.put("connectTimeoutSeconds", DEFAULT_CONNECT_TIMEOUT_SECONDS)
+        downloads.put("taskTimeoutSeconds", DEFAULT_TASK_TIMEOUT_SECONDS)
+        downloads.put("downloadMirrorMode", DEFAULT_DOWNLOAD_MIRROR_MODE)
+        defaults.put("downloads", downloads)
+        val modpack = DcObject()
+        modpack.put("modpack", DEFAULT_MODPACK)
+        modpack.put("modpackUrl", DEFAULT_MODPACK_URL)
+        modpack.put("updateGitRepo", DEFAULT_UPDATE_GIT_REPO_URL)
+        modpack.put("autoUpdate", DEFAULT_MODPACK_AUTO_UPDATE)
+        modpack.put("forceUpdate", DEFAULT_MODPACK_FORCE_UPDATE)
+        modpack.put("packUpdateChannel", DEFAULT_PACK_UPDATE_CHANNEL)
+        defaults.put("modpack", modpack)
         for ((section, entries) in defaults.entrySet()) {
             val incoming = DlcDcConfigIO.getObjectIgnoreCase(source, section)
-            val values = entries.asJsonObject
+            val values = entries.asObject()
             for (key in values.keySet().toList()) {
                 val value = DlcDcConfigIO.getIgnoreCase(incoming, key)
                     ?: (if (section == "modpack" && key == "updateGitRepo") DlcDcConfigIO.getIgnoreCase(incoming, "updateGithubRepo") else null) ?: continue
-                if (!value.isJsonPrimitive) continue
-                val expected = values.getAsJsonPrimitive(key)
-                val actual = value.asJsonPrimitive
-                if (expected.isNumber && actual.isNumber) values.addProperty(key, value.asInt)
-                else if (expected.isBoolean && actual.isBoolean || expected.isString && actual.isString) values.add(key, value.deepCopy())
+                if (!value.isScalar) continue
+                val expected = values.get(key)
+                if (expected is DcNumber && value is DcNumber) values.put(key, value.intValue())
+                else if ((expected is DcBoolean && value is DcBoolean) || (expected is DcString && value is DcString)) values.put(key, value.deepCopy())
             }
         }
         return defaults
     }
 
     @JvmStatic
-    fun buildSharedConfigJson(): JsonObject {
-        val root = JsonObject()
+    fun buildSharedConfig(): DcObject {
+        val root = DcObject()
         writeShared(root)
         return root
     }
 
     @JvmStatic
-    fun applyServerConfigJson(root: JsonObject?) {
+    fun applyServerConfig(root: DcObject?) {
         if (root == null) return
         readSection(root, "server", buildServerReaders())
     }
 
     @JvmStatic
-    fun applySharedConfigJson(root: JsonObject?) {
+    fun applySharedConfig(root: DcObject?) {
         if (root == null) return
         readSection(root, "api", buildApiReaders())
         readSection(root, "paths", buildPathReaders())
@@ -475,8 +483,8 @@ object DlcConfig {
         resetDefaults()
         val configDir = DlcPlatformServices.configDir().resolve(CONFIG_DIR)
         val path = resolveManagerConfigPath(configDir, CONFIG_NAME)
-        if (path != null && Files.exists(path)) {
-            loadFromJson(path)
+        if (path != null && path.exists()) {
+            loadFromDc(path)
         }
     }
 
@@ -484,16 +492,16 @@ object DlcConfig {
         val configDir = DlcPlatformServices.configDir().resolve(CONFIG_DIR)
         resetDefaults()
         val clientPath = resolveManagerConfigPath(configDir, CONFIG_NAME)
-        if (clientPath != null && Files.exists(clientPath)) {
-            loadFromJson(clientPath)
+        if (clientPath != null && clientPath.exists()) {
+            loadFromDc(clientPath)
         }
         val path = resolveManagerConfigPath(configDir, CONFIG_SERVER_NAME)
-        if (path != null && Files.exists(path)) {
-            loadFromServerJson(path)
+        if (path != null && path.exists()) {
+            loadFromServerDc(path)
         }
     }
 
-    private fun loadFromJson(path: Path) {
+    private fun loadFromDc(path: Path) {
         val root = DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.GENERIC) ?: return
         readSection(root, "api", buildApiReaders())
         readSection(root, "paths", buildPathReaders())
@@ -502,7 +510,7 @@ object DlcConfig {
         readSection(root, "modpack", buildModpackReaders())
     }
 
-    private fun loadFromServerJson(path: Path) {
+    private fun loadFromServerDc(path: Path) {
         resetServerDefaults()
         val root = DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.GENERIC) ?: return
         readSection(root, "server", buildServerReaders())
@@ -511,7 +519,7 @@ object DlcConfig {
     private fun ensureClientConfigFile() {
         val configDir = DlcPlatformServices.configDir().resolve(CONFIG_DIR)
         val path = resolveManagerConfigPath(configDir, CONFIG_NAME)
-        if (path != null && Files.exists(path)) {
+        if (path != null && path.exists()) {
             return
         }
         saveClientToDisk()
@@ -520,7 +528,7 @@ object DlcConfig {
     private fun ensureServerConfigFile() {
         val configDir = DlcPlatformServices.configDir().resolve(CONFIG_DIR)
         val path = resolveManagerConfigPath(configDir, CONFIG_SERVER_NAME)
-        if (path != null && Files.exists(path)) {
+        if (path != null && path.exists()) {
             return
         }
         saveServerToDisk()
@@ -530,33 +538,33 @@ object DlcConfig {
         val configDir = DlcPlatformServices.configDir().resolve(CONFIG_DIR)
         val path = managerConfigPath(configDir, CONFIG_NAME)
         try {
-            Files.createDirectories(configDir)
+            configDir.createDirectories()
         } catch (_: IOException) {
             return
         }
-        val root = JsonObject()
+        val root = DcObject()
         writeShared(root)
-        writeJson(root, path)
+        writeDc(root, path)
     }
 
     private fun saveServerToDisk() {
         val configDir = DlcPlatformServices.configDir().resolve(CONFIG_DIR)
         val path = managerConfigPath(configDir, CONFIG_SERVER_NAME)
         try {
-            Files.createDirectories(configDir)
+            configDir.createDirectories()
         } catch (_: IOException) {
             return
         }
-        val root = JsonObject()
+        val root = DcObject()
         writeServer(root)
-        writeJson(root, path)
+        writeDc(root, path)
     }
 
-    private fun writeJson(root: JsonObject, path: Path) {
+    private fun writeDc(root: DcObject, path: Path) {
         DlcDcConfigIO.write(path, root, DlcDcConfigIO.Layout.GENERIC)
     }
 
-    private fun writeShared(root: JsonObject) {
+    private fun writeShared(root: DcObject) {
         writeApi(root)
         writePaths(root)
         writeUi(root)
@@ -579,89 +587,89 @@ object DlcConfig {
     private fun migrateManagerLegacyJson(configDir: Path, baseName: String) {
     }
 
-    private fun writePaths(root: JsonObject) {
-        val obj = JsonObject()
-        obj.addProperty("dlcRoot", dlcRoot)
-        obj.addProperty("taczRoot", taczRoot)
-        obj.addProperty("resourcepackRoot", resourcepackRoot)
-        obj.addProperty("datapackRoot", datapackRoot)
-        root.add("paths", obj)
+    private fun writePaths(root: DcObject) {
+        val obj = DcObject()
+        obj.put("dlcRoot", dlcRoot)
+        obj.put("taczRoot", taczRoot)
+        obj.put("resourcepackRoot", resourcepackRoot)
+        obj.put("datapackRoot", datapackRoot)
+        root.put("paths", obj)
     }
 
-    private fun writeApi(root: JsonObject) {
-        val obj = JsonObject()
-        obj.addProperty("apiEnabled", apiEnabled)
-        obj.addProperty("apiPort", apiPort)
-        obj.addProperty("apiToken", apiToken)
-        root.add("api", obj)
+    private fun writeApi(root: DcObject) {
+        val obj = DcObject()
+        obj.put("apiEnabled", apiEnabled)
+        obj.put("apiPort", apiPort)
+        obj.put("apiToken", apiToken)
+        root.put("api", obj)
     }
 
-    private fun writeUi(root: JsonObject) {
-        val obj = JsonObject()
-        obj.addProperty("isEnableAllButtonShown", enableAllButtonShown)
-        obj.addProperty("isConfigButtonShown", configButtonShown)
-        obj.addProperty("isUButtomShown", uButtonShown)
-        obj.addProperty("isUpdateManagerOn", updateManagerOn)
-        obj.addProperty("isSelfUpdateAutoCheckOn", selfUpdateAutoCheckOn)
-        obj.addProperty("isPresetFuncOn", presetFuncOn)
-        obj.addProperty("isPackFuncOn", packFuncOn)
-        obj.addProperty("isPButtomShown", pButtonShown)
-        obj.addProperty("showOnFirstRun", showOnFirstRun)
-        obj.addProperty("showDependencyReminder", showDependencyReminder)
-        obj.addProperty("waitingTime", alarmWaitingTime)
-        obj.addProperty("titleAnchor", titleAnchor)
-        obj.addProperty("titleOffsetX", titleOffsetX)
-        obj.addProperty("titleOffsetY", titleOffsetY)
-        obj.addProperty("titleUpdateAnchor", titleUpdateAnchor)
-        obj.addProperty("titleUpdateOffsetX", titleUpdateOffsetX)
-        obj.addProperty("titleUpdateOffsetY", titleUpdateOffsetY)
-        obj.addProperty("noticeDisplayMode", noticeDisplayMode)
-        obj.addProperty("noticeButtonAnchor", noticeButtonAnchor)
-        obj.addProperty("noticeButtonOffsetX", noticeButtonOffsetX)
-        obj.addProperty("noticeButtonOffsetY", noticeButtonOffsetY)
-        obj.addProperty("noticePanelAnchor", noticePanelAnchor)
-        obj.addProperty("noticePanelOffsetX", noticePanelOffsetX)
-        obj.addProperty("noticePanelOffsetY", noticePanelOffsetY)
-        obj.addProperty("noticePanelWidth", noticePanelWidth)
-        obj.addProperty("noticePanelHeight", noticePanelHeight)
-        root.add("ui", obj)
+    private fun writeUi(root: DcObject) {
+        val obj = DcObject()
+        obj.put("isEnableAllButtonShown", enableAllButtonShown)
+        obj.put("isConfigButtonShown", configButtonShown)
+        obj.put("isUButtomShown", uButtonShown)
+        obj.put("isUpdateManagerOn", updateManagerOn)
+        obj.put("isSelfUpdateAutoCheckOn", selfUpdateAutoCheckOn)
+        obj.put("isPresetFuncOn", presetFuncOn)
+        obj.put("isPackFuncOn", packFuncOn)
+        obj.put("isPButtomShown", pButtonShown)
+        obj.put("showOnFirstRun", showOnFirstRun)
+        obj.put("showDependencyReminder", showDependencyReminder)
+        obj.put("waitingTime", alarmWaitingTime)
+        obj.put("titleAnchor", titleAnchor)
+        obj.put("titleOffsetX", titleOffsetX)
+        obj.put("titleOffsetY", titleOffsetY)
+        obj.put("titleUpdateAnchor", titleUpdateAnchor)
+        obj.put("titleUpdateOffsetX", titleUpdateOffsetX)
+        obj.put("titleUpdateOffsetY", titleUpdateOffsetY)
+        obj.put("noticeDisplayMode", noticeDisplayMode)
+        obj.put("noticeButtonAnchor", noticeButtonAnchor)
+        obj.put("noticeButtonOffsetX", noticeButtonOffsetX)
+        obj.put("noticeButtonOffsetY", noticeButtonOffsetY)
+        obj.put("noticePanelAnchor", noticePanelAnchor)
+        obj.put("noticePanelOffsetX", noticePanelOffsetX)
+        obj.put("noticePanelOffsetY", noticePanelOffsetY)
+        obj.put("noticePanelWidth", noticePanelWidth)
+        obj.put("noticePanelHeight", noticePanelHeight)
+        root.put("ui", obj)
     }
 
-    private fun writeDownloads(root: JsonObject) {
-        val obj = JsonObject()
-        obj.addProperty("maxConcurrentDownloads", maxConcurrentDownloads)
-        obj.addProperty("maxSegmentsPerFile", maxSegmentsPerFile)
-        obj.addProperty("minSegmentMB", minSegmentMb)
-        obj.addProperty("maxRetryCount", maxRetryCount)
-        obj.addProperty("connectTimeoutSeconds", connectTimeoutSeconds)
-        obj.addProperty("taskTimeoutSeconds", taskTimeoutSeconds)
-        obj.addProperty("downloadMirrorMode", getDownloadMirrorMode())
-        root.add("downloads", obj)
+    private fun writeDownloads(root: DcObject) {
+        val obj = DcObject()
+        obj.put("maxConcurrentDownloads", maxConcurrentDownloads)
+        obj.put("maxSegmentsPerFile", maxSegmentsPerFile)
+        obj.put("minSegmentMB", minSegmentMb)
+        obj.put("maxRetryCount", maxRetryCount)
+        obj.put("connectTimeoutSeconds", connectTimeoutSeconds)
+        obj.put("taskTimeoutSeconds", taskTimeoutSeconds)
+        obj.put("downloadMirrorMode", getDownloadMirrorMode())
+        root.put("downloads", obj)
     }
 
-    private fun writeServer(root: JsonObject) {
-        val obj = JsonObject()
-        obj.addProperty("serverPassword", serverPassword)
+    private fun writeServer(root: DcObject) {
+        val obj = DcObject()
+        obj.put("serverPassword", serverPassword)
         if (serverRconHost != DEFAULT_RCON_HOST || serverRconPort != DEFAULT_RCON_PORT || serverRconPassword != DEFAULT_RCON_PASSWORD) {
-            obj.addProperty("rconHost", serverRconHost)
-            obj.addProperty("rconPort", serverRconPort)
-            obj.addProperty("rconPassword", serverRconPassword)
+            obj.put("rconHost", serverRconHost)
+            obj.put("rconPort", serverRconPort)
+            obj.put("rconPassword", serverRconPassword)
         }
-        root.add("server", obj)
+        root.put("server", obj)
     }
 
-    private fun writeModpack(root: JsonObject) {
-        val obj = JsonObject()
-        obj.addProperty("modpack", modpack)
-        obj.addProperty("modpackUrl", modpackUrlClient)
-        obj.addProperty("updateGitRepo", updateGitRepoClient)
-        obj.addProperty("autoUpdate", modpackAutoUpdate)
-        obj.addProperty("forceUpdate", modpackForceUpdate)
-        obj.addProperty("packUpdateChannel", packUpdateChannel)
-        root.add("modpack", obj)
+    private fun writeModpack(root: DcObject) {
+        val obj = DcObject()
+        obj.put("modpack", modpack)
+        obj.put("modpackUrl", modpackUrlClient)
+        obj.put("updateGitRepo", updateGitRepoClient)
+        obj.put("autoUpdate", modpackAutoUpdate)
+        obj.put("forceUpdate", modpackForceUpdate)
+        obj.put("packUpdateChannel", packUpdateChannel)
+        root.put("modpack", obj)
     }
 
-    private fun readSection(root: JsonObject?, section: String, keyMap: Map<String, (JsonElement) -> Unit>) {
+    private fun readSection(root: DcObject?, section: String, keyMap: Map<String, (DcValue) -> Unit>) {
         if (root == null || keyMap.isEmpty()) {
             return
         }
@@ -674,20 +682,20 @@ object DlcConfig {
         }
     }
 
-    private fun buildPathReaders(): Map<String, (JsonElement) -> Unit> = mapOf(
+    private fun buildPathReaders(): Map<String, (DcValue) -> Unit> = mapOf(
         "dlcRoot" to { value -> dlcRoot = asString(value, DEFAULT_DLC_ROOT) },
         "taczRoot" to { value -> taczRoot = asString(value, DEFAULT_TACZ_ROOT) },
         "resourcepackRoot" to { value -> resourcepackRoot = asString(value, DEFAULT_RESOURCEPACK_ROOT) },
         "datapackRoot" to { value -> datapackRoot = asString(value, DEFAULT_DATAPACK_ROOT) },
     )
 
-    private fun buildApiReaders(): Map<String, (JsonElement) -> Unit> = mapOf(
+    private fun buildApiReaders(): Map<String, (DcValue) -> Unit> = mapOf(
         "apiEnabled" to { value -> apiEnabled = asBoolean(value, DEFAULT_API_ENABLED) },
         "apiPort" to { value -> apiPort = clampInt(asInt(value, DEFAULT_API_PORT), 0, 65535, DEFAULT_API_PORT) },
         "apiToken" to { value -> apiToken = asString(value, DEFAULT_API_TOKEN) },
     )
 
-    private fun buildUiReaders(): Map<String, (JsonElement) -> Unit> = mapOf(
+    private fun buildUiReaders(): Map<String, (DcValue) -> Unit> = mapOf(
         "isEnableAllButtonShown" to { value -> enableAllButtonShown = asBoolean(value, DEFAULT_ENABLE_ALL_SHOWN) },
         "isConfigButtonShown" to { value -> configButtonShown = asBoolean(value, DEFAULT_CONFIG_BUTTON_SHOWN) },
         "isUButtomShown" to { value -> uButtonShown = asBoolean(value, DEFAULT_U_BUTTON_SHOWN) },
@@ -720,14 +728,14 @@ object DlcConfig {
         "updateGithubRepo" to { value -> updateGitRepoClient = asString(value, DEFAULT_UPDATE_GIT_REPO_URL) },
     )
 
-    private fun buildServerReaders(): Map<String, (JsonElement) -> Unit> = mapOf(
+    private fun buildServerReaders(): Map<String, (DcValue) -> Unit> = mapOf(
         "serverPassword" to { value -> serverPassword = asString(value, DEFAULT_SERVER_PASSWORD) },
         "rconHost" to { value -> serverRconHost = asString(value, DEFAULT_RCON_HOST) },
         "rconPort" to { value -> serverRconPort = clampInt(asInt(value, DEFAULT_RCON_PORT), 1, 65535, DEFAULT_RCON_PORT) },
         "rconPassword" to { value -> serverRconPassword = asString(value, DEFAULT_RCON_PASSWORD) },
     )
 
-    private fun buildModpackReaders(): Map<String, (JsonElement) -> Unit> = mapOf(
+    private fun buildModpackReaders(): Map<String, (DcValue) -> Unit> = mapOf(
         "modpack" to { value -> modpack = asString(value, DEFAULT_MODPACK) },
         "modpackUrl" to { value -> modpackUrlClient = asString(value, DEFAULT_MODPACK_URL) },
         "updateGithubRepo" to { value -> updateGitRepoClient = asString(value, DEFAULT_UPDATE_GIT_REPO_URL) },
@@ -737,7 +745,7 @@ object DlcConfig {
         "packUpdateChannel" to { value -> packUpdateChannel = normalizePackUpdateChannel(asString(value, DEFAULT_PACK_UPDATE_CHANNEL)) },
     )
 
-    private fun buildDownloadReaders(): Map<String, (JsonElement) -> Unit> = mapOf(
+    private fun buildDownloadReaders(): Map<String, (DcValue) -> Unit> = mapOf(
         "maxConcurrentDownloads" to { value -> maxConcurrentDownloads = maxOf(1, asInt(value, DEFAULT_MAX_CONCURRENT_DOWNLOADS)) },
         "maxSegmentsPerFile" to { value -> maxSegmentsPerFile = maxOf(1, asInt(value, DEFAULT_MAX_SEGMENTS_PER_FILE)) },
         "minSegmentMB" to { value -> minSegmentMb = maxOf(1, asInt(value, DEFAULT_MIN_SEGMENT_MB)) },
@@ -763,34 +771,42 @@ object DlcConfig {
         return if (value.isNullOrBlank()) fallback else value
     }
 
-    private fun asInt(element: JsonElement?, fallback: Int): Int {
-        if (element == null || element.isJsonNull) {
+    private fun asInt(element: DcValue?, fallback: Int): Int {
+        if (element == null || element.isNull) {
             return fallback
         }
         return try {
-            if (element.isJsonPrimitive) element.asInt else fallback
+            when (element) {
+                is DcNumber -> element.intValue()
+                is DcString -> element.value().trim().toInt()
+                else -> fallback
+            }
         } catch (_: Exception) {
             fallback
         }
     }
 
-    private fun asBoolean(element: JsonElement?, fallback: Boolean): Boolean {
-        if (element == null || element.isJsonNull) {
+    private fun asBoolean(element: DcValue?, fallback: Boolean): Boolean {
+        if (element == null || element.isNull) {
             return fallback
         }
         return try {
-            if (element.isJsonPrimitive) element.asBoolean else fallback
+            when (element) {
+                is DcBoolean -> element.value()
+                is DcString -> element.value().toBoolean()
+                else -> fallback
+            }
         } catch (_: Exception) {
             fallback
         }
     }
 
-    private fun asString(element: JsonElement?, fallback: String): String {
-        if (element == null || element.isJsonNull) {
+    private fun asString(element: DcValue?, fallback: String): String {
+        if (element == null || element.isNull) {
             return fallback
         }
         return try {
-            if (element.isJsonPrimitive) element.asString ?: fallback else fallback
+            if (element.isScalar) element.asString() ?: fallback else fallback
         } catch (_: Exception) {
             fallback
         }
@@ -850,18 +866,18 @@ object DlcConfig {
         }
     }
 
+    @OptIn(ExperimentalPathApi::class)
     private fun migrateLocalConfigDirToDc(configDir: Path?) {
-        if (configDir == null || !Files.isDirectory(configDir)) {
+        if (configDir == null || !configDir.isDirectory()) {
             return
         }
         try {
-            Files.walk(configDir).use { stream ->
-                stream.filter(Files::isRegularFile)
-                    .filter { path -> path.fileName != null }
-                    .filter { path -> DlcDcFormatUtil.isDcName(path.fileName.toString()) }
-                    .filter { path -> !isManagerConfigFile(path) }
-                    .forEach { }
-            }
+            configDir.walk()
+                .filter { it.isRegularFile() }
+                .filter { path -> path.fileName != null }
+                .filter { path -> DlcDcFormatUtil.isDcName(path.name) }
+                .filter { path -> !isManagerConfigFile(path) }
+                .forEach { }
         } catch (_: IOException) {
         }
     }
@@ -870,12 +886,12 @@ object DlcConfig {
         if (path == null || path.fileName == null) {
             return false
         }
-        val base = DlcDcFormatUtil.stripConfigExtension(path.fileName.toString())
+        val base = DlcDcFormatUtil.stripConfigExtension(path.name)
         return CONFIG_NAME.equals(base, ignoreCase = true) || CONFIG_SERVER_NAME.equals(base, ignoreCase = true)
     }
 
     private fun migrateDlcConfigTreeToDc(dlcRootPath: Path?) {
-        if (dlcRootPath == null || !Files.isDirectory(dlcRootPath)) {
+        if (dlcRootPath == null || !dlcRootPath.isDirectory()) {
             return
         }
         val configDirs = listOf("info", "remote", "required", "preset", "tmp", "update")
@@ -889,43 +905,43 @@ object DlcConfig {
         }
     }
 
+    @OptIn(ExperimentalPathApi::class)
     private fun migrateTreeConfigsToDc(root: Path?) {
-        if (root == null || !Files.isDirectory(root)) {
+        if (root == null || !root.isDirectory()) {
             return
         }
         try {
-            Files.walk(root).use { stream ->
-                stream.filter(Files::isRegularFile)
-                    .filter { path -> path.fileName != null }
-                    .filter { path -> DlcDcFormatUtil.isDcName(path.fileName.toString()) }
-                    .forEach { }
-            }
+            root.walk()
+                .filter { it.isRegularFile() }
+                .filter { path -> path.fileName != null }
+                .filter { path -> DlcDcFormatUtil.isDcName(path.name) }
+                .forEach { }
         } catch (_: IOException) {
         }
     }
 
+    @OptIn(ExperimentalPathApi::class)
     private fun migrateInfoConfigsToDc(infoRoot: Path?) {
-        if (infoRoot == null || !Files.isDirectory(infoRoot)) {
+        if (infoRoot == null || !infoRoot.isDirectory()) {
             return
         }
         try {
-            Files.walk(infoRoot).use { stream ->
-                stream.filter(Files::isRegularFile)
-                    .filter { path -> path.fileName != null }
-                    .filter { path -> DlcDcFormatUtil.isDcName(path.fileName.toString()) }
-                    .forEach { path ->
-                        val baseName = DlcDcFormatUtil.stripConfigExtension(path.fileName.toString())
-                        if (!baseName.equals("version", ignoreCase = true) && !baseName.equals("notice", ignoreCase = true)) {
-                            migrateInfoEntryConfig(path)
-                        }
+            infoRoot.walk()
+                .filter { it.isRegularFile() }
+                .filter { path -> path.fileName != null }
+                .filter { path -> DlcDcFormatUtil.isDcName(path.name) }
+                .forEach { path ->
+                    val baseName = DlcDcFormatUtil.stripConfigExtension(path.name)
+                    if (!baseName.equals("version", ignoreCase = true) && !baseName.equals("notice", ignoreCase = true)) {
+                        migrateInfoEntryConfig(path)
                     }
-            }
+                }
         } catch (_: IOException) {
         }
     }
 
     private fun migrateInfoEntryConfig(path: Path?) {
-        if (path == null || !Files.exists(path) || path.fileName == null) {
+        if (path == null || !path.exists() || path.fileName == null) {
             return
         }
         val obj = DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.DLC_STRUCTURED) ?: return
@@ -934,96 +950,96 @@ object DlcConfig {
         DlcDcConfigIO.write(path, normalized, DlcDcConfigIO.Layout.DLC_STRUCTURED)
     }
 
-    private fun normalizeInfoEntry(input: JsonObject?, fallbackName: String?): JsonObject {
-        val out = JsonObject()
+    private fun normalizeInfoEntry(input: DcObject?, fallbackName: String?): DcObject {
+        val out = DcObject()
         if (input != null) {
             for ((key, value) in input.entrySet()) {
                 if (key.isNullOrBlank()) {
                     continue
                 }
-                out.add(key, value)
+                out.put(key, value)
             }
         }
         var fileName = DlcDcConfigIO.getStringIgnoreCase(out, "source")
         if (fileName.isNullOrBlank()) {
             fileName = fallbackName ?: ""
             DlcDcConfigIO.removeIgnoreCase(out, "source")
-            out.addProperty("source", fileName)
+            out.put("source", fileName)
         }
         var identifier = DlcDcConfigIO.getStringIgnoreCase(out, "identifier")
         if (identifier.isNullOrBlank()) {
             identifier = fileName
             DlcDcConfigIO.removeIgnoreCase(out, "identifier")
-            out.addProperty("identifier", identifier)
+            out.put("identifier", identifier)
         }
-        if (!DlcDcConfigIO.hasIgnoreCase(out, "type")) out.addProperty("type", "others")
-        if (!DlcDcConfigIO.hasIgnoreCase(out, "hidden")) out.addProperty("hidden", false)
-        if (!DlcDcConfigIO.hasIgnoreCase(out, "AllowEnableByAll")) out.addProperty("AllowEnableByAll", true)
-        if (!DlcDcConfigIO.hasIgnoreCase(out, "dependencies")) out.addProperty("dependencies", "")
-        if (!DlcDcConfigIO.hasIgnoreCase(out, "conflicts")) out.addProperty("conflicts", "")
-        if (!DlcDcConfigIO.hasIgnoreCase(out, "alarm")) out.addProperty("alarm", false)
+        if (!DlcDcConfigIO.hasIgnoreCase(out, "type")) out.put("type", "others")
+        if (!DlcDcConfigIO.hasIgnoreCase(out, "hidden")) out.put("hidden", false)
+        if (!DlcDcConfigIO.hasIgnoreCase(out, "AllowEnableByAll")) out.put("AllowEnableByAll", true)
+        if (!DlcDcConfigIO.hasIgnoreCase(out, "dependencies")) out.put("dependencies", "")
+        if (!DlcDcConfigIO.hasIgnoreCase(out, "conflicts")) out.put("conflicts", "")
+        if (!DlcDcConfigIO.hasIgnoreCase(out, "alarm")) out.put("alarm", false)
         normalizeLocalizedField(out, "DisplayName", fileName)
         normalizeLocalizedField(out, "tip", null)
         return out
     }
 
-    private fun normalizeLocalizedField(obj: JsonObject, key: String, defaultEnUs: String?) {
-        val localized = JsonObject()
+    private fun normalizeLocalizedField(obj: DcObject, key: String, defaultEnUs: String?) {
+        val localized = DcObject()
         val fromObject = DlcDcConfigIO.getObjectIgnoreCase(obj, key)
         if (fromObject != null) {
             for ((langKey, value) in fromObject.entrySet()) {
-                if (value == null || !value.isJsonPrimitive) continue
+                if (value == null || !value.isScalar) continue
                 val lang = DlcDcConfigIO.normalizeLangKey(langKey)
                 if (!lang.isNullOrBlank()) {
-                    localized.addProperty(lang, value.asString)
+                    localized.put(lang, value.asString())
                 }
             }
         } else {
             val single = DlcDcConfigIO.getStringIgnoreCase(obj, key)
             if (!single.isNullOrBlank()) {
-                localized.addProperty("en_us", single)
+                localized.put("en_us", single)
             }
         }
-        if (localized.entrySet().isEmpty() && !defaultEnUs.isNullOrBlank()) {
-            localized.addProperty("en_us", defaultEnUs)
+        if (localized.isEmpty && !defaultEnUs.isNullOrBlank()) {
+            localized.put("en_us", defaultEnUs)
         }
         DlcDcConfigIO.removeIgnoreCase(obj, key)
-        obj.add(key, localized)
+        obj.put(key, localized)
     }
 
+    @OptIn(ExperimentalPathApi::class)
     private fun migrateRemoteConfigsToDc(remoteRoot: Path?) {
-        if (remoteRoot == null || !Files.isDirectory(remoteRoot)) {
+        if (remoteRoot == null || !remoteRoot.isDirectory()) {
             return
         }
         val redirectRoot = remoteRoot.resolve("redirect").normalize()
         try {
-            Files.walk(remoteRoot).use { stream ->
-                stream.filter(Files::isRegularFile)
-                    .filter { path -> path.fileName != null }
-                    .filter { path -> DlcDcFormatUtil.isDcName(path.fileName.toString()) }
-                    .forEach { path ->
-                        if (!path.normalize().startsWith(redirectRoot)) {
-                            migrateRemoteEntryConfig(path)
-                        }
+            remoteRoot.walk()
+                .filter { it.isRegularFile() }
+                .filter { path -> path.fileName != null }
+                .filter { path -> DlcDcFormatUtil.isDcName(path.name) }
+                .forEach { path ->
+                    if (!path.normalize().startsWith(redirectRoot)) {
+                        migrateRemoteEntryConfig(path)
                     }
-            }
+                }
         } catch (_: IOException) {
         }
     }
 
     private fun migrateRemoteEntryConfig(path: Path?) {
-        if (path == null || !Files.exists(path) || path.fileName == null) {
+        if (path == null || !path.exists() || path.fileName == null) {
             return
         }
-        val lower = path.fileName.toString().lowercase(Locale.ROOT)
+        val lower = path.name.lowercase(Locale.ROOT)
         if (lower.endsWith(DlcDcFormatUtil.DC_EXTENSION)) {
             val obj = readRemoteDcObject(path) ?: return
             DlcDcFormatUtil.write(path, obj)
         }
     }
 
-    private fun readRemoteDcObject(path: Path?): JsonObject? {
-        if (path == null || !Files.exists(path)) {
+    private fun readRemoteDcObject(path: Path?): DcObject? {
+        if (path == null || !path.exists()) {
             return null
         }
         return DlcDcFormatUtil.read(path)

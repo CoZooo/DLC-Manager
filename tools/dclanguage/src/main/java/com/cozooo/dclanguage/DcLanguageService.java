@@ -1,6 +1,5 @@
 package com.cozooo.dclanguage;
 
-import com.google.gson.*;
 import static com.cozooo.dclanguage.generated.DcGeneratedSyntax.*;
 import java.util.*;
 

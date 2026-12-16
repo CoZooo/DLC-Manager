@@ -3,13 +3,20 @@ package com.cozooo.dlc_manager.core
 import com.cozooo.dlc_manager.client.helper.DlcFileOpsHelperClient
 import com.cozooo.dlc_manager.client.preset.DlcPresetRuntimeState
 import java.io.IOException
-import java.nio.file.FileVisitResult
-import java.nio.file.Files
 import java.nio.file.InvalidPathException
 import java.nio.file.Path
-import java.nio.file.SimpleFileVisitor
-import java.nio.file.StandardCopyOption
-import java.nio.file.attribute.BasicFileAttributes
+import kotlin.io.path.ExperimentalPathApi
+import kotlin.io.path.copyTo
+import kotlin.io.path.createDirectories
+import kotlin.io.path.deleteIfExists
+import kotlin.io.path.exists
+import kotlin.io.path.isDirectory
+import kotlin.io.path.isRegularFile
+import kotlin.io.path.moveTo
+import kotlin.io.path.name
+import kotlin.io.path.readText
+import kotlin.io.path.useDirectoryEntries
+import kotlin.io.path.walk
 
 object DlcApplier {
     private const val CONFIG_MISSING_MARKER = "__dlc_config_missing__"
@@ -196,16 +203,18 @@ object DlcApplier {
         return result
     }
 
+    @OptIn(ExperimentalPathApi::class)
     private fun collectConflictBackupRelativePaths(): Set<String> {
         val result = LinkedHashSet<String>()
         val root = resolveDlcConflictBackupRoot()
-        if (root == null || !Files.exists(root)) {
+        if (root == null || !root.exists()) {
             return result
         }
         val normalizedRoot = root.toAbsolutePath().normalize()
         try {
-            Files.walk(normalizedRoot).use { stream ->
-                stream.filter(Files::isRegularFile).forEach { path ->
+            normalizedRoot.walk()
+                .filter { it.isRegularFile() }
+                .forEach { path ->
                     val relative = DlcPathUtil.normalizeRelativePath(
                         normalizedRoot.relativize(path.toAbsolutePath().normalize()).toString()
                     )
@@ -213,7 +222,6 @@ object DlcApplier {
                         result.add(relative)
                     }
                 }
-            }
         } catch (ignored: IOException) {
             recordApplyFailure(ignored)
         }
@@ -323,20 +331,18 @@ object DlcApplier {
         if (target == null || backup == null) {
             return false
         }
-        if (!Files.exists(target)) {
-            if (Files.exists(backup)) {
+        if (!target.exists()) {
+            if (backup.exists()) {
                 return true
             }
-            if (DlcFileOpsHelperClient.cancelPendingOperation(target, "move") && Files.exists(backup)) {
+            if (DlcFileOpsHelperClient.cancelPendingOperation(target, "move") && backup.exists()) {
                 return true
             }
             return false
         }
         return try {
             deleteRecursiveIfExists(backup)
-            if (backup.parent != null) {
-                Files.createDirectories(backup.parent)
-            }
+            backup.parent?.createDirectories()
             moveWithHelperFallback(target, backup, true)
             cleanupEmptyParents(target.parent, DlcPaths.gameDir())
             cleanupEmptyParents(backup.parent, backupRoot)
@@ -358,20 +364,18 @@ object DlcApplier {
         if (target == null || backup == null) {
             return false
         }
-        if (!Files.exists(backup)) {
-            if (Files.exists(target)) {
+        if (!backup.exists()) {
+            if (target.exists()) {
                 return true
             }
-            if (DlcFileOpsHelperClient.cancelPendingOperation(backup, "move") && Files.exists(target)) {
+            if (DlcFileOpsHelperClient.cancelPendingOperation(backup, "move") && target.exists()) {
                 return true
             }
             return false
         }
         return try {
             deleteRecursiveIfExists(target)
-            if (target.parent != null) {
-                Files.createDirectories(target.parent)
-            }
+            target.parent?.createDirectories()
             moveWithHelperFallback(backup, target, true)
             cleanupEmptyParents(backup.parent, backupRoot)
             true
@@ -451,10 +455,10 @@ object DlcApplier {
         var current: Path? = start.toAbsolutePath().normalize()
         while (current != null && current != stop) {
             try {
-                if (!Files.isDirectory(current) || !isDirectoryEmpty(current)) {
+                if (!current.isDirectory() || !isDirectoryEmpty(current)) {
                     break
                 }
-                Files.deleteIfExists(current)
+                current.deleteIfExists()
             } catch (_: IOException) {
                 break
             }
@@ -463,11 +467,8 @@ object DlcApplier {
     }
 
     @Throws(IOException::class)
-    private fun isDirectoryEmpty(path: Path): Boolean {
-        Files.list(path).use { stream ->
-            return stream.findAny().isEmpty
-        }
-    }
+    private fun isDirectoryEmpty(path: Path): Boolean =
+        path.useDirectoryEntries { !it.any() }
 
     @JvmStatic
     fun requiresRestartOnToggle(item: DlcItem): Boolean {
@@ -492,7 +493,7 @@ object DlcApplier {
                 DlcResourceHistory.prepare(item.getDlcRoot(), "dlc", key, item.getIdentifier(), null, pair.source(), target, replace, item.getMatchMode())
                 if (replace) {
                     createdDirs.addAll(DlcPaths.createMissingDirectories(target.parent))
-                    if (Files.isDirectory(target)) deleteRecursive(target)
+                    if (target.isDirectory()) deleteRecursive(target)
                     copyRecursive(pair.source(), target)
                 }
                 statePaths.add(target)
@@ -551,7 +552,7 @@ object DlcApplier {
         try {
             val entries = DlcCollectionSource.completionEntries(item)
             for (entry in entries) {
-                DlcResourceHistory.restore(item.getDlcRoot(), "required", entry.getHistoryKey(), false)
+                DlcResourceHistory.restore(item.getDlcRoot(), "required", entry.historyKey, false)
             }
         } catch (exception: IOException) {
             messages.add("Failed to restore collection completion files for ${item.getName()}: ${exception.message}")
@@ -567,21 +568,21 @@ object DlcApplier {
             val fallbackMarker = DlcConfigTypeSupport.missingMarkerPath(fallbackBackup)
             var statePath = if (i < stored.size) resolveStoredPath(stored[i]) else null
             if (statePath == null || statePath.toString().isBlank() || statePath == target) {
-                statePath = if (Files.exists(fallbackMarker)) {
+                statePath = if (fallbackMarker.exists()) {
                     fallbackMarker
-                } else if (Files.exists(fallbackBackup)) {
+                } else if (fallbackBackup.exists()) {
                     fallbackBackup
                 } else {
                     val legacyBackup = DlcConfigTypeSupport.backupPathForTarget(target)
                     val legacyMarker = DlcConfigTypeSupport.missingMarkerPath(legacyBackup)
-                    if (Files.exists(legacyMarker)) legacyMarker else legacyBackup
+                    if (legacyMarker.exists()) legacyMarker else legacyBackup
                 }
             }
             var backupPath = statePath
             var markerPath = statePath
-            if (Files.exists(statePath) && statePath.fileName != null && statePath.fileName.toString().endsWith(".missing")) {
+            if (statePath.exists() && statePath.fileName != null && statePath.name.endsWith(".missing")) {
                 backupPath = fallbackBackup
-                if (!Files.exists(backupPath)) {
+                if (!backupPath.exists()) {
                     backupPath = DlcConfigTypeSupport.backupPathForTarget(target)
                 }
             } else if (statePath == fallbackBackup) {
@@ -594,7 +595,7 @@ object DlcApplier {
             try {
                 if (isMissingMarker(statePath) || isMissingMarker(markerPath)) {
                     deleteRecursiveIfExists(target)
-                } else if (Files.exists(backupPath)) {
+                } else if (backupPath.exists()) {
                     copyRecursive(backupPath, target)
                 } else {
                     deleteRecursiveIfExists(target)
@@ -613,7 +614,7 @@ object DlcApplier {
     }
 
     private fun isMissingMarker(path: Path?): Boolean {
-        if (path == null || !Files.isRegularFile(path)) {
+        if (path == null || !path.isRegularFile()) {
             return false
         }
         val name = path.fileName?.toString() ?: ""
@@ -621,7 +622,7 @@ object DlcApplier {
             return true
         }
         return try {
-            CONFIG_MISSING_MARKER == Files.readString(path).trim()
+            CONFIG_MISSING_MARKER == path.readText().trim()
         } catch (_: IOException) {
             false
         }
@@ -653,24 +654,12 @@ object DlcApplier {
 
     @Throws(IOException::class)
     private fun copyRecursive(source: Path, target: Path) {
-        if (Files.isDirectory(source)) {
-            Files.walkFileTree(
-                source,
-                object : SimpleFileVisitor<Path>() {
-                    @Throws(IOException::class)
-                    override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
-                        val relative = source.relativize(dir)
-                        Files.createDirectories(target.resolve(relative))
-                        return FileVisitResult.CONTINUE
-                    }
-
-                    @Throws(IOException::class)
-                    override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
-                        val relative = source.relativize(file)
-                        copyWithHelperFallback(file, target.resolve(relative))
-                        return FileVisitResult.CONTINUE
-                    }
-                },
+        if (source.isDirectory()) {
+            source.copyTreeTo(
+                target,
+                replaceExisting = true,
+                onCreateDir = { it.createDirectories() },
+                onCopyFile = { file, dest -> copyWithHelperFallback(file, dest) },
             )
         } else {
             copyWithHelperFallback(source, target)
@@ -679,7 +668,7 @@ object DlcApplier {
 
     @Throws(IOException::class)
     private fun deleteRecursiveIfExists(path: Path?) {
-        if (path == null || !Files.exists(path)) {
+        if (path == null || !path.exists()) {
             return
         }
         deleteRecursive(path)
@@ -687,25 +676,10 @@ object DlcApplier {
 
     @Throws(IOException::class)
     private fun deleteRecursive(path: Path) {
-        if (!Files.exists(path)) {
+        if (!path.exists()) {
             return
         }
-        Files.walkFileTree(
-            path,
-            object : SimpleFileVisitor<Path>() {
-                @Throws(IOException::class)
-                override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
-                    deleteWithHelperFallback(file)
-                    return FileVisitResult.CONTINUE
-                }
-
-                @Throws(IOException::class)
-                override fun postVisitDirectory(dir: Path, exc: IOException?): FileVisitResult {
-                    deleteWithHelperFallback(dir)
-                    return FileVisitResult.CONTINUE
-                }
-            },
-        )
+        path.deleteTree(onDelete = { deleteWithHelperFallback(it) })
     }
 
     @Throws(IOException::class)
@@ -714,25 +688,23 @@ object DlcApplier {
         if (source == null || target == null) {
             return
         }
-        if (target.parent != null) {
-            Files.createDirectories(target.parent)
-        }
+        target.parent?.createDirectories()
         if (!DlcFileOpsHelperClient.shouldUseHelper()) {
-            Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING)
+            source.copyTo(target, overwrite = true)
             return
         }
-        if (DlcFileOpsHelperClient.cancelPendingDelete(target) && Files.exists(target)) {
+        if (DlcFileOpsHelperClient.cancelPendingDelete(target) && target.exists()) {
             return
         }
         try {
-            Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING)
+            source.copyTo(target, overwrite = true)
         } catch (exception: IOException) {
             val result = DlcFileOpsHelperClient.scheduleCopy(source, target, true)
-            if (result.ok()) {
+            if (result.ok) {
                 markHelperScheduled()
                 return
             }
-            throw IOException(result.message(), exception)
+            throw IOException(result.message, exception)
         }
     }
 
@@ -743,30 +715,20 @@ object DlcApplier {
         if (source == null || target == null) {
             return
         }
-        if (target.parent != null) {
-            Files.createDirectories(target.parent)
-        }
+        target.parent?.createDirectories()
         if (!DlcFileOpsHelperClient.shouldUseHelper()) {
-            if (replaceExisting) {
-                Files.move(source, target, StandardCopyOption.REPLACE_EXISTING)
-            } else {
-                Files.move(source, target)
-            }
+            source.moveTo(target, overwrite = replaceExisting)
             return
         }
         try {
-            if (replaceExisting) {
-                Files.move(source, target, StandardCopyOption.REPLACE_EXISTING)
-            } else {
-                Files.move(source, target)
-            }
+            source.moveTo(target, overwrite = replaceExisting)
         } catch (exception: IOException) {
             val result = DlcFileOpsHelperClient.scheduleMove(source, target, replaceExisting)
-            if (result.ok()) {
+            if (result.ok) {
                 markHelperScheduled()
                 return
             }
-            throw IOException(result.message(), exception)
+            throw IOException(result.message, exception)
         }
     }
 
@@ -777,18 +739,18 @@ object DlcApplier {
             return
         }
         if (!DlcFileOpsHelperClient.shouldUseHelper()) {
-            Files.deleteIfExists(path)
+            path.deleteIfExists()
             return
         }
         try {
-            Files.deleteIfExists(path)
+            path.deleteIfExists()
         } catch (exception: IOException) {
             val result = DlcFileOpsHelperClient.scheduleDelete(path)
-            if (result.ok()) {
+            if (result.ok) {
                 markHelperScheduled()
                 return
             }
-            throw IOException(result.message(), exception)
+            throw IOException(result.message, exception)
         }
     }
 

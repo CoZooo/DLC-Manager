@@ -9,21 +9,31 @@ import static com.cozooo.dlc_manager.sync.DlcSyncModel.*;
 public final class DlcSyncClient {
     private final Peer local, remote, control;
     private final String localId = UUID.randomUUID().toString(), remoteId = UUID.randomUUID().toString();
-    private volatile boolean canceled, sealed, recoveryPending, preparing, rollbackAvailable;
-    private void prepare(Peer peer, boolean force) throws IOException {
-        preparing = true;
-        try { JsonObject r = request("prepare"); r.addProperty("force", force); checked(peer, r); }
-        finally { preparing = false; }
-    }
-    private void poll(Peer peer, String operation, Progress progress) {
+    private volatile boolean canceled, sealed, recoveryPending, rollbackAvailable;
+    private void prepare(Peer source, Progress progress, java.util.concurrent.ScheduledExecutorService monitor) throws IOException {
+        check();
+        boolean localSource = source == local;
+        var active = new java.util.concurrent.atomic.AtomicBoolean(true);
+        var poller = monitor.scheduleWithFixedDelay(() -> {
+            if (!active.get() || canceled) return;
+            try {
+                JsonObject request = request("status");
+                request.addProperty("operation", localSource ? localId : remoteId);
+                JsonObject response = checked(localSource ? local : control, request);
+                if (active.get() && !canceled && response.has("progress")) {
+                    JsonObject value = response.getAsJsonObject("progress");
+                    if (value.has("phase") && "downloading".equals(value.get("phase").getAsString())) progress.update("downloading", value.get("resource").getAsString(), value.get("done").getAsLong(), value.get("total").getAsLong());
+                }
+            } catch (IOException ignored) {}
+        }, 200, 400, java.util.concurrent.TimeUnit.MILLISECONDS);
         try {
-            JsonObject r = request("status"); r.addProperty("operation", operation);
-            JsonObject response = checked(peer, r);
-            if (preparing && !canceled && response.has("progress")) {
-                JsonObject value = response.getAsJsonObject("progress");
-                if (value.has("phase") && "downloading".equals(value.get("phase").getAsString())) progress.update("downloading", value.get("resource").getAsString(), value.get("done").getAsLong(), value.get("total").getAsLong());
-            }
-        } catch (IOException ignored) {}
+            JsonObject request = request("prepare");
+            request.addProperty("force", false);
+            checked(source, request);
+        } finally {
+            active.set(false);
+            poller.cancel(true);
+        }
     }
     public boolean canRollback() { return rollbackAvailable; }
     public void rollback(Peer local, Peer remote) throws IOException {
@@ -37,14 +47,14 @@ public final class DlcSyncClient {
         IOException failure = null;
         for (int attempt = 0; attempt < 20; attempt++) {
             try { JsonObject request = request("recover_operation"); request.addProperty("operation", operation); checked(peer, request); return; }
-            catch (IOException error) { if (!DlcSyncFailure.is(error, "active")) throw error; failure = error; }
+            catch (IOException error) { if (attempt == 19 || !DlcSyncFailure.is(error, "active")) throw error; failure = error; }
             try { Thread.sleep(100); } catch (InterruptedException error) { Thread.currentThread().interrupt(); throw new DlcSyncFailure("recovery_interrupted").causedBy(error); }
         }
         throw failure;
     }
     public DlcSyncClient(Peer local, Peer remote, Peer control) { this.local = local; this.remote = remote; this.control = control; }
     public boolean cancel() {
-        synchronized (this) { if (sealed) return false; canceled = true; }
+        synchronized (this) { if (sealed) return false; if (canceled) return true; canceled = true; }
         DlcSyncEndpoint.cancel(localId);
         Thread thread = new Thread(() -> {
             try { JsonObject request = request("cancel"); request.addProperty("operation", remoteId); checked(control, request); }
@@ -66,7 +76,6 @@ public final class DlcSyncClient {
     private List<Item> readManifest(Peer peer) throws IOException { return manifest(peer, () -> canceled); }
     public Result execute(List<Row> rows, Mode mode, boolean states, Progress progress) throws IOException {
         java.util.concurrent.ScheduledExecutorService monitor = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(task -> { Thread thread = new Thread(task, "dlc-sync-progress"); thread.setDaemon(true); return thread; });
-        monitor.scheduleWithFixedDelay(() -> { if (preparing) { poll(local, localId, progress); poll(control, remoteId, progress); } }, 200, 400, java.util.concurrent.TimeUnit.MILLISECONDS);
         List<String> errors = new ArrayList<>(), succeeded = new ArrayList<>();
         int count = 0; boolean restart = false, localStarted = false, remoteStarted = false;
         try {
@@ -92,7 +101,7 @@ public final class DlcSyncClient {
                     try {
                         start(local, row.key()); start(remote, row.key());
                         progress.update("preparing", row.key(), count, rows.size());
-                        if (mode == Mode.FILES) prepare(source, false);
+                        if (mode == Mode.FILES) prepare(source, progress, monitor);
                         check();
                         current = inspect(source, row.key());
                         if (current == null) throw new DlcSyncFailure("config_missing");
@@ -110,8 +119,6 @@ public final class DlcSyncClient {
                                 Map<String, File> files = new HashMap<>();
                                 if (destination != null) for (File file : destination.resources()) files.put(file.id(), file);
                                 for (File file : current.resources()) { check(); if (!same(file, files.get(file.id()))) transfer(source, target, file, progress); }
-                            } else if (mode == Mode.FILES) {
-                                prepare(target, configChanged); current = inspect(target, row.key());
                             } else {
                                 current = inspect(target, row.key());
                                 targetResourcesMissing = current != null && usesResources(current) && current.resources().stream().anyMatch(file -> file.size() < 0 || file.hash() == null);
@@ -156,6 +163,7 @@ public final class DlcSyncClient {
             return new Result(count, false, restart, errors, List.copyOf(succeeded));
         } catch (IOException | RuntimeException executionFailure) {
             IOException error = executionFailure instanceof IOException io ? io : new DlcSyncFailure("invalid_response").causedBy(executionFailure);
+            synchronized (this) { if (!canceled) sealed = true; }
             if (!canceled) {
                 if (remoteStarted) try { checked(remote, request("retain")); } catch (IOException failure) { error.addSuppressed(failure); }
                 if (localStarted) try { checked(local, request("retain")); } catch (IOException failure) { error.addSuppressed(failure); }
@@ -168,7 +176,7 @@ public final class DlcSyncClient {
             if (recovery != null) { recoveryPending = true; error.addSuppressed(recovery); throw new DlcSyncFailure("recovery_incomplete", recovery.getMessage()).causedBy(error); }
             if (canceled) { rollbackAvailable = false; return new Result(0, true, false, errors, List.of()); }
             throw error;
-        } finally { sealed = true; preparing = false; monitor.shutdownNow(); }
+        } finally { sealed = true; monitor.shutdownNow(); }
     }
     private void transfer(Peer source, Peer target, File file, Progress progress) throws IOException {
         check();

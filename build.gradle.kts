@@ -28,6 +28,7 @@ import org.gradle.api.tasks.testing.Test
 import org.gradle.process.CommandLineArgumentProvider
 import org.gradle.api.tasks.compile.JavaCompile
 import org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension
+import org.jetbrains.kotlin.gradle.dsl.KotlinVersion as KotlinApi
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 import org.gradle.language.jvm.tasks.ProcessResources
 import java.io.File
@@ -332,6 +333,7 @@ fun expectedModPublishDependencies(loaderName: String): List<String> =
     }
 
 fun resolveApricityUiModrinthVersion(version: String, loaderName: String, minecraftVersion: String): String {
+    val liteVersion = if (version.endsWith("-lite")) version else "$version-lite"
     val loaders = URLEncoder.encode(JsonOutput.toJson(listOf(loaderName)), Charsets.UTF_8)
     val gameVersions = URLEncoder.encode(JsonOutput.toJson(listOf(minecraftVersion)), Charsets.UTF_8)
     val url = URI.create(
@@ -343,13 +345,13 @@ fun resolveApricityUiModrinthVersion(version: String, loaderName: String, minecr
         readTimeout = 15_000
         setRequestProperty("User-Agent", "CoZooo/DLC-Manager (https://github.com/CoZooo/DLC-Manager)")
     }
-    val target = "ApricityUI $version ($loaderName $minecraftVersion)"
+    val target = "ApricityUI $liteVersion ($loaderName $minecraftVersion)"
     val versions = try {
         connection.getInputStream().bufferedReader().use { JsonSlurper().parse(it) as List<*> }
     } catch (e: IOException) {
         throw IllegalStateException("Failed to query Modrinth for $target: ${e.message}", e)
     }
-    val matches = versions.filterIsInstance<Map<*, *>>().filter { it["version_number"] == version }
+    val matches = versions.filterIsInstance<Map<*, *>>().filter { it["version_number"] == liteVersion }
     return checkNotNull(matches.singleOrNull()?.get("id") as? String) {
         "Expected one Modrinth release for $target, found ${matches.size}. Check apricity_ui_version."
     }
@@ -737,6 +739,17 @@ if (stoneNodes.contains(project.name)) {
         pluginManager.apply("org.jetbrains.kotlin.jvm")
         extensions.configure<KotlinJvmProjectExtension> {
             jvmToolchain(javaVersion)
+            val runtime = when (loaderName) {
+                "fabric" -> prop("fabric_language_kotlin_version").substringAfter("+kotlin.")
+                else -> prop("kotlin_runtime_version")
+            }
+            val api = KotlinApi.fromVersion(runtime.substringBeforeLast('.'))
+            if (api < KotlinApi.KOTLIN_2_1) {
+                compilerOptions.apiVersion.set(KotlinApi.KOTLIN_2_1)
+                compilerOptions.freeCompilerArgs.add("-Xsuppress-version-warnings")
+            } else {
+                compilerOptions.apiVersion.set(api.coerceAtLeast(KotlinApi.KOTLIN_2_2))
+            }
         }
     }
 
@@ -1019,6 +1032,16 @@ if (stoneNodes.contains(project.name)) {
 
         val apricityDependency = "com.sighs:ApricityUI-$loaderName-$minecraftVersion:$apricityUiVersion"
         add(modDependencyConfiguration, apricityDependency)
+
+        if (kotlinEnabled && loaderName != "forge") {
+            listOf(
+                "org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:${rootProject.prop("kotlin_coroutines_version")}",
+                "org.jetbrains.kotlinx:kotlinx-serialization-json-jvm:${rootProject.prop("kotlin_serialization_version")}",
+            ).forEach { library ->
+                add("compileOnly", library)
+                add("testImplementation", library)
+            }
+        }
 
         when (nodeName) {
             "1.18.2-forge" -> listOf(libs.kubejs.modrinth, libs.rhino.modrinth)

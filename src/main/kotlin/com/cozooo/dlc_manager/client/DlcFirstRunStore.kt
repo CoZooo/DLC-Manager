@@ -1,17 +1,19 @@
 package com.cozooo.dlc_manager.client
 
+import com.cozooo.dclanguage.DcArray
+import com.cozooo.dclanguage.DcObject
 import com.cozooo.dlc_manager.core.DlcConfig
 import com.cozooo.dlc_manager.core.DlcDcConfigIO
 import com.cozooo.dlc_manager.core.DlcDcFormatUtil
 import com.cozooo.dlc_manager.core.DlcPaths
 import com.cozooo.dlc_manager.core.DlcUserPaths
-import com.google.gson.JsonArray
-import com.google.gson.JsonObject
 import java.io.IOException
-import java.nio.file.Files
 import java.nio.file.Path
 import java.util.logging.Level
 import java.util.logging.Logger
+import kotlin.io.path.createDirectories
+import kotlin.io.path.deleteIfExists
+import kotlin.io.path.exists
 
 object DlcFirstRunStore {
     private val logger: Logger = Logger.getLogger(DlcFirstRunStore::class.java.name)
@@ -48,21 +50,21 @@ object DlcFirstRunStore {
         synchronized(lock) {
             clearLegacyMarker(dlcRoot)
             val key = keyFor(dlcRoot)
-            val readable = !Files.exists(storePath) || DlcDcConfigIO.read(storePath, DlcDcConfigIO.Layout.GENERIC) != null
+            val readable = !storePath.exists() || DlcDcConfigIO.read(storePath, DlcDcConfigIO.Layout.GENERIC) != null
             val keys = readKeys(storePath)
-            if (!keys.add(key) && readable && Files.exists(storePath)) return true
-            val objectValue = JsonObject()
-            val shown = JsonArray()
+            if (!keys.add(key) && readable && storePath.exists()) return true
+            val objectValue = DcObject()
+            val shown = DcArray()
             for (existing in keys) {
                 shown.add(existing)
             }
-            objectValue.add(SHOWN_KEY, shown)
+            objectValue.put(SHOWN_KEY, shown)
             return try {
-                storePath.parent?.let { Files.createDirectories(it) }
+                storePath.parent?.createDirectories()
                 if (DlcDcConfigIO.write(storePath, objectValue, DlcDcConfigIO.Layout.GENERIC)) {
                     return true
                 }
-                if (Files.exists(storePath) &&
+                if (storePath.exists() &&
                     DlcDcConfigIO.read(storePath, DlcDcConfigIO.Layout.GENERIC) == null &&
                     DlcDcFormatUtil.writeGenericFresh(storePath, objectValue)
                 ) {
@@ -101,8 +103,8 @@ object DlcFirstRunStore {
         val objectValue = DlcDcConfigIO.read(storePath, DlcDcConfigIO.Layout.GENERIC)
         val shown = DlcDcConfigIO.getArrayIgnoreCase(objectValue, SHOWN_KEY) ?: return keys
         for (element in shown) {
-            if (element != null && element.isJsonPrimitive) {
-                val value = element.asString
+            if (element != null && element.isScalar) {
+                val value = element.asString()
                 if (value.isNotBlank()) keys.add(value)
             }
         }
@@ -111,7 +113,7 @@ object DlcFirstRunStore {
 
     private fun clearLegacyMarker(dlcRoot: Path): Boolean {
         return try {
-            Files.deleteIfExists(dlcRoot.resolve(LEGACY_MARKER))
+            dlcRoot.resolve(LEGACY_MARKER).deleteIfExists()
         } catch (_: IOException) {
             false
         }

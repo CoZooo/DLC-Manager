@@ -111,6 +111,7 @@ public class DlcPackUrlScreen extends DlcUrlPageScreen {
                 Path finalDownloaded = downloaded;
                 Minecraft.getInstance().execute(() -> {
                     downloading = false;
+                    if (Minecraft.getInstance().screen != this) return;
                     Minecraft.getInstance().setScreen(parent);
                     parent.importDownloadedPack(finalDownloaded);
                 });

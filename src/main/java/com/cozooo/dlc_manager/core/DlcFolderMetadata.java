@@ -1,7 +1,10 @@
 package com.cozooo.dlc_manager.core;
 
-import com.google.gson.JsonArray;
-import com.google.gson.JsonObject;
+import com.cozooo.dclanguage.DcArray;
+import com.cozooo.dclanguage.DcDocuments;
+import com.cozooo.dclanguage.DcNumber;
+import com.cozooo.dclanguage.DcObject;
+import com.cozooo.dclanguage.DcString;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -56,23 +59,22 @@ public final class DlcFolderMetadata {
     public Map<String, Entry> load(Path directory) {
         Path normalized = directory.toAbsolutePath().normalize();
         return cache.computeIfAbsent(normalized, path -> {
-            JsonObject object = DlcDcConfigIO.read(path.resolve(FILE_NAME), DlcDcConfigIO.Layout.GENERIC);
+            DcObject object = DlcDcConfigIO.read(path.resolve(FILE_NAME), DlcDcConfigIO.Layout.GENERIC);
             if (object == null) return Map.of();
             Map<String, Entry> entries = new LinkedHashMap<>();
             for (var folder : object.entrySet()) {
-                if (!folder.getValue().isJsonObject()) continue;
-                JsonObject values = folder.getValue().getAsJsonObject();
+                if (!(folder.getValue() instanceof DcObject values)) continue;
                 int priority = 0;
                 var raw = DlcDcConfigIO.getIgnoreCase(values, "priority");
-                if (raw != null && raw.isJsonPrimitive() && raw.getAsJsonPrimitive().isNumber()) {
-                    try { priority = raw.getAsBigDecimal().intValueExact(); }
+                if (raw instanceof DcNumber number) {
+                    try { priority = number.bigDecimalValue().intValueExact(); }
                     catch (ArithmeticException | NumberFormatException ignored) { }
                 }
                 Map<String, String> names = new TreeMap<>();
                 for (var name : values.entrySet()) {
                     if (name.getKey().regionMatches(true, 0, "DisplayName.", 0, 12)
-                        && name.getValue().isJsonPrimitive() && name.getValue().getAsJsonPrimitive().isString())
-                        names.put(name.getKey().substring(12).toLowerCase(Locale.ROOT), name.getValue().getAsString());
+                        && name.getValue() instanceof DcString str)
+                        names.put(name.getKey().substring(12).toLowerCase(Locale.ROOT), str.value());
                 }
                 entries.put(folder.getKey(), new Entry(priority, names));
             }
@@ -132,16 +134,16 @@ public final class DlcFolderMetadata {
     }
 
     private static String identity(Key key) {
-        JsonArray values = new JsonArray();
+        DcArray values = new DcArray();
         values.add(key.path());
         for (Segment segment : key.segments()) {
-            JsonObject metadata = new JsonObject();
-            metadata.addProperty("priority", segment.metadata().priority());
-            JsonObject names = new JsonObject();
-            new TreeMap<>(segment.metadata().displayNames()).forEach(names::addProperty);
-            metadata.add("DisplayName", names);
+            DcObject metadata = new DcObject();
+            metadata.put("priority", segment.metadata().priority());
+            DcObject names = new DcObject();
+            new TreeMap<>(segment.metadata().displayNames()).forEach(names::put);
+            metadata.put("DisplayName", names);
             values.add(metadata);
         }
-        return values.toString();
+        return DcDocuments.writeValue(values);
     }
 }

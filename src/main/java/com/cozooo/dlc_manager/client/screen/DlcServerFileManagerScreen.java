@@ -1,353 +1,177 @@
 package com.cozooo.dlc_manager.client.screen;
 
-import com.cozooo.dlc_manager.client.screen.DlcScreenCompat;
-
-import com.cozooo.dlc_manager.platform.DlcTextCompat;
-
-import com.cozooo.dlc_manager.client.server.DlcServerEntry;
-import com.cozooo.dlc_manager.client.server.DlcServerFileEntry;
-import com.cozooo.dlc_manager.client.server.DlcServerConnection;
 import com.cozooo.dlc_manager.client.core.DlcFilePicker;
+import com.cozooo.dlc_manager.client.server.DlcServerConnection;
+import com.cozooo.dlc_manager.client.server.DlcServerEntry;
+import com.cozooo.dlc_manager.core.DlcFileSize;
+import com.cozooo.dlc_manager.platform.DlcTextCompat;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.network.chat.Component;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import static com.cozooo.dlc_manager.client.screen.DlcServerFileList.child;
 
 public class DlcServerFileManagerScreen extends DlcFilePageScreen {
-
-
-    private final Screen parent;
     private final DlcServerEntry entry;
-    private EditBox pathField;
-    private List<DlcServerFileEntry> entries = new ArrayList<>();
-    private int scrollIndex;
-    private int selectedIndex = -1;
-    private int lastClickIndex = -1;
-    private long lastClickTime;
-    private Button refreshButton;
-    private Button upButton;
-    private Button uploadButton;
-    private Button saveButton;
-    private Button deleteButton;
-    private Button backButton;
-    private boolean loading;
-    private boolean draggingScroll;
-    private int scrollDragOffset;
+    private DlcServerFileList listing = new DlcServerFileList("", List.of());
+    private String path = "";
+    private boolean started, loading, dirty;
+    private DlcUiButton saveButton, deleteButton;
 
     public DlcServerFileManagerScreen(Screen parent, DlcServerEntry entry) {
         super(DlcUiPage.SERVER_FILES, parent, DlcTextCompat.translatable("dlc_manager.server.files_title"));
-        this.parent = parent;
         this.entry = entry;
     }
 
-    private void initControls() {
-        int centerX = this.width / 2;
-        int fieldWidth = this.width - 120;
-        if (fieldWidth < 160) {
-            fieldWidth = 160;
-        }
-        pathField = new EditBox(this.font, centerX - fieldWidth / 2, 36, fieldWidth, 20, DlcTextCompat.translatable("dlc_manager.server.files_path"));
-        pathField.setMaxLength(512);
-        addRenderableWidget(pathField);
-
-        int panelLeft = 24;
-        int panelRight = this.width - 24;
-        int buttonWidth = 90;
-        int buttonHeight = 20;
-        int topButtonsY = 62;
-        int gap = (panelRight - panelLeft - buttonWidth * 4) / 5;
-        if (gap < 6) {
-            gap = 6;
-        }
-        int startX = panelLeft + gap;
-        refreshButton = DlcScreenCompat.buttonBuilder(DlcTextCompat.translatable("dlc_manager.server.files_refresh"), btn -> refresh())
-            .bounds(startX, topButtonsY, buttonWidth, buttonHeight)
-            .build();
-        deleteButton = DlcScreenCompat.buttonBuilder(DlcTextCompat.translatable("dlc_manager.server.files_delete"), btn -> confirmDelete())
-            .bounds(startX + buttonWidth + gap, topButtonsY, buttonWidth, buttonHeight)
-            .build();
-        saveButton = DlcScreenCompat.buttonBuilder(DlcTextCompat.translatable("dlc_manager.server.files_save"), btn -> saveSelected())
-            .bounds(startX + (buttonWidth + gap) * 2, topButtonsY, buttonWidth, buttonHeight)
-            .build();
-        uploadButton = DlcScreenCompat.buttonBuilder(DlcTextCompat.translatable("dlc_manager.server.files_upload"), btn -> uploadFile())
-            .bounds(startX + (buttonWidth + gap) * 3, topButtonsY, buttonWidth, buttonHeight)
-            .build();
-
-        int bottomY = this.height - 28;
-        upButton = DlcScreenCompat.buttonBuilder(DlcTextCompat.translatable("dlc_manager.server.files_up"), btn -> goUp())
-            .bounds(centerX - buttonWidth - 6, bottomY, buttonWidth, buttonHeight)
-            .build();
-        backButton = DlcScreenCompat.buttonBuilder(DlcTextCompat.translatable("gui.back"), btn -> Minecraft.getInstance().setScreen(parent))
-            .bounds(centerX + 6, bottomY, buttonWidth, buttonHeight)
-            .build();
-
-        addRenderableWidget(refreshButton);
-        addRenderableWidget(upButton);
-        addRenderableWidget(uploadButton);
-        addRenderableWidget(saveButton);
-        addRenderableWidget(deleteButton);
-        addRenderableWidget(backButton);
-
-        updateSelectionState();
-        refresh();
-    }
-
     private void refresh() {
-        if (loading) {
-            return;
-        }
+        if (loading) return;
+        String directory = path.strip();
         loading = true;
-        String path = pathField.getValue().trim();
-        CompletableFuture
-            .supplyAsync(() -> loadEntries(path))
-            .whenComplete((list, throwable) -> Minecraft.getInstance().execute(() -> {
-                loading = false;
-                if (list != null) {
-                    entries = list;
-                    selectedIndex = -1;
-                    updateSelectionState();
-                }
-            }));
+        dirty = true;
+        CompletableFuture.supplyAsync(() -> {
+            try { return DlcServerConnection.listFiles(entry, 10000, directory); }
+            catch (Exception ignored) { return null; }
+        }).whenComplete((entries, error) -> Minecraft.getInstance().execute(() -> {
+            if (entries != null) listing = new DlcServerFileList(directory, entries);
+            else notify("files_load_failed");
+            loading = false;
+            dirty = true;
+        }));
     }
 
-    private List<DlcServerFileEntry> loadEntries(String path) {
-        try {
-            return DlcServerConnection.listFiles(entry, 10000, path);
-        } catch (Exception ignored) {
-            return null;
-        }
+    private void transfer(String failure, String success, java.util.concurrent.Callable<Boolean> request) {
+        if (loading) return;
+        loading = true;
+        dirty = true;
+        CompletableFuture.supplyAsync(() -> {
+            try { return request.call(); }
+            catch (Exception ignored) { return false; }
+        }).whenComplete((ok, error) -> Minecraft.getInstance().execute(() -> {
+            loading = false;
+            dirty = true;
+            if (!Boolean.TRUE.equals(ok)) notify(failure);
+            else if (success != null) notify(success);
+            else refresh();
+        }));
+    }
+
+    private void notify(String key) {
+        DlcScreenCompat.addOrUpdatePeriodicNotification(DlcScreenCompat.toastManager(Minecraft.getInstance()),
+            DlcTextCompat.translatable("dlc_manager.server." + key), DlcTextCompat.empty());
     }
 
     private void goUp() {
-        String path = pathField.getValue().trim();
-        if (path.isEmpty()) {
-            return;
-        }
-        String normalized = path.replace("\\", "/");
-        if (normalized.endsWith("/")) {
-            normalized = normalized.substring(0, normalized.length() - 1);
-        }
-        int idx = normalized.lastIndexOf('/');
-        if (idx <= 0) {
-            pathField.setValue("");
-        } else {
-            pathField.setValue(normalized.substring(0, idx));
-        }
+        if (loading || path.isBlank()) return;
+        String normalized = path.strip().replace('\\', '/');
+        if (normalized.endsWith("/")) normalized = normalized.substring(0, normalized.length() - 1);
+        path = normalized.substring(0, Math.max(0, normalized.lastIndexOf('/')));
         refresh();
     }
 
-    private void openSelected() {
-        DlcServerFileEntry entry = getSelectedEntry();
-        if (entry == null || !entry.dir) {
-            return;
-        }
-        String path = pathField.getValue().trim();
-        String next = path.isEmpty() ? entry.name : path + "/" + entry.name;
-        pathField.setValue(next);
+    private void openDirectory(String name) {
+        if (loading || !listing.matches(path) || name == null || name.isBlank()) return;
+        String next = child(path.strip(), name);
+        if (next.length() > 512) return;
+        path = next;
         refresh();
     }
 
     private void uploadFile() {
-        Path file = DlcFilePicker.pickAnyFile(DlcTextCompat.translatable("dlc_manager.server.files_upload").getString());
-        if (file == null) {
-            return;
-        }
-        String path = pathField.getValue().trim();
-        String target = path.isEmpty() ? file.getFileName().toString() : path + "/" + file.getFileName().toString();
-        loading = true;
-        CompletableFuture
-            .supplyAsync(() -> uploadPath(target, file))
-            .whenComplete((ok, throwable) -> Minecraft.getInstance().execute(() -> {
-                loading = false;
-                if (ok != null && ok) {
-                    refresh();
-                } else {
-                    DlcScreenCompat.addOrUpdatePeriodicNotification(DlcScreenCompat.toastManager(Minecraft.getInstance()),
-                        DlcTextCompat.translatable("dlc_manager.server.files_upload_failed"), DlcTextCompat.empty());
+        if (loading) return;
+        Path file = DlcFilePicker.pickAnyFile(tr("dlc_manager.server.files_upload"));
+        if (file == null) return;
+        String target = child(path.strip(), file.getFileName().toString());
+        transfer("files_upload_failed", null, () -> {
+            if (!Files.exists(file)) return false;
+            if (!Files.isDirectory(file)) return DlcServerConnection.uploadFile(entry, 20000, target, file);
+            try (var paths = Files.walk(file)) {
+                for (var files = paths.filter(Files::isRegularFile).iterator(); files.hasNext();) {
+                    Path source = files.next();
+                    String relative = file.relativize(source).toString().replace('\\', '/');
+                    if (!DlcServerConnection.uploadFile(entry, 20000, child(target, relative), source)) return false;
                 }
-            }));
-    }
-
-    private boolean upload(String target, Path file) {
-        try {
-            return DlcServerConnection.uploadFile(entry, 20000, target, file);
-        } catch (Exception ignored) {
-            return false;
-        }
-    }
-
-    private boolean uploadPath(String target, Path source) {
-        try {
-            if (source == null || !Files.exists(source)) {
-                return false;
             }
-            if (!Files.isDirectory(source)) {
-                return upload(target, source);
-            }
-            Path base = source;
-            final String baseTarget = target;
-            return Files.walk(base)
-                .filter(Files::isRegularFile)
-                .allMatch(file -> {
-                    Path relative = base.relativize(file);
-                    String rel = relative.toString().replace("\\", "/");
-                    String childTarget = baseTarget.isEmpty() ? rel : baseTarget + "/" + rel;
-                    try {
-                        return upload(childTarget, file);
-                    } catch (Exception ignored) {
-                        return false;
-                    }
-                });
-        } catch (Exception ignored) {
-            return false;
-        }
+            return true;
+        });
     }
 
     private void saveSelected() {
-        DlcServerFileEntry entry = getSelectedEntry();
-        if (entry == null) {
-            return;
-        }
-        String basePath = pathField.getValue().trim();
-        String remotePath = basePath.isEmpty() ? entry.name : basePath + "/" + entry.name;
-        String fileName = entry.dir ? (entry.name + ".zip") : entry.name;
-        Path target = DlcFilePicker.pickSaveFile(DlcTextCompat.translatable("dlc_manager.server.files_save").getString(), fileName);
-        if (target == null) {
-            return;
-        }
-        if (Files.isDirectory(target)) {
-            target = target.resolve(fileName);
-        } else if (entry.dir && !target.toString().endsWith(".zip")) {
-            target = target.resolveSibling(target.getFileName().toString() + ".zip");
-        }
-        Path finalTarget = target;
-        loading = true;
-        CompletableFuture
-            .supplyAsync(() -> download(remotePath, finalTarget))
-            .whenComplete((ok, throwable) -> Minecraft.getInstance().execute(() -> {
-                loading = false;
-                if (ok != null && ok) {
-                    DlcScreenCompat.addOrUpdatePeriodicNotification(DlcScreenCompat.toastManager(Minecraft.getInstance()),
-                        DlcTextCompat.translatable("dlc_manager.server.files_save_success"), DlcTextCompat.empty());
-                } else {
-                    DlcScreenCompat.addOrUpdatePeriodicNotification(DlcScreenCompat.toastManager(Minecraft.getInstance()),
-                        DlcTextCompat.translatable("dlc_manager.server.files_save_failed"), DlcTextCompat.empty());
-                }
-            }));
-    }
-
-    private boolean download(String remotePath, Path target) {
-        try {
-            return DlcServerConnection.downloadFile(entry, 20000, remotePath, target);
-        } catch (Exception ignored) {
-            return false;
-        }
-    }
-
-    private void updateSelectionState() {
-        if (saveButton != null) {
-            saveButton.active = !loading && getSelectedEntry() != null;
-        }
-        if (deleteButton != null) deleteButton.active = !loading && getSelectedEntry() != null;
-        if (refreshButton != null) refreshButton.active = !loading;
-        if (uploadButton != null) uploadButton.active = !loading;
-        if (upButton != null) upButton.active = !loading;
+        if (loading) return;
+        var file = listing.selection(path);
+        if (file == null) return;
+        String remote = listing.target(path);
+        String name = file.dir ? file.name + ".zip" : file.name;
+        Path chosen = DlcFilePicker.pickSaveFile(tr("dlc_manager.server.files_save"), name);
+        if (chosen == null) return;
+        Path target;
+        if (Files.isDirectory(chosen)) target = chosen.resolve(name);
+        else if (file.dir && !chosen.getFileName().toString().endsWith(".zip")) target = chosen.resolveSibling(chosen.getFileName() + ".zip");
+        else target = chosen;
+        transfer("files_save_failed", "files_save_success", () -> DlcServerConnection.downloadFile(entry, 20000, remote, target));
     }
 
     private void confirmDelete() {
-        DlcServerFileEntry entry = getSelectedEntry();
-        if (entry == null) {
-            return;
-        }
-        Component title = DlcTextCompat.translatable("dlc_manager.server.files_delete");
-        Component message = DlcTextCompat.translatable("dlc_manager.server.files_delete_confirm", entry.name);
-        Minecraft.getInstance().setScreen(new DlcConfirmScreen(accepted -> {
-            if (accepted) {
-                confirmDeleteAgain(entry);
-            } else {
-                Minecraft.getInstance().setScreen(this);
+        String target = listing.target(path);
+        if (!loading && target != null) confirmDelete(target, false);
+    }
+
+    private void confirmDelete(String target, boolean again) {
+        var client = Minecraft.getInstance();
+        String key = again ? "files_delete_confirm_again" : "files_delete_confirm";
+        client.setScreen(new DlcConfirmScreen(accepted -> {
+            if (!accepted) client.setScreen(this);
+            else if (!again) confirmDelete(target, true);
+            else {
+                client.setScreen(this);
+                transfer("files_delete_failed", null, () -> DlcServerConnection.deleteFile(entry, 15000, target));
             }
-        }, title, message, DlcConfirmUtil.confirmYes(), DlcConfirmUtil.confirmNo()));
+        }, DlcTextCompat.translatable("dlc_manager.server.files_delete"),
+            DlcTextCompat.translatable("dlc_manager.server." + key, target), DlcConfirmUtil.confirmYes(), DlcConfirmUtil.confirmNo()));
     }
 
-    private void confirmDeleteAgain(DlcServerFileEntry entry) {
-        Component title = DlcTextCompat.translatable("dlc_manager.server.files_delete");
-        Component message = DlcTextCompat.translatable("dlc_manager.server.files_delete_confirm_again", entry.name);
-        Minecraft.getInstance().setScreen(new DlcConfirmScreen(accepted -> {
-            if (accepted) {
-                deleteSelected(entry);
-            } else {
-                Minecraft.getInstance().setScreen(this);
-            }
-        }, title, message, DlcConfirmUtil.confirmYes(), DlcConfirmUtil.confirmNo()));
+    private void updateSelectionState() {
+        boolean enabled = !loading && listing.selection(path) != null;
+        saveButton.setEnabled(enabled);
+        deleteButton.setEnabled(enabled);
     }
 
-    private void deleteSelected(DlcServerFileEntry entry) {
-        String path = pathField.getValue().trim();
-        String target = path.isEmpty() ? entry.name : path + "/" + entry.name;
-        loading = true;
-        CompletableFuture
-            .supplyAsync(() -> delete(target))
-            .whenComplete((ok, throwable) -> Minecraft.getInstance().execute(() -> {
-                loading = false;
-                if (ok != null && ok) {
-                    refresh();
-                } else {
-                    DlcScreenCompat.addOrUpdatePeriodicNotification(DlcScreenCompat.toastManager(Minecraft.getInstance()),
-                        DlcTextCompat.translatable("dlc_manager.server.files_delete_failed"), DlcTextCompat.empty());
-                }
-            }));
-    }
-
-    private boolean delete(String path) {
-        try {
-            return DlcServerConnection.deleteFile(entry, 15000, path);
-        } catch (Exception ignored) {
-            return false;
-        }
-    }
-
-    private DlcServerFileEntry getSelectedEntry() {
-        if (selectedIndex >= 0 && selectedIndex < entries.size()) {
-            return entries.get(selectedIndex);
-        }
-        return null;
-    }
-
-    private String formatSize(long size) { return com.cozooo.dlc_manager.core.DlcFileSize.format(size); }
-
-    private boolean controlsReady;
-    private int pageRevision;
     @Override protected void buildPage() {
-        if (!controlsReady) { controlsReady = true; initControls(); }
-        pageRevision = java.util.Objects.hash(entries, loading);
-
-        mount(toolbar, upButton); mount(toolbar, refreshButton); mount(toolbar, uploadButton);
-        mount(content, pathField, tr("dlc_manager.server.files_path"), "text");
-        if (entries.isEmpty() && !loading) text(content, tr("dlc_manager.ui.empty_files"), "page-description");
-        var list = fileList(null);
-        for (int i = 0; i < entries.size(); i++) {
-            var file = entries.get(i);
-            final int index = i;
-            fileRow(list, file.name + (file.dir ? "/" : ""), file.dir ? null : formatSize(file.size),
-                () -> Boolean.toString(index == selectedIndex), () -> !loading,
-                () -> { selectedIndex = selectedIndex == index ? -1 : index; updateSelectionState(); },
-                file.dir ? () -> { selectedIndex = index; openSelected(); } : null);
+        if (!started) {
+            started = true;
+            refresh();
         }
-        mount(footer, deleteButton).getElement().setAttribute("class", "button danger"); mount(footer, saveButton);
+        dirty = false;
+        action(toolbar, tr("dlc_manager.server.files_up"), this::goUp).setEnabled(!loading);
+        action(toolbar, tr("dlc_manager.server.files_refresh"), this::refresh).setEnabled(!loading);
+        action(toolbar, tr("dlc_manager.server.files_upload"), this::uploadFile).setEnabled(!loading);
+        var field = input(content, tr("dlc_manager.server.files_path"), path, "text", value -> {
+            path = value.substring(0, Math.min(512, value.length()));
+            updateSelectionState();
+            syncSelections();
+        });
+        field.setAttribute("maxlength", "512");
+        if (loading) field.setAttribute("disabled", "");
+        if (listing.entries.isEmpty() && !loading) text(content, tr("dlc_manager.ui.empty_files"), "page-description");
+        var list = fileList(null);
+        for (int i = 0; i < listing.entries.size(); i++) {
+            var file = listing.entries.get(i);
+            final int index = i;
+            fileRow(list, (file.name == null ? "" : file.name) + (file.dir ? "/" : ""), file.dir ? null : DlcFileSize.format(file.size),
+                () -> Boolean.toString(listing.selected(index)), () -> !loading && listing.matches(path),
+                () -> { listing.toggle(index); updateSelectionState(); },
+                file.dir ? () -> openDirectory(file.name) : null);
+        }
+        deleteButton = action(footer, tr("dlc_manager.server.files_delete"), this::confirmDelete);
+        deleteButton.getElement().setAttribute("class", "button danger");
+        saveButton = action(footer, tr("dlc_manager.server.files_save"), this::saveSelected);
+        updateSelectionState();
         status(loading ? tr("dlc_manager.server.files_loading") : "");
-
     }
+
     @Override protected void updatePage() {
-        updateSelectionState(); pathField.active = !loading;
-        if (pageRevision != java.util.Objects.hash(entries, loading)) refreshPage();
-        super.updatePage();
+        if (dirty) refreshPage();
     }
 
     @Override public boolean shouldCloseOnEsc() { return !loading; }

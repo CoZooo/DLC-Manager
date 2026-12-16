@@ -1,9 +1,10 @@
 package com.cozooo.dlc_manager.client.pack;
 
+import com.cozooo.dclanguage.DcArray;
+import com.cozooo.dclanguage.DcObject;
+import com.cozooo.dclanguage.DcValue;
 import com.cozooo.dlc_manager.core.DlcDcConfigIO;
 import com.cozooo.dlc_manager.core.DlcPathUtil;
-import com.google.gson.JsonArray;
-import com.google.gson.JsonObject;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -47,26 +48,26 @@ public class DlcPackMeta {
         if (path == null) {
             return false;
         }
-        return DlcPackDcFiles.writeAtomic(path, toJsonObject());
+        return DlcPackDcFiles.writeAtomic(path, toDcObject());
     }
 
     public void saveOrThrow(Path path) throws IOException {
-        DlcPackDcFiles.writeAtomicOrThrow(path, toJsonObject());
+        DlcPackDcFiles.writeAtomicOrThrow(path, toDcObject());
     }
 
-    private JsonObject toJsonObject() {
-        JsonObject obj = new JsonObject();
-        JsonObject basic = new JsonObject();
-        basic.addProperty("identifier", identifier);
-        basic.addProperty("version", version);
-        basic.addProperty("format", format);
-        basic.addProperty("timestamp", timestamp);
-        obj.add("basic", basic);
-        JsonArray files = new JsonArray();
+    private DcObject toDcObject() {
+        DcObject obj = new DcObject();
+        DcObject basic = new DcObject();
+        basic.put("identifier", identifier);
+        basic.put("version", version);
+        basic.put("format", format);
+        basic.put("timestamp", timestamp);
+        obj.put("basic", basic);
+        DcArray files = new DcArray();
         for (String installed : installedPaths) {
             files.add(installed);
         }
-        obj.add("installed", files);
+        obj.put("installed", files);
         return obj;
     }
 
@@ -74,11 +75,11 @@ public class DlcPackMeta {
         if (path == null || !Files.exists(path)) {
             return null;
         }
-        JsonObject obj = DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.GENERIC);
+        DcObject obj = DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.GENERIC);
         if (obj == null) {
             return null;
         }
-        JsonObject basic = DlcDcConfigIO.getObjectIgnoreCase(obj, "basic");
+        DcObject basic = DlcDcConfigIO.getObjectIgnoreCase(obj, "basic");
         String identifier = trim(DlcDcConfigIO.getStringIgnoreCase(basic, "identifier"));
         String version = trim(DlcDcConfigIO.getStringIgnoreCase(basic, "version"));
         if (!DlcPackMetadata.isValidIdentifier(identifier) || !DlcPackMetadata.isValidVersion(version)) {
@@ -87,16 +88,16 @@ public class DlcPackMeta {
         String format = trim(DlcDcConfigIO.getStringIgnoreCase(basic, "format"));
         String timestamp = trim(DlcDcConfigIO.getStringIgnoreCase(basic, "timestamp"));
         List<String> installed = new ArrayList<>();
-        JsonArray array = DlcDcConfigIO.getArrayIgnoreCase(obj, "installed");
+        DcArray array = DlcDcConfigIO.getArrayIgnoreCase(obj, "installed");
         if (array != null) {
-            array.forEach(element -> {
-                if (element != null && element.isJsonPrimitive()) {
-                    String normalized = normalizeRelativePath(element.getAsString());
+            for (DcValue element : array) {
+                if (element != null && element.isScalar()) {
+                    String normalized = normalizeRelativePath(element.asString());
                     if (normalized != null) {
                         installed.add(normalized);
                     }
                 }
-            });
+            }
         }
         return new DlcPackMeta(identifier, version, format == null ? "" : format, timestamp == null ? "" : timestamp, installed);
     }

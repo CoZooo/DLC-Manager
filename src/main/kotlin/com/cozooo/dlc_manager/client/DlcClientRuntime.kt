@@ -1,10 +1,11 @@
 package com.cozooo.dlc_manager.client
 
-import com.cozooo.dlc_manager.client.screen.DlcScreenCompat
-
-import com.cozooo.dlc_manager.platform.DlcTextCompat
-
+import com.cozooo.dlc_manager.bootstrap.DlcModpackAutoUpdater
+import com.cozooo.dlc_manager.bootstrap.DlcStartupRequirements
 import com.cozooo.dlc_manager.client.core.DlcMarkdownRenderer
+import com.cozooo.dlc_manager.client.core.DlcTextFormatter
+import com.cozooo.dlc_manager.client.notice.DlcNoticeConfig
+import com.cozooo.dlc_manager.client.notice.DlcNoticeContent
 import com.cozooo.dlc_manager.client.notice.DlcNoticeManager
 import com.cozooo.dlc_manager.client.pack.DlcPackRecovery
 import com.cozooo.dlc_manager.client.pack.DlcPackUpdateCoordinator
@@ -12,83 +13,80 @@ import com.cozooo.dlc_manager.client.remote.DlcRemoteManager
 import com.cozooo.dlc_manager.client.required.DlcRequiredEntry
 import com.cozooo.dlc_manager.client.required.DlcRequiredManager
 import com.cozooo.dlc_manager.client.screen.DlcManagerScreen
-import com.cozooo.dlc_manager.client.screen.DlcPackManagerScreen
 import com.cozooo.dlc_manager.client.screen.DlcModpackUpdateScreen
+import com.cozooo.dlc_manager.client.screen.DlcPackManagerScreen
 import com.cozooo.dlc_manager.client.screen.DlcRequiredDownloadScreen
+import com.cozooo.dlc_manager.client.screen.DlcScreenCompat
 import com.cozooo.dlc_manager.client.screen.DlcSelfUpdateScreen
 import com.cozooo.dlc_manager.client.screen.DlcServerListScreen
 import com.cozooo.dlc_manager.client.screen.DlcServerManagerScreen
 import com.cozooo.dlc_manager.client.screen.DlcServerPasswordScreen
 import com.cozooo.dlc_manager.client.screen.DlcUpdateChangelogScreen
 import com.cozooo.dlc_manager.client.screen.DlcUpdatePromptScreen
-import com.cozooo.dlc_manager.bootstrap.DlcModpackAutoUpdater
-import com.cozooo.dlc_manager.bootstrap.DlcStartupRequirements
+import com.cozooo.dlc_manager.client.screen.serverRequest
 import com.cozooo.dlc_manager.client.selfupdate.DlcSelfUpdateService
 import com.cozooo.dlc_manager.client.server.DlcServerCache
 import com.cozooo.dlc_manager.client.server.DlcServerConnection
 import com.cozooo.dlc_manager.client.server.DlcServerEntry
-import com.cozooo.dlc_manager.client.server.DlcServerInfo
 import com.cozooo.dlc_manager.client.server.DlcServerList
-import com.cozooo.dlc_manager.client.core.DlcTextFormatter
 import com.cozooo.dlc_manager.client.update.DlcPackReleaseUpdateService
 import com.cozooo.dlc_manager.client.update.DlcUpdateClient
 import com.cozooo.dlc_manager.client.update.DlcUpdateMeta
 import com.cozooo.dlc_manager.client.update.DlcUpdateService
 import com.cozooo.dlc_manager.client.update.DlcUpdateService.UpdateCheckResult
 import com.cozooo.dlc_manager.client.update.DlcUpdateVersion
-import com.cozooo.dlc_manager.core.DlcItem
-import com.cozooo.dlc_manager.client.notice.DlcNoticeConfig
 import com.cozooo.dlc_manager.core.DlcConfig
 import com.cozooo.dlc_manager.core.DlcPaths
 import com.cozooo.dlc_manager.core.DlcScanner
 import com.cozooo.dlc_manager.core.DlcType
 import com.cozooo.dlc_manager.platform.DlcPlatformServices
+import com.cozooo.dlc_manager.platform.DlcTextCompat
 import com.cozooo.dlc_manager.server.DlcServerApi
 import com.mojang.logging.LogUtils
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.components.AbstractWidget
 import net.minecraft.client.gui.screens.Screen
 import net.minecraft.client.gui.screens.TitleScreen
 import net.minecraft.client.multiplayer.ServerData
-import net.minecraft.network.chat.ClickEvent
-import net.minecraft.network.chat.Component
 import net.minecraft.network.chat.Style
 import net.minecraft.server.packs.repository.PackRepository
 import net.minecraft.util.FormattedCharSequence
 import org.slf4j.Logger
 import java.io.IOException
 import java.nio.file.FileVisitResult
-import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.SimpleFileVisitor
-import java.nio.file.StandardCopyOption
-import java.nio.file.attribute.BasicFileAttributes
-import java.util.Collections
-import java.util.concurrent.CompletableFuture
+import kotlin.io.path.ExperimentalPathApi
+import kotlin.io.path.copyTo
+import kotlin.io.path.createDirectories
+import kotlin.io.path.isDirectory
+import kotlin.io.path.visitFileTree
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.time.TimeSource
 
 object DlcClientRuntime {
-    @Volatile private var startupCheckRunning = false
-    @Volatile private var startupChecksCompleted = false
-    @Volatile private var selfUpdatePrompted = false
-    private var titleNoticeLang = ""
-    private var titleNoticeTitle = ""
-    private var titleNoticeSubhead = ""
-    private var titleNoticeSubheadEnabled = false
-    private var titleNoticeText = ""
-    private var titleNoticeLoading = false
+    internal val clientTasks by lazy { CoroutineScope(SupervisorJob() + Minecraft.getInstance().asCoroutineDispatcher()) }
+    private var startupChecksStarted = false
+    private val panelConfig = DlcNoticeConfig.PanelCache()
+    private val titleNotice by lazy { DlcNoticeContent(clientTasks) }
+    private var noticeLayout: TitleNoticePanelLayout? = null
     private var titleNoticeScrollOffset = 0
     private var titleNoticeDraggingScrollbar = false
     private var titleNoticeDragStartY = 0
     private var titleNoticeDragStartScroll = 0
-    private var titleNoticeFuture: CompletableFuture<String>? = null
     @Volatile private var firstRunManagerHandled = false
 
     private val LOGGER: Logger = LogUtils.getLogger()
 
-    @JvmStatic
     fun findButtonByKey(screen: Screen, key: String?): AbstractWidget? {
         for (child in screen.children()) {
             if (child is AbstractWidget) {
@@ -100,31 +98,32 @@ object DlcClientRuntime {
         return null
     }
 
-    @JvmStatic
     fun shouldShowMainMenuNoticeButton(): Boolean {
         return DlcConfig.isNoticeDisplayModeMainMenuButton() && DlcNoticeManager.isNoticeEnabled()
     }
 
-    @JvmStatic
-    fun shouldShowMainMenuNoticePanel(): Boolean {
-        return DlcConfig.isNoticeDisplayModeMainMenuPanel() &&
-            DlcNoticeManager.isNoticeEnabled() &&
-            DlcConfig.getNoticePanelWidth() > 0 &&
-            DlcConfig.getNoticePanelHeight() > 0
+    fun shouldShowMainMenuNoticePanel() = activeNoticePanel() != null
+
+    private fun activeNoticePanel(): DlcNoticeConfig? {
+        if (!DlcConfig.isNoticeDisplayModeMainMenuPanel() ||
+            DlcConfig.getNoticePanelWidth() <= 0 || DlcConfig.getNoticePanelHeight() <= 0
+        ) return null
+        return panelConfig.current()?.takeIf { it.isNoticeEnabled() }
     }
 
-    @JvmStatic
+    internal fun invalidateNoticeLayout() {
+        noticeLayout = null
+    }
+
     fun openNoticeFromTitle(parent: Screen?) {
         DlcNoticeManager.forceShow(parent)
     }
 
-    @JvmStatic
     fun openPackManagerFromTitle(parent: Screen?) {
         if (!DlcConfig.isPackFuncOn()) return
         Minecraft.getInstance().setScreen(DlcPackManagerScreen(parent))
     }
 
-    @JvmStatic
     fun maybeOpenManagerOnFirstRun(parent: Screen?) {
         if (firstRunManagerHandled) return
         firstRunManagerHandled = true
@@ -133,7 +132,7 @@ object DlcClientRuntime {
         if (DlcFirstRunStore.wasShown(dlcRoot)) return
         if (DlcRequiredManager.tryShowFromTitle(parent)) return
         try {
-            Files.createDirectories(dlcRoot)
+            dlcRoot.createDirectories()
             ensurePackArchiveRoot(dlcRoot)
         } catch (_: IOException) {
             return
@@ -144,14 +143,13 @@ object DlcClientRuntime {
         Minecraft.getInstance().setScreen(managerScreen)
     }
 
-    @JvmStatic
     fun tryContinueFirstRun(parent: Screen?): Boolean {
         if (parent == null || parent !is TitleScreen) return false
         if (!DlcConfig.isShowOnFirstRun()) return false
         val dlcRoot = DlcConfig.getDlcRoot()
         if (DlcFirstRunStore.wasShown(dlcRoot)) return false
         try {
-            Files.createDirectories(dlcRoot)
+            dlcRoot.createDirectories()
             ensurePackArchiveRoot(dlcRoot)
         } catch (_: IOException) {
             return false
@@ -163,24 +161,13 @@ object DlcClientRuntime {
         return true
     }
 
-    @JvmStatic
     fun renderTitleNoticePanel(screen: Screen?, guiGraphics: Any?) {
         renderTitleNoticePanel(screen, guiGraphics, Int.MIN_VALUE, Int.MIN_VALUE)
     }
 
-    @JvmStatic
     fun renderTitleNoticePanel(screen: Screen?, guiGraphics: Any?, mouseX: Int, mouseY: Int) {
-        if (!shouldShowMainMenuNoticePanel() || screen == null || guiGraphics == null) {
-            titleNoticeDraggingScrollbar = false
-            return
-        }
-        val config = DlcNoticeConfig.load()
-        if (!config.isNoticeEnabled()) {
-            titleNoticeDraggingScrollbar = false
-            return
-        }
-        val layout = buildTitleNoticePanelLayout(screen, config)
-        if (layout == null) {
+        val layout = screen?.takeIf { guiGraphics != null }?.let(::titleNoticeLayout)
+        if (guiGraphics == null || layout == null) {
             titleNoticeDraggingScrollbar = false
             return
         }
@@ -262,12 +249,9 @@ object DlcClientRuntime {
         drawTitleNoticeScrollbar(guiGraphics, layout)
     }
 
-    @JvmStatic
     fun handleTitleNoticePanelClick(screen: Screen?, mouseX: Double, mouseY: Double, button: Int): Boolean {
-        if (button != 0 || !shouldShowMainMenuNoticePanel() || screen == null) return false
-        val config = DlcNoticeConfig.load()
-        if (!config.isNoticeEnabled()) return false
-        val layout = buildTitleNoticePanelLayout(screen, config) ?: return false
+        if (button != 0 || screen == null) return false
+        val layout = titleNoticeLayout(screen) ?: return false
         clampTitleNoticeScroll(layout.maxScroll)
         if (!layout.contains(mouseX, mouseY)) return false
         if (layout.isOverScrollbar(mouseX, mouseY)) {
@@ -304,13 +288,9 @@ object DlcClientRuntime {
         return true
     }
 
-    @JvmStatic
     fun handleTitleNoticePanelScroll(screen: Screen?, mouseX: Double, mouseY: Double, horizontalAmount: Double, verticalAmount: Double): Boolean {
-        if (!shouldShowMainMenuNoticePanel() || screen == null) return false
-        val config = DlcNoticeConfig.load()
-        if (!config.isNoticeEnabled()) return false
-        val layout = buildTitleNoticePanelLayout(screen, config)
-        if (layout == null || !layout.contains(mouseX, mouseY)) return false
+        val layout = screen?.let(::titleNoticeLayout) ?: return false
+        if (!layout.contains(mouseX, mouseY)) return false
         clampTitleNoticeScroll(layout.maxScroll)
         if (layout.maxScroll > 0 && verticalAmount != 0.0) {
             titleNoticeScrollOffset -= (verticalAmount * layout.lineStep).roundToInt()
@@ -319,15 +299,9 @@ object DlcClientRuntime {
         return true
     }
 
-    @JvmStatic
     fun handleTitleNoticePanelDrag(screen: Screen?, mouseX: Double, mouseY: Double, button: Int, dragX: Double, dragY: Double): Boolean {
-        if (button != 0 || !titleNoticeDraggingScrollbar || !shouldShowMainMenuNoticePanel() || screen == null) return false
-        val config = DlcNoticeConfig.load()
-        if (!config.isNoticeEnabled()) {
-            titleNoticeDraggingScrollbar = false
-            return false
-        }
-        val layout = buildTitleNoticePanelLayout(screen, config)
+        if (button != 0 || !titleNoticeDraggingScrollbar || screen == null) return false
+        val layout = titleNoticeLayout(screen)
         if (layout == null || layout.maxScroll <= 0) {
             titleNoticeDraggingScrollbar = false
             return false
@@ -339,7 +313,6 @@ object DlcClientRuntime {
         return true
     }
 
-    @JvmStatic
     fun handleTitleNoticePanelRelease(screen: Screen?, mouseX: Double, mouseY: Double, button: Int): Boolean {
         if (button != 0) return false
         if (titleNoticeDraggingScrollbar) {
@@ -349,53 +322,34 @@ object DlcClientRuntime {
         return false
     }
 
-    private fun buildTitleNoticePanelLayout(screen: Screen, config: DlcNoticeConfig): TitleNoticePanelLayout? {
-        val lang = Minecraft.getInstance().options.languageCode
-        updateTitleNoticeText(config, lang)
-        var title = titleNoticeTitle
-        if (title.isBlank()) {
-            title = DlcTextCompat.translatable("dlc_manager.notice_title").string
+    private fun titleNoticeLayout(screen: Screen): TitleNoticePanelLayout? {
+        val config = activeNoticePanel() ?: return null
+        val client = Minecraft.getInstance()
+        if (titleNotice.resolve(config, client.options.languageCode, ::invalidateNoticeLayout)) {
+            invalidateNoticeLayout()
+            titleNoticeScrollOffset = 0
+            titleNoticeDraggingScrollbar = false
         }
-        var body = titleNoticeText
-        if (body.isBlank()) {
-            body = if (titleNoticeLoading) {
-                DlcTextCompat.translatable("dlc_manager.notice.loading").string
-            } else {
-                config.getContents().resolve(lang)
-            }
-        }
-        val subhead = titleNoticeSubhead
-        val subheadEnabled = titleNoticeSubheadEnabled
-
-        var panelWidth = max(120, DlcConfig.getNoticePanelWidth())
-        var panelHeight = max(60, DlcConfig.getNoticePanelHeight())
-        panelWidth = min(panelWidth, max(120, screen.width - 8))
-        panelHeight = min(panelHeight, max(60, screen.height - 8))
+        val panelWidth = DlcConfig.getNoticePanelWidth().coerceIn(120, max(120, screen.width - 8))
+        val panelHeight = DlcConfig.getNoticePanelHeight().coerceIn(60, max(60, screen.height - 8))
         val pos = DlcConfig.computeNoticePanelPosition(screen.width, screen.height, panelWidth, panelHeight, 0, 0)
-        var x = pos[0]
-        var y = pos[1]
-        val maxX = max(0, screen.width - panelWidth)
-        val maxY = max(0, screen.height - panelHeight)
-        x = when {
-            x < 0 -> 0
-            x > maxX -> maxX
-            else -> x
-        }
-        y = when {
-            y < 0 -> 0
-            y > maxY -> maxY
-            else -> y
-        }
-
+        val x = pos[0].coerceIn(0, max(0, screen.width - panelWidth))
+        val y = pos[1].coerceIn(0, max(0, screen.height - panelHeight))
         val right = x + panelWidth
         val bottom = y + panelHeight
         val padding = 6
-        val font = Minecraft.getInstance().font
+        val font = client.font
         val lineStep = font.lineHeight + 2
+        noticeLayout?.let {
+            if (it.x == x && it.y == y && it.right == right && it.bottom == bottom && it.lineStep == lineStep) return it
+        }
+        val title = titleNotice.title.ifBlank { DlcTextCompat.translatable("dlc_manager.notice_title").string }
+        val body = titleNotice.text ?: DlcTextCompat.translatable("dlc_manager.notice.loading").string
+        val subhead = titleNotice.subhead
         val titleY = y + padding
         var contentTop = titleY + font.lineHeight + 4
         var subheadLines: List<FormattedCharSequence> = listOf()
-        if (subheadEnabled && subhead.isNotBlank()) {
+        if (subhead.isNotBlank()) {
             subheadLines = wrapMultiline(subhead, max(40, panelWidth - padding * 2))
             if (subheadLines.isNotEmpty()) {
                 contentTop += subheadLines.size * lineStep + 2
@@ -409,7 +363,8 @@ object DlcClientRuntime {
         val textRightNoBar = right - padding
         val textWidthNoBar = max(20, textRightNoBar - textX)
 
-        var bodyLines = DlcMarkdownRenderer.wrapMarkdown(font, body, textWidthNoBar)
+        val markdown = body.takeIf { it.isNotBlank() }?.let(DlcMarkdownRenderer::renderMarkdownComponent)
+        var bodyLines = markdown?.let { font.split(it, textWidthNoBar) }.orEmpty()
         var totalContentHeight = computeTotalLineHeight(bodyLines, lineStep, textWidthNoBar)
         var maxScroll = max(0, totalContentHeight - visibleHeight)
         var textRight = textRightNoBar
@@ -419,7 +374,7 @@ object DlcClientRuntime {
         if (maxScroll > 0) {
             textRight = max(textX + 20, right - padding - scrollbarWidth - scrollbarGap)
             textWidth = max(20, textRight - textX)
-            bodyLines = DlcMarkdownRenderer.wrapMarkdown(font, body, textWidth)
+            bodyLines = markdown?.let { font.split(it, textWidth) }.orEmpty()
             totalContentHeight = computeTotalLineHeight(bodyLines, lineStep, textWidth)
             maxScroll = max(0, totalContentHeight - visibleHeight)
             scrollbarX = textRight + scrollbarGap
@@ -436,7 +391,7 @@ object DlcClientRuntime {
             lineStep, visibleHeight, totalContentHeight, maxScroll,
             scrollbarX, contentTop, contentBottom, scrollbarWidth, scrollbarHeight,
             title, subheadLines, bodyLines,
-        )
+        ).also { noticeLayout = it }
     }
 
     private fun drawTitleNoticeScrollbar(guiGraphics: Any, layout: TitleNoticePanelLayout) {
@@ -545,7 +500,6 @@ object DlcClientRuntime {
         return result
     }
 
-    @JvmStatic
     fun canOpenServerManager(): Boolean {
         if (!DlcConfig.isServerSupportOn()) return false
         val minecraft = Minecraft.getInstance()
@@ -554,7 +508,6 @@ object DlcClientRuntime {
         return DlcScreenCompat.hasCommandPermission(minecraft.player, 2)
     }
 
-    @JvmStatic
     fun openManagerFromCommand() {
         val minecraft = Minecraft.getInstance()
         val parent = minecraft.screen
@@ -563,19 +516,16 @@ object DlcClientRuntime {
         minecraft.setScreen(managerScreen)
     }
 
-    @JvmStatic
     fun openSelfUpdateFromCommand() {
         val minecraft = Minecraft.getInstance()
         minecraft.setScreen(DlcSelfUpdateScreen(minecraft.screen, null))
     }
 
-    @JvmStatic
     fun openUpdateManagerFromCommand() {
         val minecraft = Minecraft.getInstance()
         DlcUpdateClient.openUpdateManager(minecraft.screen)
     }
 
-    @JvmStatic
     fun openUpdatePromptFromCommand() {
         val minecraft = Minecraft.getInstance()
         val result = DlcUpdateService.checkForUpdates()
@@ -590,13 +540,11 @@ object DlcClientRuntime {
         DlcUpdateClient.showPrompt(minecraft.screen, result)
     }
 
-    @JvmStatic
     fun openServerManagerFromCommand() {
         if (!canOpenServerManager()) return
         openServerManagerFromIngame(null)
     }
 
-    @JvmStatic
     fun openUiPageFromCommand(page: String?): Boolean {
         val normalized = page?.trim()?.lowercase(java.util.Locale.ROOT) ?: "manager"
         val minecraft = minecraftOrNull() ?: return false
@@ -653,47 +601,41 @@ object DlcClientRuntime {
         }
     }
 
-    @JvmStatic
     fun openServerManagerFromIngame(parent: Screen?) {
         val minecraft = Minecraft.getInstance()
-        val data = minecraft.currentServer
-        if (data == null) {
-            minecraft.setScreen(DlcServerListScreen(parent))
-            return
-        }
-        var entry = createEntryFromServer(data)
-        if (entry == null) {
-            minecraft.setScreen(DlcServerListScreen(parent))
-            return
-        }
+        val current = minecraft.currentServer?.let(::createEntryFromServer)
+            ?: return minecraft.setScreen(DlcServerListScreen(parent))
         DlcServerList.load()
-        val existing = findEntryByKey(entry.getKey())
-        if (existing != null) {
-            entry = existing
-        }
-        if (!entry.password.isNullOrBlank()) {
-            val finalEntry = entry
-            CompletableFuture
-                .supplyAsync { fetchServerInfo(finalEntry) }
-                .whenComplete { info, _ ->
-                    minecraft.execute {
-                        if (info != null) {
-                            saveEntryToList(finalEntry)
-                            DlcServerCache.put(finalEntry.getKey(), info)
-                            minecraft.setScreen(DlcServerManagerScreen(parent, finalEntry, info, DlcServerManagerScreen.Tab.SERVERS, true))
-                            return@execute
-                        }
-                        minecraft.setScreen(DlcServerPasswordScreen(parent, finalEntry, false, true))
-                    }
-                }
+        val key = current.getKey()
+        val entry = DlcServerList.getEntries().firstOrNull { it.getKey() == key } ?: current
+        if (entry.password.isNullOrBlank()) {
+            minecraft.setScreen(DlcServerPasswordScreen(parent, entry, false, true))
             return
         }
-        minecraft.setScreen(DlcServerPasswordScreen(parent, entry, false, true))
+        val name = currentPlayerName()
+        val uuid = currentPlayerUuid()
+        clientTasks.launch {
+            val info = serverRequest { DlcServerConnection.fetchServerInfo(entry, 5000, name, uuid) }
+            if (info == null) {
+                minecraft.setScreen(DlcServerPasswordScreen(parent, entry, false, true))
+                return@launch
+            }
+            DlcServerList.rememberConnection(entry)
+            DlcServerCache.put(entry.getKey(), info)
+            minecraft.setScreen(DlcServerManagerScreen(parent, entry, info, openedFromIngame = true))
+        }
     }
 
-    @JvmStatic
+    private sealed interface StartupPrompt {
+        class SelfUpdate(val result: DlcSelfUpdateService.SelfUpdateResult) : StartupPrompt
+        class Modpack(val result: DlcPackReleaseUpdateService.CheckResult) : StartupPrompt
+        class Changelog(val text: String, val marker: String) : StartupPrompt
+        class Update(val result: UpdateCheckResult) : StartupPrompt
+        class Required(val missing: List<DlcRequiredEntry>) : StartupPrompt
+    }
+
     fun runStartupChecksAsync(screen: Screen?) {
-        if (startupCheckRunning || startupChecksCompleted) return
+        if (startupChecksStarted) return
         if (DlcUpdateClient.startPendingFromTitle(screen) || DlcUpdateClient.showPendingResult(screen)) return
         DlcServerApi.start(null)
         DlcServerApi.setClientStateChangedListener { Minecraft.getInstance().execute(DlcManagerScreen::refreshCurrentOpenScreen) }
@@ -701,242 +643,145 @@ object DlcClientRuntime {
         DlcPackRecovery.recover(DlcPaths.gameDir(), DlcPaths.dlcRoot())
         uninstallIncompatiblePacksForCurrentVersion()
         DlcStartupStateSync.syncOnStartup()
-        startupCheckRunning = true
-        startupChecksCompleted = true
-        Thread({
+        startupChecksStarted = true
+        clientTasks.launch {
             LOGGER.info("[dlc-manager] startup check begin")
-            val startAt = System.currentTimeMillis()
-            var updateResult: UpdateCheckResult? = null
-            var hasUpdate = false
-            var packUpdateResult: DlcPackReleaseUpdateService.CheckResult? = null
-            var hasPackUpdate = false
-            var selfUpdateResult: DlcSelfUpdateService.SelfUpdateResult? = null
-            var hasSelfUpdate = false
-            var hasRequired = false
-            var missing: List<DlcRequiredEntry> = listOf()
-            val updateManagerOn = DlcConfig.isUpdateManagerOn()
-            val selfUpdateAutoCheckOn = DlcConfig.isSelfUpdateAutoCheckOn()
-            var changelogText = ""
-            var changelogVersion: String? = null
-            var currentBaseVersion = "1.0.0"
-            var currentDlcVersion: String? = null
-            val dlcRoot = DlcPaths.dlcRoot()
-            if (!DlcStartupRequirements.usesEarlyInstallation()) {
-                DlcModpackAutoUpdater.runIfConfigured(false) { LOGGER.info("[dlc-manager] {}", it) }
+            val start = TimeSource.Monotonic.markNow()
+            val prompts = try {
+                collectStartupPrompts()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                LOGGER.error("[dlc-manager] startup check failed", error)
+                return@launch
             }
-            val version = DlcUpdateVersion.load(dlcRoot)
-            if (!version.getBase().isNullOrBlank()) {
-                currentBaseVersion = version.getBase()!!
-            }
-            if (!version.getDlc().isNullOrBlank()) {
-                currentDlcVersion = version.getDlc()!!
-            }
-            val repoUrl = DlcConfig.getUpdateGitRepoUrl()
-            if (!repoUrl.isNullOrBlank()) {
-                val packAt = System.currentTimeMillis()
-                packUpdateResult = DlcPackReleaseUpdateService.checkForUpdates(
-                    DlcConfig.getModpackUrl(),
-                    repoUrl,
-                    currentBaseVersion,
-                    currentDlcVersion,
-                    DlcPackReleaseUpdateService.Side.CLIENT,
-                )
-                val promptSkipped = packUpdateResult.hasUpdate() &&
-                    DlcPackReleaseUpdateService.isPromptSkippedForUpdate(packUpdateResult, DlcPackReleaseUpdateService.Side.CLIENT)
-                val alreadyDownloaded = packUpdateResult.hasUpdate() &&
-                    DlcPackReleaseUpdateService.hasDownloadedClientPackages(packUpdateResult)
-                hasPackUpdate = packUpdateResult.hasUpdate() && !alreadyDownloaded && !promptSkipped
-                LOGGER.info(
-                    "[dlc-manager] pack update check done: hasUpdate={}, alreadyDownloaded={}, promptSkipped={}, took={}ms",
-                    hasPackUpdate,
-                    alreadyDownloaded,
-                    promptSkipped,
-                    System.currentTimeMillis() - packAt,
-                )
-            }
-            if (updateManagerOn) {
-                val currentVersion = DlcUpdateVersion.load(dlcRoot)
-                val currentBase = currentVersion.getBase()
-                val currentDlc = currentVersion.getDlc()
-                val currentMarker = composeChangelogMarker(currentBase, currentDlc)
-                var shown = currentVersion.getChangelogShown()
-                if (!shown.isNullOrBlank() && !isPairMarker(shown)) {
-                    val migratedShown = composeChangelogMarker(currentBase, shown)
-                    currentVersion.setChangelogShown(migratedShown)
-                    currentVersion.save(dlcRoot)
-                    shown = migratedShown
-                }
-                if (!currentDlc.isNullOrBlank() &&
-                    !shown.isNullOrBlank() &&
-                    !isSameChangelogMarker(shown, currentMarker, currentDlc)
-                ) {
-                    val pending = collectPendingChangelogMeta(shown, currentMarker, currentBase, currentDlc)
-                    if (pending.isNotEmpty()) {
-                        changelogText = buildPendingChangelogText(pending, DlcPlatformServices.languageCode())
-                        if (changelogText.isNotBlank()) {
-                            changelogVersion = currentMarker
-                        }
-                    }
-                }
-            }
-            if (updateManagerOn && !DlcUpdateClient.isPrompted()) {
-                val updateAt = System.currentTimeMillis()
-                updateResult = DlcUpdateService.checkForUpdates()
-                val promptSkipped = updateResult.hasUpdates() &&
-                    DlcUpdateService.isPromptSkippedForUpdate(updateResult)
-                hasUpdate = updateResult.hasUpdates() && !promptSkipped
-                val updateCount = updateResult.updates.size
-                LOGGER.info(
-                    "[dlc-manager] update check done: hasUpdate={}, count={}, promptSkipped={}, took={}ms",
-                    hasUpdate,
-                    updateCount,
-                    promptSkipped,
-                    System.currentTimeMillis() - updateAt,
-                )
-            }
-            if (selfUpdateAutoCheckOn && !selfUpdatePrompted) {
-                val selfAt = System.currentTimeMillis()
-                selfUpdateResult = DlcSelfUpdateService.checkForUpdate()
-                val promptSkipped = selfUpdateResult.hasUpdate &&
-                    DlcSelfUpdateService.isPromptSkippedForUpdate(selfUpdateResult)
-                hasSelfUpdate = selfUpdateResult.hasUpdate && !promptSkipped
-                LOGGER.info(
-                    "[dlc-manager] self update check done: hasUpdate={}, promptSkipped={}, took={}ms",
-                    hasSelfUpdate,
-                    promptSkipped,
-                    System.currentTimeMillis() - selfAt,
-                )
-            }
-            val requiredAt = System.currentTimeMillis()
-            missing = DlcRequiredManager.collectMissingDownloadsForPrompt()
-            hasRequired = missing.isNotEmpty()
-            LOGGER.info(
-                "[dlc-manager] required check done: hasRequired={}, missingCount={}, took={}ms",
-                hasRequired, missing.size, System.currentTimeMillis() - requiredAt,
-            )
-
-            val finalHasUpdate = hasUpdate
-            val finalUpdateResult = updateResult
-            val finalHasPackUpdate = hasPackUpdate
-            val finalPackUpdateResult = packUpdateResult
-            val finalHasSelfUpdate = hasSelfUpdate
-            val finalSelfUpdateResult = selfUpdateResult
-            val finalHasRequired = hasRequired
-            val finalMissing = missing
-            val finalChangelog = changelogText
-            val finalChangelogVersion = changelogVersion
-            Minecraft.getInstance().execute {
-                startupCheckRunning = false
-                LOGGER.info("[dlc-manager] startup check finished in {}ms", System.currentTimeMillis() - startAt)
-                if (Minecraft.getInstance().screen !is TitleScreen) return@execute
-                if (com.cozooo.dlc_manager.client.update.DlcUpdateClient.showPendingResult(screen)) return@execute
-                var flow = Runnable {
-                    DlcNoticeManager.showFromTitle(screen)
-                }
-                if (finalHasRequired && finalMissing.isNotEmpty()) {
-                    flow = wrapRequiredPrompt(screen, finalMissing, flow)
-                }
-                if (finalHasUpdate && finalUpdateResult != null) {
-                    flow = wrapUpdatePrompt(screen, finalUpdateResult, flow)
-                }
-                if (finalChangelog.isNotBlank() && !finalChangelogVersion.isNullOrBlank()) {
-                    flow = wrapChangelogPrompt(screen, finalChangelog, finalChangelogVersion, flow)
-                }
-                if (finalHasPackUpdate && finalPackUpdateResult != null) {
-                    flow = wrapPackUpdatePrompt(screen, finalPackUpdateResult, flow)
-                }
-                if (finalHasSelfUpdate && finalSelfUpdateResult != null && !selfUpdatePrompted) {
-                    flow = wrapSelfUpdatePrompt(screen, finalSelfUpdateResult, flow)
-                }
-                flow.run()
-            }
-        }, "dlc-startup-check").start()
-    }
-
-    private fun wrapSelfUpdatePrompt(fallback: Screen?, result: DlcSelfUpdateService.SelfUpdateResult?, next: Runnable): Runnable {
-        return Runnable {
-            if (result == null || !result.hasUpdate) {
-                next.run()
-                return@Runnable
-            }
-            selfUpdatePrompted = true
-            val continuation = createContinuationScreen(fallback, next)
-            Minecraft.getInstance().setScreen(DlcSelfUpdateScreen(continuation, result, true))
+            LOGGER.info("[dlc-manager] startup check finished in {}ms", start.elapsedNow().inWholeMilliseconds)
+            if (Minecraft.getInstance().screen !is TitleScreen || DlcUpdateClient.showPendingResult(screen)) return@launch
+            showStartupPrompts(screen, prompts.iterator())
         }
     }
 
-    private fun wrapPackUpdatePrompt(fallback: Screen?, result: DlcPackReleaseUpdateService.CheckResult?, next: Runnable): Runnable {
-        return Runnable {
-            if (result == null || !result.hasUpdate()) {
-                next.run()
-                return@Runnable
-            }
-            val continuation = createContinuationScreen(fallback, next)
-            Minecraft.getInstance().setScreen(DlcModpackUpdateScreen(continuation, result, true))
+    private suspend fun collectStartupPrompts(): List<StartupPrompt> = withContext(Dispatchers.IO) {
+        val updateManagerOn = DlcConfig.isUpdateManagerOn()
+        val selfUpdateOn = DlcConfig.isSelfUpdateAutoCheckOn()
+        val root = DlcPaths.dlcRoot()
+        if (!DlcStartupRequirements.usesEarlyInstallation()) {
+            DlcModpackAutoUpdater.awaitIfConfigured(false) { LOGGER.info("[dlc-manager] {}", it) }
         }
+        val selfUpdate = if (selfUpdateOn) async { checkSelfUpdate() } else null
+        val pack = checkModpackUpdate(DlcUpdateVersion.load(root))
+        val changelog = if (updateManagerOn) pendingChangelog(root) else null
+        val update = if (updateManagerOn && !DlcUpdateClient.isPrompted()) checkLocalUpdate() else null
+        val start = TimeSource.Monotonic.markNow()
+        val missing = DlcRequiredManager.collectMissingDownloadsForPrompt()
+        LOGGER.info(
+            "[dlc-manager] required check done: hasRequired={}, missingCount={}, took={}ms",
+            missing.isNotEmpty(), missing.size, start.elapsedNow().inWholeMilliseconds,
+        )
+        val required = if (missing.isEmpty()) null else StartupPrompt.Required(missing)
+        listOfNotNull(selfUpdate?.await(), pack, changelog, update, required)
     }
 
-    private fun wrapChangelogPrompt(fallback: Screen?, changelog: String?, changelogVersion: String?, next: Runnable): Runnable {
-        return Runnable {
-            if (changelog.isNullOrBlank() || changelogVersion.isNullOrBlank()) {
-                next.run()
-                return@Runnable
-            }
-            val continuation = createContinuationScreen(fallback, next)
-            Minecraft.getInstance().setScreen(
-                DlcUpdateChangelogScreen(continuation, changelog) {
-                    val root = DlcPaths.dlcRoot()
-                    val version = DlcUpdateVersion.load(root)
-                    version.setChangelogShown(changelogVersion)
-                    version.save(root)
-                    Minecraft.getInstance().setScreen(continuation)
-                },
-            )
-        }
+    private fun checkSelfUpdate(): StartupPrompt.SelfUpdate? {
+        val start = TimeSource.Monotonic.markNow()
+        val result = DlcSelfUpdateService.checkForUpdate()
+        val skipped = result.hasUpdate && DlcSelfUpdateService.isPromptSkippedForUpdate(result)
+        val show = result.hasUpdate && !skipped
+        LOGGER.info(
+            "[dlc-manager] self update check done: hasUpdate={}, promptSkipped={}, took={}ms",
+            show, skipped, start.elapsedNow().inWholeMilliseconds,
+        )
+        return if (show) StartupPrompt.SelfUpdate(result) else null
     }
 
-    private fun wrapUpdatePrompt(fallback: Screen?, result: UpdateCheckResult?, next: Runnable): Runnable {
-        return Runnable {
-            if (result == null || !result.hasUpdates()) {
-                next.run()
-                return@Runnable
-            }
-            DlcUpdateClient.markPrompted()
-            val continuation = createContinuationScreen(fallback, next)
-            Minecraft.getInstance().setScreen(DlcUpdatePromptScreen(continuation, result, true))
-        }
+    private suspend fun checkModpackUpdate(version: DlcUpdateVersion): StartupPrompt.Modpack? {
+        val repoUrl = DlcConfig.getUpdateGitRepoUrl().takeIf { it.isNotBlank() } ?: return null
+        val start = TimeSource.Monotonic.markNow()
+        val side = DlcPackReleaseUpdateService.Side.CLIENT
+        val result = DlcPackReleaseUpdateService.checkForUpdates(
+            DlcConfig.getModpackUrl(), repoUrl, version.base?.takeIf { it.isNotBlank() } ?: "1.0.0",
+            version.dlc?.takeIf { it.isNotBlank() }, side,
+        )
+        val available = result.hasUpdate
+        val skipped = available && DlcPackReleaseUpdateService.isPromptSkippedForUpdate(result, side)
+        val downloaded = available && DlcPackReleaseUpdateService.hasDownloadedClientPackages(result)
+        val show = available && !downloaded && !skipped
+        LOGGER.info(
+            "[dlc-manager] pack update check done: hasUpdate={}, alreadyDownloaded={}, promptSkipped={}, took={}ms",
+            show, downloaded, skipped, start.elapsedNow().inWholeMilliseconds,
+        )
+        return if (show) StartupPrompt.Modpack(result) else null
     }
 
-    private fun wrapRequiredPrompt(fallback: Screen?, missing: List<DlcRequiredEntry>?, next: Runnable): Runnable {
-        return Runnable {
-            if (missing.isNullOrEmpty()) {
-                next.run()
-                return@Runnable
-            }
-            DlcRequiredManager.markPrompted()
-            val continuation = createContinuationScreen(fallback, next)
-            Minecraft.getInstance().setScreen(DlcRequiredDownloadScreen(continuation, missing))
+    private fun pendingChangelog(root: Path): StartupPrompt.Changelog? {
+        val version = DlcUpdateVersion.load(root)
+        val base = version.base
+        val dlc = version.dlc
+        val previous = version.changelogShown?.takeIf { it.isNotBlank() } ?: return null
+        val shown = if (isPairMarker(previous)) previous else composeChangelogMarker(base, previous).also {
+            version.changelogShown = it
+            version.save(root)
         }
+        val marker = composeChangelogMarker(base, dlc)
+        if (dlc.isNullOrBlank() || isSameChangelogMarker(shown, marker, dlc)) return null
+        val pending = collectPendingChangelogMeta(shown, marker, base, dlc)
+        if (pending.isEmpty()) return null
+        val text = buildPendingChangelogText(pending, DlcPlatformServices.languageCode())
+        return if (text.isBlank()) null else StartupPrompt.Changelog(text, marker)
     }
 
-    private fun createContinuationScreen(fallback: Screen?, next: Runnable): Screen {
-        return object : Screen(DlcTextCompat.empty()) {
+    private fun checkLocalUpdate(): StartupPrompt.Update? {
+        val start = TimeSource.Monotonic.markNow()
+        val result = DlcUpdateService.checkForUpdates()
+        val available = result.hasUpdates()
+        val skipped = available && DlcUpdateService.isPromptSkippedForUpdate(result)
+        val show = available && !skipped
+        LOGGER.info(
+            "[dlc-manager] update check done: hasUpdate={}, count={}, promptSkipped={}, took={}ms",
+            show, result.updates.size, skipped, start.elapsedNow().inWholeMilliseconds,
+        )
+        return if (show) StartupPrompt.Update(result) else null
+    }
+
+    private fun showStartupPrompts(fallback: Screen?, prompts: Iterator<StartupPrompt>) {
+        if (!prompts.hasNext()) {
+            DlcNoticeManager.showFromTitle(fallback)
+            return
+        }
+        val continuation = object : Screen(DlcTextCompat.empty()) {
             private var started = false
 
             override fun init() {
                 if (started) return
                 started = true
-                val minecraft = Minecraft.getInstance()
-                next.run()
-                if (minecraft.screen === this) {
-                    minecraft.setScreen(fallback)
-                }
+                val client = Minecraft.getInstance()
+                showStartupPrompts(fallback, prompts)
+                if (client.screen === this) client.setScreen(fallback)
             }
 
-            override fun shouldCloseOnEsc(): Boolean {
-                return false
+            override fun shouldCloseOnEsc() = false
+        }
+        val next = when (val prompt = prompts.next()) {
+            is StartupPrompt.SelfUpdate -> DlcSelfUpdateScreen(continuation, prompt.result, true)
+            is StartupPrompt.Modpack -> DlcModpackUpdateScreen(continuation, prompt.result, allowSkipThisUpdate = true)
+            is StartupPrompt.Changelog -> DlcUpdateChangelogScreen(continuation, prompt.text) {
+                val root = DlcPaths.dlcRoot()
+                DlcUpdateVersion.load(root).apply {
+                    changelogShown = prompt.marker
+                    save(root)
+                }
+                Minecraft.getInstance().setScreen(continuation)
+            }
+            is StartupPrompt.Update -> {
+                DlcUpdateClient.markPrompted()
+                DlcUpdatePromptScreen(continuation, prompt.result, true)
+            }
+            is StartupPrompt.Required -> {
+                DlcRequiredManager.markPrompted()
+                DlcRequiredDownloadScreen(continuation, prompt.missing)
             }
         }
+        Minecraft.getInstance().setScreen(next)
     }
 
     private fun collectPendingChangelogMeta(
@@ -962,7 +807,7 @@ object DlcClientRuntime {
         }
         if (isPairMarker(shown) && shownBase == currentBase && shownDlc == currentDlc) {
             val latest = DlcUpdateService.loadMetaForVersion(currentBase, currentDlc) ?: return listOf()
-            val fromMarker = composeChangelogMarker(latest.getBaseOld(), latest.getDlcOld())
+            val fromMarker = composeChangelogMarker(latest.baseOld, latest.dlcOld)
             val toMarker = composeChangelogMarker(resolveMetaTargetBase(latest), resolveMetaTargetDlc(latest))
             return if (fromMarker == shown && toMarker == currentMarker.trim()) {
                 listOf(latest)
@@ -970,8 +815,8 @@ object DlcClientRuntime {
                 listOf()
             }
         }
-        val reverse = ArrayList<DlcUpdateMeta>()
-        val visited = HashSet<String>()
+        val history = ArrayDeque<DlcUpdateMeta>()
+        val visited = mutableSetOf<String>()
         var cursorBase = currentBase
         var cursorDlc = currentDlc
         val pairShown = isPairMarker(shown)
@@ -986,35 +831,27 @@ object DlcClientRuntime {
             val newDlc = resolveMetaTargetDlc(meta)
             if (oldBase.isBlank() || oldDlc.isBlank() || newBase.isBlank() || newDlc.isBlank()) break
             if (cursorBase != newBase || cursorDlc != newDlc) break
-            reverse.add(meta)
+            history.addFirst(meta)
             cursorBase = oldBase
             cursorDlc = oldDlc
         }
-        if (reverse.isEmpty()) return listOf()
         val reached = if (pairShown) shownBase == cursorBase && shownDlc == cursorDlc else shownDlc == cursorDlc
-        if (!reached) return listOf()
-        Collections.reverse(reverse)
-        return reverse
+        return if (reached) history else emptyList()
     }
 
-    private fun buildPendingChangelogText(metas: List<DlcUpdateMeta>?, lang: String?): String {
-        if (metas.isNullOrEmpty()) return ""
-        val builder = StringBuilder()
+    private fun buildPendingChangelogText(metas: List<DlcUpdateMeta>, lang: String?): String = buildString {
         for (meta in metas) {
             val log = meta.resolveChangelog(lang)
             if (log.isBlank()) continue
-            if (builder.isNotEmpty()) {
-                builder.append("\n\n")
-            }
-            val fromMarker = composeChangelogMarker(meta.getBaseOld(), meta.getDlcOld())
+            if (isNotEmpty()) append("\n\n")
+            val fromMarker = composeChangelogMarker(meta.baseOld, meta.dlcOld)
             val toMarker = composeChangelogMarker(resolveMetaTargetBase(meta), resolveMetaTargetDlc(meta))
-            builder.append(fromMarker)
+            append(fromMarker)
             if (fromMarker != toMarker) {
-                builder.append(" -> ").append(toMarker)
+                append(" -> ").append(toMarker)
             }
-            builder.append("\n").append(log.trim())
+            appendLine().append(log.trim())
         }
-        return builder.toString()
     }
 
     private fun isSameChangelogMarker(shown: String?, currentMarker: String?, currentDlc: String?): Boolean {
@@ -1055,12 +892,12 @@ object DlcClientRuntime {
     }
 
     private fun resolveMetaSourceDlc(meta: DlcUpdateMeta?): String {
-        return safeVersion(meta?.getDlcOld())
+        return safeVersion(meta?.dlcOld)
     }
 
     private fun resolveMetaTargetDlc(meta: DlcUpdateMeta?): String {
         if (meta == null) return safeVersion(null)
-        val dlcNew = meta.getDlcNew()
+        val dlcNew = meta.dlcNew
         if (dlcNew.isNullOrBlank()) {
             return resolveMetaSourceDlc(meta)
         }
@@ -1068,12 +905,12 @@ object DlcClientRuntime {
     }
 
     private fun resolveMetaSourceBase(meta: DlcUpdateMeta?): String {
-        return safeVersion(meta?.getBaseOld())
+        return safeVersion(meta?.baseOld)
     }
 
     private fun resolveMetaTargetBase(meta: DlcUpdateMeta?): String {
         if (meta == null) return safeVersion(null)
-        val baseNew = meta.getBaseNew()
+        val baseNew = meta.baseNew
         if (baseNew.isNullOrBlank()) {
             return resolveMetaSourceBase(meta)
         }
@@ -1084,12 +921,10 @@ object DlcClientRuntime {
         return if (value.isNullOrBlank()) "1.0.0" else value.trim()
     }
 
-    @JvmStatic
     fun syncEnabledResourcePacks() {
         syncResourcePacks(true, "startup")
     }
 
-    @JvmStatic
     fun syncResourcePacks(triggerReload: Boolean, source: String?): Boolean {
         val minecraft = minecraftOrNull() ?: return false
         val eventSource = if (source.isNullOrBlank()) "api" else source
@@ -1164,11 +999,10 @@ object DlcClientRuntime {
 
     private fun isMatchingPackId(id: String?, fileName: String?): Boolean {
         if (id.isNullOrBlank() || fileName.isNullOrBlank()) return false
-        val fileId = "file/$fileName"
-        return id == fileId || id == fileName || id.endsWith("/$fileName") || id.endsWith(fileName)
+        return id.endsWith(fileName)
     }
 
-    private fun createEntryFromServer(data: ServerData): DlcServerEntry? {
+    private fun createEntryFromServer(data: ServerData): DlcServerEntry {
         val entry = DlcServerEntry()
         entry.name = data.name
         //? if >=26.1 {
@@ -1203,52 +1037,6 @@ object DlcClientRuntime {
         return value.toIntOrNull()?.takeIf { it in 1..65535 } ?: fallback
     }
 
-    private fun fetchServerInfo(entry: DlcServerEntry?): DlcServerInfo? {
-        return try {
-            DlcServerConnection.fetchServerInfo(entry, 5000, currentPlayerName(), currentPlayerUuid())
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    private fun updateTitleNoticeText(config: DlcNoticeConfig, lang: String?) {
-        val langKey = lang ?: ""
-        if (langKey != titleNoticeLang) {
-            titleNoticeLang = langKey
-            titleNoticeTitle = config.getTitle().resolve(langKey)
-            titleNoticeSubheadEnabled = config.getSubhead().enabled
-            titleNoticeSubhead = config.getSubhead().text.resolve(langKey)
-            titleNoticeText = ""
-            titleNoticeLoading = false
-            titleNoticeFuture = null
-            titleNoticeScrollOffset = 0
-            titleNoticeDraggingScrollbar = false
-            val url = config.getContentUrl(langKey)
-            if (url.isBlank()) {
-                titleNoticeText = config.getContents().resolve(langKey)
-            } else {
-                titleNoticeLoading = true
-                val fallback = config.getContents().resolve(langKey)
-                titleNoticeFuture = CompletableFuture.supplyAsync {
-                    val remote = config.resolveContents(langKey)
-                    if (remote.isNullOrBlank()) fallback else remote
-                }
-            }
-        }
-        val future = titleNoticeFuture
-        if (titleNoticeLoading && future != null && future.isDone) {
-            val fallback = config.getContents().resolve(titleNoticeLang)
-            titleNoticeText = try {
-                val resolved = future.getNow(fallback)
-                if (resolved.isNullOrBlank()) fallback else resolved
-            } catch (_: Exception) {
-                fallback
-            }
-            titleNoticeLoading = false
-            titleNoticeFuture = null
-        }
-    }
-
     private fun currentPlayerName(): String? {
         val minecraft = Minecraft.getInstance()
         val profile = minecraft.player?.gameProfile
@@ -1268,96 +1056,41 @@ object DlcClientRuntime {
         return DlcPlatformServices.playerUuid()
     }
 
-    private fun findEntryByKey(key: String?): DlcServerEntry? {
-        if (key == null) return null
-        for (entry in DlcServerList.getEntries()) {
-            if (key == entry.getKey()) {
-                return entry
-            }
-        }
-        return null
-    }
-
-    private fun saveEntryToList(entry: DlcServerEntry) {
-        DlcServerList.load()
-        val list = ArrayList(DlcServerList.getEntries())
-        var found = false
-        for (i in list.indices) {
-            val existing = list[i]
-            if (entry.getKey() == existing.getKey()) {
-                existing.password = entry.password
-                if (!entry.name.isNullOrBlank()) {
-                    existing.name = entry.name
-                }
-                found = true
-                break
-            }
-        }
-        if (!found) {
-            list.add(entry)
-        }
-        DlcServerList.setEntries(list)
-        DlcServerList.setLastSelectedKey(entry.getKey())
-        DlcServerList.save()
-    }
-
     private fun resolvePackId(repo: PackRepository, fileName: String): String? {
         val fileId = "file/$fileName"
-        if (repo.isAvailable(fileId)) return fileId
-        if (repo.isAvailable(fileName)) return fileName
-        for (id in repo.availableIds) {
-            if (id.endsWith("/$fileName") || id.endsWith(fileName)) {
-                return id
-            }
+        return when {
+            repo.isAvailable(fileId) -> fileId
+            repo.isAvailable(fileName) -> fileName
+            else -> repo.availableIds.firstOrNull { it.endsWith(fileName) }
         }
-        return null
     }
 
-    private fun isPackSelected(repo: PackRepository, selected: Set<String>, fileName: String): Boolean {
-        val fileId = "file/$fileName"
-        for (id in selected) {
-            if (!repo.isAvailable(id)) continue
-            if (id == fileId || id == fileName || id.endsWith("/$fileName") || id.endsWith(fileName)) {
-                return true
-            }
-        }
-        return false
-    }
+    private fun isPackSelected(repo: PackRepository, selected: Set<String>, fileName: String): Boolean =
+        selected.any { repo.isAvailable(it) && it.endsWith(fileName) }
 
-    private fun ensurePackArchiveRoot(dlcRoot: Path?) {
-        if (dlcRoot == null) {
-            return
-        }
+    private fun ensurePackArchiveRoot(dlcRoot: Path) {
         try {
-            Files.createDirectories(dlcRoot.resolve("pack"))
+            dlcRoot.resolve("pack").createDirectories()
         } catch (_: IOException) {
         }
     }
 
-    @Throws(IOException::class)
+    @OptIn(ExperimentalPathApi::class)
     private fun copyRecursive(source: Path, target: Path) {
-        if (Files.isDirectory(source)) {
-            Files.walkFileTree(
-                source,
-                object : SimpleFileVisitor<Path>() {
-                    @Throws(IOException::class)
-                    override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
-                        val relative = source.relativize(dir)
-                        Files.createDirectories(target.resolve(relative))
-                        return FileVisitResult.CONTINUE
-                    }
-
-                    @Throws(IOException::class)
-                    override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
-                        val relative = source.relativize(file)
-                        Files.copy(file, target.resolve(relative), StandardCopyOption.REPLACE_EXISTING)
-                        return FileVisitResult.CONTINUE
-                    }
-                },
-            )
-        } else {
-            Files.createDirectories(target.parent)
-            Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING)
+        if (!source.isDirectory()) {
+            target.parent.createDirectories()
+            source.copyTo(target, overwrite = true)
+            return
+        }
+        source.visitFileTree {
+            onPreVisitDirectory { dir, _ ->
+                target.resolve(source.relativize(dir)).createDirectories()
+                FileVisitResult.CONTINUE
+            }
+            onVisitFile { file, _ ->
+                file.copyTo(target.resolve(source.relativize(file)), overwrite = true)
+                FileVisitResult.CONTINUE
+            }
         }
     }
 

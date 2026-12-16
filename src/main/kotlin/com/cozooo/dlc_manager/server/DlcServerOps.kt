@@ -1,22 +1,23 @@
 package com.cozooo.dlc_manager.server
 
 import com.cozooo.dlc_manager.core.DlcTmpPaths
+import com.cozooo.dlc_manager.core.copyTreeTo
+import com.cozooo.dlc_manager.core.deleteTree
+import com.cozooo.dlc_manager.core.ensureParentDirectories
 import java.io.BufferedWriter
 import java.io.IOException
-import java.nio.charset.StandardCharsets
-import java.nio.file.FileVisitResult
-import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.SimpleFileVisitor
-import java.nio.file.StandardCopyOption
-import java.nio.file.attribute.BasicFileAttributes
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
+import kotlin.io.path.bufferedWriter
+import kotlin.io.path.copyTo
+import kotlin.io.path.createDirectories
+import kotlin.io.path.exists
+import kotlin.io.path.isDirectory
 
 object DlcServerOps {
     private val stampFormat: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss_SSS")
 
-    @JvmStatic
     fun begin(dlcRoot: Path?, gameDir: Path?, name: String?): ServerOpContext {
         val stamp = LocalDateTime.now().format(stampFormat)
         val safeName = if (name == null || name.isBlank()) "op" else name.replace(Regex("[^a-zA-Z0-9_-]"), "_")
@@ -24,7 +25,7 @@ object DlcServerOps {
         val backup = root.resolve("backup")
         val logPath = root.resolve("log.txt")
         try {
-            Files.createDirectories(backup)
+            backup.createDirectories()
         } catch (_: IOException) {
         }
         return ServerOpContext(root, backup, logPath, gameDir)
@@ -48,8 +49,8 @@ object DlcServerOps {
             }
             try {
                 if (writer == null) {
-                    Files.createDirectories(logPath.parent)
-                    writer = Files.newBufferedWriter(logPath, StandardCharsets.UTF_8)
+                    logPath.ensureParentDirectories()
+                    writer = logPath.bufferedWriter()
                 }
                 writer!!.write(message)
                 writer!!.newLine()
@@ -59,16 +60,16 @@ object DlcServerOps {
         }
 
         fun backupIfExists(target: Path?) {
-            if (target == null || !Files.exists(target)) {
+            if (target == null || !target.exists()) {
                 return
             }
             val backupPath = resolveBackupPath(target) ?: return
             try {
-                if (Files.isDirectory(target)) {
+                if (target.isDirectory()) {
                     copyRecursive(target, backupPath)
                 } else {
-                    Files.createDirectories(backupPath.parent)
-                    Files.copy(target, backupPath, StandardCopyOption.REPLACE_EXISTING)
+                    backupPath.ensureParentDirectories()
+                    target.copyTo(backupPath, overwrite = true)
                 }
                 log("BACKUP ${displayPath(target)}")
             } catch (_: IOException) {
@@ -76,23 +77,11 @@ object DlcServerOps {
         }
 
         fun deleteRecursive(target: Path?) {
-            if (target == null || !Files.exists(target)) {
+            if (target == null || !target.exists()) {
                 return
             }
             try {
-                Files.walkFileTree(target, object : SimpleFileVisitor<Path>() {
-                    @Throws(IOException::class)
-                    override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
-                        Files.deleteIfExists(file)
-                        return FileVisitResult.CONTINUE
-                    }
-
-                    @Throws(IOException::class)
-                    override fun postVisitDirectory(dir: Path, exc: IOException?): FileVisitResult {
-                        Files.deleteIfExists(dir)
-                        return FileVisitResult.CONTINUE
-                    }
-                })
+                target.deleteTree()
                 log("DELETE ${displayPath(target)}")
             } catch (_: IOException) {
             }
@@ -138,25 +127,8 @@ object DlcServerOps {
         }
     }
 
-    @JvmStatic
     @Throws(IOException::class)
     fun copyRecursive(source: Path, target: Path) {
-        Files.walkFileTree(source, object : SimpleFileVisitor<Path>() {
-            @Throws(IOException::class)
-            override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
-                val relative = source.relativize(dir)
-                Files.createDirectories(target.resolve(relative))
-                return FileVisitResult.CONTINUE
-            }
-
-            @Throws(IOException::class)
-            override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
-                val relative = source.relativize(file)
-                val dest = target.resolve(relative)
-                Files.createDirectories(dest.parent)
-                Files.copy(file, dest, StandardCopyOption.REPLACE_EXISTING)
-                return FileVisitResult.CONTINUE
-            }
-        })
+        source.copyTreeTo(target, replaceExisting = true)
     }
 }

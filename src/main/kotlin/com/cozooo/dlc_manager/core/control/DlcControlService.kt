@@ -141,9 +141,9 @@ object DlcControlService {
         val dlcRoot = DlcConfig.getDlcRoot()
         val version = DlcUpdateVersion.load(dlcRoot)
         return DlcVersionView(
-            blank(version.getBase()),
-            blank(version.getVersion()),
-            blank(version.getDlc()),
+            blank(version.base),
+            blank(version.version),
+            blank(version.dlc),
             blank(DlcServerService.getServerVersionLabel()),
             blank(DlcPlatformServices.modVersion("dlc_manager")),
             blank(DlcPlatformServices.mcVersion()),
@@ -215,7 +215,7 @@ object DlcControlService {
         val lang = DlcPlatformServices.languageCode()
         return DlcPresetRuntimeState.getPresets()
             .filterNotNull()
-            .filter { !it.getId().isNullOrBlank() }
+            .filter { !it.id.isNullOrBlank() }
             .map { toPresetView(it, lang) }
     }
 
@@ -276,8 +276,8 @@ object DlcControlService {
         }
         val suggestions = LinkedHashSet<String>()
         for (entry in DlcPresetRuntimeState.getPresets()) {
-            val entryId = blank(entry.getId())
-            val fileName = blank(entry.getFileName())
+            val entryId = blank(entry.id)
+            val fileName = blank(entry.fileName)
             if (entryId.isNotBlank()) {
                 suggestions.add(entryId)
             } else if (fileName.isNotBlank()) {
@@ -837,8 +837,8 @@ object DlcControlService {
         }
         val entry = resolvePresetEntry(ref?.trim() ?: "")
             ?: return errorAction("unknown_preset", "Unknown DLC preset: ${blank(ref)}", enabled, emptyList(), emptyList(), listOf(blank(ref)), emptyList())
-        if (enabled && DlcPresetRuntimeState.isPresetBlocked(entry.getId())) {
-            val blockers = DlcPresetRuntimeState.getPresetBlockerNames(entry.getId(), DlcPlatformServices.languageCode())
+        if (enabled && DlcPresetRuntimeState.isPresetBlocked(entry.id)) {
+            val blockers = DlcPresetRuntimeState.getPresetBlockerNames(entry.id, DlcPlatformServices.languageCode())
             return errorAction(
                 "preset_blocked",
                 "Preset '${entry.resolveDisplayName(DlcPlatformServices.languageCode())}' is blocked by: ${blockers.joinToString(", ")}",
@@ -850,14 +850,14 @@ object DlcControlService {
             )
         }
         scanItemsForControl()
-        val changed = DlcPresetRuntimeState.setPresetEnabled(entry.getId(), enabled)
+        val changed = DlcPresetRuntimeState.setPresetEnabled(entry.id, enabled)
         if (!changed) {
             return errorAction("preset_failed", "Failed to change preset state.", enabled, emptyList(), emptyList(), emptyList(), emptyList())
         }
-        val status = DlcPresetRuntimeState.getPresetStatus(entry.getId())
+        val status = DlcPresetRuntimeState.getPresetStatus(entry.id)
         val displayName = blank(entry.resolveDisplayName(DlcPlatformServices.languageCode()))
         DlcControlEvents.firePresetChanged(
-            entry.getId(),
+            entry.id,
             displayName,
             enabled,
             status.name.lowercase(Locale.ROOT),
@@ -865,7 +865,7 @@ object DlcControlService {
         )
         DlcClientBridge.refreshOpenScreen()
         DlcServerApi.notifyClientStateChanged()
-        val change = DlcChangeView(blank(entry.getId()), blank(entry.getId()), displayName, enabled, true, false)
+        val change = DlcChangeView(blank(entry.id), blank(entry.id), displayName, enabled, true, false)
         return DlcActionResult(true, "ok", "", enabled, listOf(change), emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), null)
     }
 
@@ -877,8 +877,8 @@ object DlcControlService {
         }
         val entry = resolvePresetEntry(ref?.trim() ?: "")
             ?: return errorAction("unknown_preset", "Unknown DLC preset: ${blank(ref)}", true, emptyList(), emptyList(), listOf(blank(ref)), emptyList())
-        val next = !DlcPresetRuntimeState.isPresetEnabled(entry.getId())
-        return setPresetEnabled(entry.getId(), next, source)
+        val next = !DlcPresetRuntimeState.isPresetEnabled(entry.id)
+        return setPresetEnabled(entry.id, next, source)
     }
 
     @JvmStatic
@@ -1126,7 +1126,7 @@ object DlcControlService {
     }
 
     private fun toPresetView(entry: DlcPresetEntry, lang: String): DlcPresetView {
-        val id = blank(entry.getId())
+        val id = blank(entry.id)
         val status = DlcPresetRuntimeState.getPresetStatus(id)
         val enabled = DlcPresetRuntimeState.isPresetEnabled(id)
         val blocked = DlcPresetRuntimeState.isPresetBlocked(id)
@@ -1140,10 +1140,10 @@ object DlcControlService {
             enabled,
             blocked,
             blockers,
-            entry.isAlarm(),
+            entry.isAlarm,
             enableIds,
             disableIds,
-            entry.getConflicts(),
+            entry.conflicts,
         )
     }
 

@@ -15,7 +15,6 @@ import com.cozooo.dlc_manager.client.pack.DlcPackUpdateCoordinator;
 import com.cozooo.dlc_manager.client.pack.DlcPackUpdateGuard;
 import com.cozooo.dlc_manager.client.update.DlcUpdateService.UpdateApplyResult;
 import com.cozooo.dlc_manager.client.update.DlcUpdateService.UpdateCheckResult;
-import com.cozooo.dlc_manager.client.update.DlcUpdateService.UpdateRollbackResult;
 import com.cozooo.dlc_manager.client.selfupdate.DlcSelfUpdateService;
 import com.cozooo.dlc_manager.client.remote.DlcRemoteEntry;
 import com.cozooo.dlc_manager.client.remote.DlcRemoteManager;
@@ -32,6 +31,9 @@ import net.minecraft.network.chat.Component;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 public class DlcUpdateManagerScreen extends DlcUpdatePageScreen {
     private final Screen parent;
@@ -50,7 +52,6 @@ public class DlcUpdateManagerScreen extends DlcUpdatePageScreen {
     private String baseVersion;
     private String rollbackFrom;
     private boolean rolledBackMode;
-    private UpdateCheckResult updateCheck;
     private boolean hasVisibleUpdates;
     private String updateStatus = "";
     private boolean applyingUpdates;
@@ -60,22 +61,64 @@ public class DlcUpdateManagerScreen extends DlcUpdatePageScreen {
         this.parent = parent;
     }
 
-    private void initControls() {
-        refreshData();
+    private record Overview(DlcUpdateRuntime.ClientUpdateSnapshot snapshot, DlcUpdateRowPlanner.PlanResult plan) {}
+    private record Imported(DlcUpdateService.LocalImport result, UpdateCheckResult check) {}
+
+    private boolean preparing;
+    private boolean loading;
+    private boolean loadFailed;
+    private boolean dirty;
+    private int checkId;
+
+    @Override public void removed() {
+        checkId++;
+        if (selfUpdateButton != null) selfUpdateButton.active = hasPackUpdateRepoConfigured();
+        super.removed();
+    }
+
+    private <T> void prepare(Supplier<T> task, Consumer<T> complete) {
+        if (preparing || applyingUpdates) return;
+        checkId++;
+        preparing = true;
+        dirty = true;
+        CompletableFuture.supplyAsync(task).whenCompleteAsync((result, error) -> {
+            preparing = false;
+            dirty = true;
+            if (Minecraft.getInstance().screen != this) return;
+            if (error != null) {
+                if (loading) {
+                    loading = false;
+                    loadFailed = true;
+                } else {
+                    Minecraft.getInstance().setScreen(new DlcUpdateResultScreen(this, false, DlcTextCompat.translatable("dlc_manager.update.failed")));
+                }
+                return;
+            }
+            complete.accept(result);
+        }, Minecraft.getInstance());
     }
 
     public void refreshData() {
-        DlcUpdateRuntime.ClientUpdateSnapshot snapshot = DlcUpdateRuntime.loadClientSnapshot(DlcPaths.dlcRoot());
+        if (preparing || applyingUpdates) return;
+        controlsReady = true;
+        loading = true;
+        loadFailed = false;
+        prepare(() -> {
+            var snapshot = DlcUpdateRuntime.loadClientSnapshot(DlcPaths.dlcRoot());
+            var plan = DlcUpdateRowPlanner.planClientRows(snapshot.history, DlcSelfUpdateService.loadHistory(),
+                snapshot.updateCheck, snapshot.rolledBackMode, snapshot.baseVersion, snapshot.currentVersion);
+            return new Overview(snapshot, plan);
+        }, this::showOverview);
+    }
+
+    private void showOverview(Overview overview) {
+        loading = false;
+        var snapshot = overview.snapshot();
+        var plan = overview.plan();
         currentVersion = snapshot.currentVersion;
         baseVersion = snapshot.baseVersion;
         rollbackFrom = snapshot.rollbackFrom;
         rolledBackMode = snapshot.rolledBackMode;
-        updateCheck = snapshot.updateCheck;
-        hasVisibleUpdates = false;
-        DlcSelfUpdateService.SelfUpdateHistory selfHistory = DlcSelfUpdateService.loadHistory();
-        DlcUpdateRowPlanner.PlanResult plan = DlcUpdateRowPlanner.planClientRows(
-            snapshot.history, selfHistory, updateCheck, rolledBackMode, baseVersion, currentVersion
-        );
         List<DlcUpdateMeta> rows = new ArrayList<>(plan.rows.size());
         List<String> targets = new ArrayList<>(plan.rows.size());
         List<DlcUpdateRowPlanner.Action> actions = new ArrayList<>(plan.rows.size());
@@ -178,6 +221,8 @@ public class DlcUpdateManagerScreen extends DlcUpdatePageScreen {
 
     private String formatUpdateRowLabel(String sourceBase, String sourceDlc, String targetBase, String targetDlc,
                                         String oldDisplay, String newDisplay) {
+        if (targetBase == null || targetBase.isBlank()) targetBase = sourceBase;
+        if (targetDlc == null || targetDlc.isBlank()) targetDlc = sourceDlc;
         boolean baseChanged = !normalizeVersion(sourceBase).equals(normalizeVersion(targetBase));
         boolean dlcChanged = !normalizeVersion(sourceDlc).equals(normalizeVersion(targetDlc));
         if (baseChanged && !dlcChanged) {
@@ -203,17 +248,15 @@ public class DlcUpdateManagerScreen extends DlcUpdatePageScreen {
         setApplyingUpdates(true);
         updateStatus = DlcTextCompat.translatable("dlc_manager.update.rolling_back").getString();
         Minecraft.getInstance().setScreen(this);
-        new Thread(() -> {
-            UpdateRollbackResult result = DlcUpdateService.rollbackTo(targetVersion);
-            Minecraft.getInstance().execute(() -> {
-                setApplyingUpdates(false);
-                if (!result.isSuccess()) {
-                    Minecraft.getInstance().setScreen(new DlcUpdateResultScreen(this, false, DlcTextCompat.translatable("dlc_manager.update.rollback_failed_detail", result.getMessage())));
-                } else {
-                    Minecraft.getInstance().setScreen(new DlcUpdateResultScreen(this, true, DlcTextCompat.translatable("dlc_manager.update.rollback_success")));
-                }
-            });
-        }, "dlc-update-rollback").start();
+        CompletableFuture.supplyAsync(() -> DlcUpdateService.rollbackTo(targetVersion)).whenCompleteAsync((result, error) -> {
+            setApplyingUpdates(false);
+            if (Minecraft.getInstance().screen != this) return;
+            boolean success = result != null && result.isSuccess();
+            var message = result == null ? DlcTextCompat.translatable("dlc_manager.update.rollback_failed")
+                : success ? DlcTextCompat.translatable("dlc_manager.update.rollback_success")
+                : DlcTextCompat.translatable("dlc_manager.update.rollback_failed_detail", result.getMessage());
+            Minecraft.getInstance().setScreen(new DlcUpdateResultScreen(this, success, message));
+        }, Minecraft.getInstance());
     }
 
     private void startManagerRollback(String targetVersion) {
@@ -222,17 +265,14 @@ public class DlcUpdateManagerScreen extends DlcUpdatePageScreen {
         }
         setApplyingUpdates(true);
         updateStatus = DlcTextCompat.translatable("dlc_manager.update.rolling_back").getString();
-        new Thread(() -> {
-            boolean ok = DlcSelfUpdateService.rollbackToPrevious();
-            Minecraft.getInstance().execute(() -> {
-                setApplyingUpdates(false);
-                if (!ok) {
-                    Minecraft.getInstance().setScreen(new DlcUpdateResultScreen(this, false, DlcTextCompat.translatable("dlc_manager.update.rollback_failed")));
-                } else {
-                    Minecraft.getInstance().setScreen(new DlcUpdateResultScreen(this, true, DlcTextCompat.translatable("dlc_manager.update.rollback_success")));
-                }
-            });
-        }, "dlc-selfupdate-rollback").start();
+        Minecraft.getInstance().setScreen(this);
+        CompletableFuture.supplyAsync(DlcSelfUpdateService::rollbackToPrevious).whenCompleteAsync((ok, error) -> {
+            setApplyingUpdates(false);
+            if (Minecraft.getInstance().screen != this) return;
+            boolean success = Boolean.TRUE.equals(ok);
+            var message = DlcTextCompat.translatable(success ? "dlc_manager.update.rollback_success" : "dlc_manager.update.rollback_failed");
+            Minecraft.getInstance().setScreen(new DlcUpdateResultScreen(this, success, message));
+        }, Minecraft.getInstance());
     }
 
     private void confirmRollback(String targetVersion) {
@@ -259,56 +299,7 @@ public class DlcUpdateManagerScreen extends DlcUpdatePageScreen {
         }, title, message, DlcConfirmUtil.confirmYes(), DlcConfirmUtil.confirmNo()));
     }
 
-    private void startReupdate(String baseOld, String dlcOld, String baseNew, String dlcNew) {
-        var chain = DlcUpdateService.resolveUpdateChainTo(baseOld, dlcOld, baseNew, dlcNew, true);
-        startReupdate(baseOld, dlcOld, baseNew, dlcNew, chain, null, false);
-    }
-
-    private void startReupdate(String baseOld, String dlcOld, String baseNew, String dlcNew, List<DlcUpdatePackage> chain,
-                               DlcPackUpdateGuard.CheckResult packCheck, boolean uninstallIncompatible) {
-        if (chain == null || chain.isEmpty()) {
-            Minecraft.getInstance().setScreen(new DlcUpdateResultScreen(this, false, DlcTextCompat.translatable("dlc_manager.update.failed")));
-            return;
-        }
-        setApplyingUpdates(true);
-        new Thread(() -> {
-            DlcPackUpdateCoordinator.UpdateSession packSession = null;
-            try {
-                DlcPackUpdateCoordinator coordinator = new DlcPackUpdateCoordinator(DlcPaths.gameDir(), DlcPaths.dlcRoot());
-                if (!DlcUpdateService.willDefer(chain)) packSession = coordinator.prepareForUpdate(packCheck, uninstallIncompatible);
-                UpdateApplyResult result = DlcUpdateService.applyUpdates(chain, false, (status, value) ->
-                    Minecraft.getInstance().execute(() -> updateStatus = DlcMessageAdapter.toProgressText(status)));
-                if (result != null && result.isSuccess()) {
-                    if (packSession != null) packSession.finishAfterSuccessfulUpdate();
-                } else {
-                    if (packSession != null) packSession.restoreAfterFailedUpdate();
-                }
-                UpdateApplyResult finalResult = result;
-                Minecraft.getInstance().execute(() -> handleReupdateResult(finalResult, null));
-            } catch (Exception ex) {
-                DlcPackUpdateCoordinator.UpdateSession session = packSession;
-                if (session != null) {
-                    try {
-                        session.restoreAfterFailedUpdate();
-                    } catch (Exception restoreError) {
-                        ex.addSuppressed(restoreError);
-                    }
-                }
-                String message = ex.getMessage() == null ? "Failed to apply update" : ex.getMessage();
-                Minecraft.getInstance().execute(() -> {
-                    setApplyingUpdates(false);
-                    Minecraft.getInstance().setScreen(new DlcUpdateResultScreen(this, false, DlcTextCompat.literal(message)));
-                });
-            }
-        }, "dlc-update-reapply").start();
-    }
-
-    private void startApply(String baseOld, String dlcOld, String baseNew, String dlcNew) {
-        var chain = DlcUpdateService.resolveUpdateChainTo(baseOld, dlcOld, baseNew, dlcNew, true);
-        startApply(baseOld, dlcOld, baseNew, dlcNew, chain, null, false);
-    }
-
-    private void startApply(String baseOld, String dlcOld, String baseNew, String dlcNew, List<DlcUpdatePackage> chain,
+    private void startApply(List<DlcUpdatePackage> chain,
                             DlcPackUpdateGuard.CheckResult packCheck, boolean uninstallIncompatible) {
         if (chain == null || chain.isEmpty()) {
             Minecraft.getInstance().setScreen(new DlcUpdateResultScreen(this, false, DlcTextCompat.translatable("dlc_manager.update.failed")));
@@ -341,6 +332,7 @@ public class DlcUpdateManagerScreen extends DlcUpdatePageScreen {
                 String message = ex.getMessage() == null ? "Failed to apply update" : ex.getMessage();
                 Minecraft.getInstance().execute(() -> {
                     setApplyingUpdates(false);
+                    if (Minecraft.getInstance().screen != this) return;
                     Minecraft.getInstance().setScreen(new DlcUpdateResultScreen(this, false, DlcTextCompat.literal(message)));
                 });
             }
@@ -348,10 +340,16 @@ public class DlcUpdateManagerScreen extends DlcUpdatePageScreen {
     }
 
     private void confirmReupdate(String baseOld, String dlcOld, String baseNew, String dlcNew) {
-        String changelog = DlcUpdateService.buildChangelogText(
-            DlcUpdateService.resolveUpdateChainTo(baseOld, dlcOld, baseNew, dlcNew, true),
-            DlcPlatformServices.languageCode());
-        confirmReupdateNow(baseOld, dlcOld, baseNew, dlcNew, changelog);
+        String language = DlcPlatformServices.languageCode();
+        prepare(() -> DlcUpdateService.buildChangelogText(
+            DlcUpdateService.resolveUpdateChainTo(baseOld, dlcOld, baseNew, dlcNew, true), language),
+            changelog -> confirmReupdateNow(baseOld, dlcOld, baseNew, dlcNew, changelog));
+    }
+
+    private void prepareChain(String baseOld, String dlcOld, String baseNew, String dlcNew) {
+        Minecraft.getInstance().setScreen(this);
+        prepare(() -> DlcUpdateService.resolveUpdateChainTo(baseOld, dlcOld, baseNew, dlcNew, true), chain ->
+            DlcUpdatePackGuard.confirmBeforeUpdate(this, chain, (check, uninstall) -> startApply(chain, check, uninstall)));
     }
 
     private void confirmApply(String baseOld, String dlcOld, String baseNew, String dlcNew) {
@@ -359,9 +357,7 @@ public class DlcUpdateManagerScreen extends DlcUpdatePageScreen {
         Component message = DlcConfirmUtil.buildUpdateConfirmApplyMessage();
         Minecraft.getInstance().setScreen(new DlcConfirmScreen(accepted -> {
             if (accepted) {
-                List<DlcUpdatePackage> chain = DlcUpdateService.resolveUpdateChainTo(baseOld, dlcOld, baseNew, dlcNew, true);
-                DlcUpdatePackGuard.confirmBeforeUpdate(this, chain,
-                    (packCheck, uninstallIncompatible) -> startApply(baseOld, dlcOld, baseNew, dlcNew, chain, packCheck, uninstallIncompatible));
+                prepareChain(baseOld, dlcOld, baseNew, dlcNew);
             } else {
                 Minecraft.getInstance().setScreen(this);
             }
@@ -373,9 +369,7 @@ public class DlcUpdateManagerScreen extends DlcUpdatePageScreen {
         Component message = DlcConfirmUtil.buildUpdateConfirmReapplyMessage(baseOld, dlcOld, baseNew, dlcNew, changelog);
         Minecraft.getInstance().setScreen(new DlcConfirmScreen(accepted -> {
             if (accepted) {
-                List<DlcUpdatePackage> chain = DlcUpdateService.resolveUpdateChainTo(baseOld, dlcOld, baseNew, dlcNew, true);
-                DlcUpdatePackGuard.confirmBeforeUpdate(this, chain,
-                    (packCheck, uninstallIncompatible) -> startReupdate(baseOld, dlcOld, baseNew, dlcNew, chain, packCheck, uninstallIncompatible));
+                prepareChain(baseOld, dlcOld, baseNew, dlcNew);
             } else {
                 Minecraft.getInstance().setScreen(this);
             }
@@ -384,6 +378,7 @@ public class DlcUpdateManagerScreen extends DlcUpdatePageScreen {
 
     private void handleReupdateResult(UpdateApplyResult result, UpdateCheckResult check) {
         setApplyingUpdates(false);
+        if (Minecraft.getInstance().screen != this) return;
         if (result != null && result.isMissing()) {
             UpdateCheckResult missingCheck = check == null ? DlcUpdateService.checkForUpdates(true) : check;
             Minecraft.getInstance().setScreen(new DlcUpdateMissingScreen(this, missingCheck, result.getMissingPaths()));
@@ -441,6 +436,7 @@ public class DlcUpdateManagerScreen extends DlcUpdatePageScreen {
     }
 
     private void setApplyingUpdates(boolean applying) {
+        dirty = true;
         applyingUpdates = applying;
         if (applying) updateStatus = DlcTextCompat.translatable("dlc_manager.update.applying").getString();
         if (importButton != null) {
@@ -459,14 +455,14 @@ public class DlcUpdateManagerScreen extends DlcUpdatePageScreen {
 
     @Override
     public boolean shouldCloseOnEsc() {
-        return !applyingUpdates;
+        return !applyingUpdates && !preparing;
     }
 
     @Override protected boolean showHeaderBackButton() { return !applyingUpdates; }
 
     @Override
     public void onClose() {
-        if (!applyingUpdates) {
+        if (shouldCloseOnEsc()) {
             super.onClose();
         }
     }
@@ -476,22 +472,26 @@ public class DlcUpdateManagerScreen extends DlcUpdatePageScreen {
         if (picked == null) {
             return;
         }
-        DlcUpdateService.ImportValidationResult validation = DlcUpdateService.validateImportPackage(picked);
+        prepare(() -> {
+            var result = DlcUpdateService.importLocalPackage(picked);
+            return new Imported(result, result.imported() ? DlcUpdateService.checkForUpdates(true) : null);
+        }, this::promptImportedUpdate);
+    }
+
+    private void promptImportedUpdate(Imported imported) {
+        var localImport = imported.result();
+        var validation = localImport.validation();
         if (!validation.isValid()) {
             showToast(DlcTextCompat.translatable("dlc_manager.update.manager_title"),
                 DlcMessageAdapter.toImportValidationComponent(validation));
             return;
         }
-        if (!DlcUpdateService.importUpdatePackage(picked)) {
+        if (!localImport.imported()) {
             showToast(DlcTextCompat.translatable("dlc_manager.update.manager_title"),
                 DlcTextCompat.translatable("dlc_manager.update.dlc_root_missing"));
             return;
         }
-        promptImportedUpdate();
-    }
-
-    private void promptImportedUpdate() {
-        UpdateCheckResult check = DlcUpdateService.checkForUpdates(true);
+        UpdateCheckResult check = imported.check();
         if (check != null && check.hasUpdates()) {
             Minecraft.getInstance().setScreen(new DlcUpdatePromptScreen(this, check));
             return;
@@ -502,6 +502,7 @@ public class DlcUpdateManagerScreen extends DlcUpdatePageScreen {
     }
 
     private void checkPackUpdate() {
+        int request = ++checkId;
         String repoUrl = DlcConfig.getUpdateGitRepoUrl();
         if (repoUrl == null || repoUrl.isBlank()) {
             return;
@@ -526,6 +527,7 @@ public class DlcUpdateManagerScreen extends DlcUpdatePageScreen {
             }
             DlcPackReleaseUpdateService.CheckResult finalResult = result;
             Minecraft.getInstance().execute(() -> {
+                if (request != checkId || Minecraft.getInstance().screen != this) return;
                 if (selfUpdateButton != null) {
                     selfUpdateButton.active = true;
                 }
@@ -555,11 +557,17 @@ public class DlcUpdateManagerScreen extends DlcUpdatePageScreen {
     }
 
     private boolean controlsReady;
-    private int pageRevision;
     @Override protected void buildPage() {
-        if (!controlsReady) { controlsReady = true; initControls(); }
-        pageRevision = java.util.Objects.hash(history, rollbackButtons, applyingUpdates);
-
+        if (!controlsReady || (loading && !preparing)) refreshData();
+        dirty = false;
+        if (loading || loadFailed) {
+            if (loadFailed) action(content, tr("dlc_manager.server.files_refresh"), this::refreshData);
+            status(tr(loading ? "dlc_manager.server.update_checking" : "dlc_manager.server.update_failed"));
+            return;
+        }
+        status("");
+        importButton.active = urlButton.active = !preparing && !applyingUpdates;
+        selfUpdateButton.active = importButton.active && hasPackUpdateRepoConfigured();
         if (applyingUpdates) {
             renderExecution(() -> updateStatus, normalizeVersion(baseVersion), normalizeVersion(currentVersion));
             return;
@@ -576,14 +584,19 @@ public class DlcUpdateManagerScreen extends DlcUpdatePageScreen {
                 label = tr("dlc_manager.update.manager_prefix") + (label.startsWith(prefix) ? label.substring(prefix.length()) : label);
             }
             var model = i < rollbackButtons.size() ? rollbackButtons.get(i) : null;
-            if (model != null) { model.visible = rowActions.get(i) != DlcUpdateRowPlanner.Action.NONE; model.active = model.visible && !applyingUpdates; }
+            if (model != null) { model.visible = rowActions.get(i) != DlcUpdateRowPlanner.Action.NONE; model.active = model.visible && !applyingUpdates && !preparing; }
             updates.add(new UpdateRow(label, rowActions.get(i) == DlcUpdateRowPlanner.Action.REUPDATE ? tr("dlc_manager.update.rolled_back") : null,
                     meta.resolveChangelog(DlcPlatformServices.languageCode()), model,
                     rowTypes.get(i) == DlcUpdateRowPlanner.Type.MANAGER || applyingUpdates ? null : () -> {
+                        if (preparing) return;
                         String base = meta.getBaseNew() == null || meta.getBaseNew().isBlank() ? meta.getBaseOld() : meta.getBaseNew();
                         String dlc = meta.getDlcNew() == null || meta.getDlcNew().isBlank() ? meta.getDlcOld() : meta.getDlcNew();
-                        Minecraft.getInstance().setScreen(new DlcWorldBackupScreen(this,
-                            DlcUpdateService.resolveMetaRootByPair(DlcPaths.dlcRoot(), base, dlc)));
+                        Path root = DlcUpdateService.resolveMetaRootByPair(DlcPaths.dlcRoot(), base, dlc);
+                        if (root == null) {
+                            showToast(getTitle(), DlcTextCompat.translatable("dlc_manager.update.dlc_root_missing"));
+                        } else {
+                            Minecraft.getInstance().setScreen(new DlcWorldBackupScreen(this, root));
+                        }
                     }));
         }
         renderUpdates(list, updates, true);
@@ -591,8 +604,7 @@ public class DlcUpdateManagerScreen extends DlcUpdatePageScreen {
 
     }
     @Override protected void updatePage() {
-
-        if (pageRevision != java.util.Objects.hash(history, rollbackButtons, applyingUpdates)) refreshPage();
+        if (dirty) refreshPage();
     }
 
 }

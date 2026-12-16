@@ -4,7 +4,6 @@ object DlcRequiredRuntimeState {
     private val baseline = HashMap<String, Boolean>()
     private val override = HashMap<String, Boolean>()
 
-    @JvmStatic
     fun getBaseline(identifier: String?, current: Boolean): Boolean {
         if (identifier.isNullOrBlank()) {
             return current
@@ -13,7 +12,6 @@ object DlcRequiredRuntimeState {
         return baseline.getOrDefault(identifier, current)
     }
 
-    @JvmStatic
     fun getOverride(identifier: String?): Boolean? {
         if (identifier.isNullOrBlank()) {
             return null
@@ -21,7 +19,6 @@ object DlcRequiredRuntimeState {
         return override[identifier]
     }
 
-    @JvmStatic
     fun setOverride(identifier: String?, value: Boolean?) {
         if (identifier.isNullOrBlank()) {
             return
@@ -33,19 +30,16 @@ object DlcRequiredRuntimeState {
         }
     }
 
-    @JvmStatic
     fun isPending(identifier: String?, baseline: Boolean): Boolean {
         val override = getOverride(identifier)
         return override != null && override != baseline
     }
 
-    @JvmStatic
     fun getDesired(identifier: String?, current: Boolean): Boolean {
         val override = getOverride(identifier)
         return override ?: current
     }
 
-    @JvmStatic
     fun hasPendingChanges(): Boolean {
         for ((id, override) in override) {
             val base = baseline[id]

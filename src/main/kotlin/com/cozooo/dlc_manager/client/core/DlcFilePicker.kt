@@ -10,10 +10,8 @@ import java.nio.file.Files
 import java.nio.file.Path
 
 object DlcFilePicker {
-    @JvmStatic
     fun pickUpdateZip(title: String?): Path? = pickArchive(title, false)
 
-    @JvmStatic
     fun pickPackArchive(title: String?): Path? = pickArchive(title, true)
 
     private fun pickArchive(title: String?, pack: Boolean): Path? {
@@ -52,7 +50,6 @@ object DlcFilePicker {
         }
     }
 
-    @JvmStatic
     fun pickAnyFile(title: String?): Path? {
         return try {
             val osName = System.getProperty("os.name", "").lowercase()
@@ -78,7 +75,6 @@ object DlcFilePicker {
         }
     }
 
-    @JvmStatic
     fun pickAnyFile(defaultDir: Path?, title: String?): Path? {
         return try {
             val osName = System.getProperty("os.name", "").lowercase()
@@ -105,7 +101,6 @@ object DlcFilePicker {
         }
     }
 
-    @JvmStatic
     fun pickSaveFile(title: String?, suggestedName: String?): Path? {
         return try {
             val osName = System.getProperty("os.name", "").lowercase()
@@ -131,7 +126,6 @@ object DlcFilePicker {
         }
     }
 
-    @JvmStatic
     fun pickFolder(title: String?): Path? {
         return try {
             val osName = System.getProperty("os.name", "").lowercase()

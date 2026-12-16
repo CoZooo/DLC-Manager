@@ -6,7 +6,6 @@ interface DlcReturnPositionHost {
     fun rememberReturnPosition()
 
     companion object {
-        @JvmStatic
         fun remember(screen: Screen?) {
             if (screen is DlcReturnPositionHost) {
                 screen.rememberReturnPosition()

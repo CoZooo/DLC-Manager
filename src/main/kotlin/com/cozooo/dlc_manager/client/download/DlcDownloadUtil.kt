@@ -2,11 +2,12 @@ package com.cozooo.dlc_manager.client.download
 
 import java.io.IOException
 import java.net.URI
-import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
 import java.security.NoSuchAlgorithmException
 import java.util.Base64
+import java.util.HexFormat
+import kotlin.io.path.inputStream
 
 object DlcDownloadUtil {
     @JvmStatic
@@ -49,21 +50,7 @@ object DlcDownloadUtil {
     }
 
     @JvmStatic
-    fun stripQuery(name: String?): String? {
-        if (name == null) {
-            return null
-        }
-        var cleaned = name
-        val query = cleaned.indexOf('?')
-        if (query >= 0) {
-            cleaned = cleaned.substring(0, query)
-        }
-        val hash = cleaned.indexOf('#')
-        if (hash >= 0) {
-            cleaned = cleaned.substring(0, hash)
-        }
-        return cleaned
-    }
+    fun stripQuery(name: String?): String? = name?.substringBefore('?')?.substringBefore('#')
 
     @JvmStatic
     fun decodeUrlPathSegment(segment: String?): String? {
@@ -101,43 +88,51 @@ object DlcDownloadUtil {
 
     @JvmStatic
     @Throws(IOException::class)
-    fun computeHashHex(file: Path?, algorithm: String?): String? {
-        val hash = computeHashBytes(file, algorithm) ?: return null
-        val builder = StringBuilder(hash.size * 2)
-        for (byte in hash) {
-            builder.append(String.format("%02x", byte))
-        }
-        return builder.toString()
-    }
+    fun computeHashHex(file: Path?, algorithm: String?): String? =
+        computeHashBytes(file, algorithm)?.let(HexFormat.of()::formatHex)
 
     @JvmStatic
     @Throws(IOException::class)
-    fun computeMd5Base64(file: Path?): String? {
-        val hash = computeHashBytes(file, "MD5") ?: return null
-        return Base64.getEncoder().encodeToString(hash)
+    fun computeMd5Base64(file: Path?): String? =
+        computeHashBytes(file, "MD5")?.let(Base64.getEncoder()::encodeToString)
+
+    internal fun matchesContentMd5(file: Path, expected: String?): Boolean {
+        val hash = computeHashBytes(file, "MD5") ?: return false
+        return expected.equals(HexFormat.of().formatHex(hash), ignoreCase = true) ||
+            expected.equals(Base64.getEncoder().encodeToString(hash), ignoreCase = true)
     }
 
-    @Throws(IOException::class)
+    internal fun matchesHashes(file: Path, sha512: String, sha1: String): Boolean {
+        val strong = digest("SHA-512") ?: return false
+        val legacy = digest("SHA-1") ?: return false
+        file.updateDigests(strong, legacy)
+        val hex = HexFormat.of()
+        return sha512.equals(hex.formatHex(strong.digest()), ignoreCase = true) &&
+            sha1.equals(hex.formatHex(legacy.digest()), ignoreCase = true)
+    }
+
+    private fun digest(algorithm: String): MessageDigest? = try {
+        MessageDigest.getInstance(algorithm)
+    } catch (_: NoSuchAlgorithmException) {
+        null
+    }
+
     private fun computeHashBytes(file: Path?, algorithm: String?): ByteArray? {
-        if (file == null || algorithm.isNullOrBlank()) {
-            return null
-        }
-        val digest = try {
-            MessageDigest.getInstance(algorithm)
-        } catch (_: NoSuchAlgorithmException) {
-            return null
-        }
-        Files.newInputStream(file).use { input ->
-            val buffer = ByteArray(8192)
+        if (file == null || algorithm.isNullOrBlank()) return null
+        val digest = digest(algorithm) ?: return null
+        file.updateDigests(digest)
+        return digest.digest()
+    }
+
+    private fun Path.updateDigests(vararg digests: MessageDigest) {
+        inputStream().use { input ->
+            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
             while (true) {
                 val read = input.read(buffer)
-                if (read < 0) {
-                    break
-                }
-                digest.update(buffer, 0, read)
+                if (read < 0) break
+                for (digest in digests) digest.update(buffer, 0, read)
             }
         }
-        return digest.digest()
     }
 
     @JvmStatic

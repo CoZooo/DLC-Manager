@@ -1,11 +1,12 @@
 package com.cozooo.dlc_manager.client.required;
 
+import com.cozooo.dclanguage.DcArray;
+import com.cozooo.dclanguage.DcBoolean;
+import com.cozooo.dclanguage.DcObject;
+import com.cozooo.dclanguage.DcString;
+import com.cozooo.dclanguage.DcValue;
 import com.cozooo.dlc_manager.client.download.DlcDownloadCandidate;
 import com.cozooo.dlc_manager.core.DlcDcFormatUtil;
-import com.google.gson.JsonArray;
-import com.google.gson.JsonElement;
-import com.google.gson.JsonObject;
-import com.google.gson.JsonPrimitive;
 import com.cozooo.dlc_manager.core.DlcDcConfigIO;
 import java.io.IOException;
 import java.nio.file.DirectoryStream;
@@ -68,7 +69,7 @@ public final class DlcRequiredLoader {
         if (path == null) {
             return null;
         }
-        JsonObject obj = readConfigObject(path);
+        DcObject obj = readConfigObject(path);
         if (obj == null) {
             return null;
         }
@@ -79,7 +80,7 @@ public final class DlcRequiredLoader {
         return normalized.entry;
     }
 
-    private static JsonObject readConfigObject(Path path) {
+    private static DcObject readConfigObject(Path path) {
         if (path == null || path.getFileName() == null) {
             return null;
         }
@@ -116,7 +117,7 @@ public final class DlcRequiredLoader {
         return "notice".equalsIgnoreCase(DlcDcFormatUtil.stripConfigExtension(fileName));
     }
 
-    public static DlcRequiredEntry fromJsonObject(JsonObject obj, Path requiredDir, Path configPath, String defaultIdentifier) {
+    public static DlcRequiredEntry fromDcObject(DcObject obj, Path requiredDir, Path configPath, String defaultIdentifier) {
         if (obj == null) {
             return null;
         }
@@ -165,21 +166,21 @@ public final class DlcRequiredLoader {
         String applied = null;
         applied = getString(obj, "target");
         entry.setAppliedTargetRaw(applied == null ? "" : applied);
-        JsonElement unzip = DlcDcConfigIO.getIgnoreCase(obj, "unzip");
-        entry.setUnzip(unzip != null && unzip.isJsonPrimitive() && unzip.getAsJsonPrimitive().isBoolean() && unzip.getAsBoolean());
-        JsonElement depsElement = DlcDcConfigIO.getIgnoreCase(obj, "dependencies");
+        DcValue unzip = DlcDcConfigIO.getIgnoreCase(obj, "unzip");
+        entry.setUnzip(unzip instanceof DcBoolean boolVal && boolVal.value());
+        DcValue depsElement = DlcDcConfigIO.getIgnoreCase(obj, "dependencies");
         if (depsElement != null) {
             parseDependencies(depsElement, entry, requiredDir);
         }
         return entry;
     }
 
-    private static void parseDependencies(JsonElement element, DlcRequiredEntry entry, Path requiredDir) {
-        if (element == null || entry == null) {
+    private static void parseDependencies(DcValue element, DlcRequiredEntry entry, Path requiredDir) {
+        if (element == null || element.isNull() || entry == null) {
             return;
         }
-        if (element.isJsonPrimitive()) {
-            String raw = element.getAsString();
+        if (element.isScalar()) {
+            String raw = element.asString();
             if (raw != null) {
                 for (String part : raw.split(",")) {
                     String id = part == null ? "" : part.trim();
@@ -190,27 +191,25 @@ public final class DlcRequiredLoader {
             }
             return;
         }
-        if (element.isJsonArray()) {
-            JsonArray array = element.getAsJsonArray();
-            for (JsonElement value : array) {
+        if (element instanceof DcArray array) {
+            for (DcValue value : array) {
                 parseDependencyValue(null, value, entry, requiredDir);
             }
             return;
         }
-        if (element.isJsonObject()) {
-            JsonObject obj = element.getAsJsonObject();
+        if (element instanceof DcObject obj) {
             for (var e : obj.entrySet()) {
                 parseDependencyValue(e.getKey(), e.getValue(), entry, requiredDir);
             }
         }
     }
 
-    private static void parseDependencyValue(String key, JsonElement value, DlcRequiredEntry owner, Path requiredDir) {
-        if (value == null || owner == null) {
+    private static void parseDependencyValue(String key, DcValue value, DlcRequiredEntry owner, Path requiredDir) {
+        if (value == null || value.isNull() || owner == null) {
             return;
         }
-        if (value.isJsonPrimitive()) {
-            String raw = value.getAsString();
+        if (value.isScalar()) {
+            String raw = value.asString();
             if ((raw == null || raw.isBlank()) && key != null) {
                 raw = key;
             }
@@ -224,16 +223,15 @@ public final class DlcRequiredLoader {
             }
             return;
         }
-        if (!value.isJsonObject()) {
+        if (!(value instanceof DcObject obj)) {
             return;
         }
-        JsonObject obj = value.getAsJsonObject();
         String identifier = key;
         String resolved = getString(obj, "identifier");
         if (resolved != null && !resolved.isBlank()) {
             identifier = resolved;
         }
-        DlcRequiredEntry depEntry = fromJsonObject(obj, requiredDir, null, identifier);
+        DlcRequiredEntry depEntry = fromDcObject(obj, requiredDir, null, identifier);
         String depId = depEntry == null ? null : depEntry.getIdentifier();
         if (depId == null || depId.isBlank()) {
             depId = identifier;
@@ -241,26 +239,26 @@ public final class DlcRequiredLoader {
         owner.addDependency(new DlcRequiredDependency(depId, depEntry));
     }
 
-    private static List<String> getDirectUrls(JsonObject obj) {
+    private static List<String> getDirectUrls(DcObject obj) {
         if (obj == null) {
             return List.of();
         }
-        JsonElement element = DlcDcConfigIO.getIgnoreCase(obj, "directUrl");
+        DcValue element = DlcDcConfigIO.getIgnoreCase(obj, "directUrl");
         if (element == null) {
             return List.of();
         }
         List<String> urls = new ArrayList<>();
-        if (element.isJsonPrimitive()) {
-            String url = element.getAsString();
+        if (element.isScalar()) {
+            String url = element.asString();
             if (url != null && !url.isBlank()) {
                 urls.add(url.trim());
             }
             return urls;
         }
-        if (element.isJsonArray()) {
-            for (JsonElement item : element.getAsJsonArray()) {
-                if (item != null && item.isJsonPrimitive()) {
-                    String url = item.getAsString();
+        if (element instanceof DcArray array) {
+            for (DcValue item : array) {
+                if (item != null && item.isScalar()) {
+                    String url = item.asString();
                     if (url != null && !url.isBlank()) {
                         urls.add(url.trim());
                     }
@@ -270,11 +268,11 @@ public final class DlcRequiredLoader {
         return urls;
     }
 
-    private static NormalizedRequired normalizeRequiredObject(JsonObject obj, Path requiredDir, Path configPath, String defaultIdentifier) {
+    private static NormalizedRequired normalizeRequiredObject(DcObject obj, Path requiredDir, Path configPath, String defaultIdentifier) {
         if (obj == null) {
             return null;
         }
-        DlcRequiredEntry entry = fromJsonObject(obj, requiredDir, configPath, defaultIdentifier);
+        DlcRequiredEntry entry = fromDcObject(obj, requiredDir, configPath, defaultIdentifier);
         if (entry == null) {
             return null;
         }
@@ -289,34 +287,34 @@ public final class DlcRequiredLoader {
         String fileName = entry.getRequiredFileName();
         String appliedTarget = entry.getAppliedTargetRaw();
         DependencyResult deps = normalizeDependencies(DlcDcConfigIO.getIgnoreCase(obj, "dependencies"), requiredDir);
-        JsonObject ordered = new JsonObject();
-        ordered.addProperty("curseforge_projectid", curseProjectId == null ? "" : curseProjectId);
-        ordered.addProperty("curseforge_fileid", curseFileId == null ? "" : curseFileId);
-        ordered.addProperty("modrinth_projectid", modrinthProjectId == null ? "" : modrinthProjectId);
-        ordered.addProperty("modrinth_versionid", modrinthVersionId == null ? "" : modrinthVersionId);
+        DcObject ordered = new DcObject();
+        ordered.put("curseforge_projectid", curseProjectId == null ? "" : curseProjectId);
+        ordered.put("curseforge_fileid", curseFileId == null ? "" : curseFileId);
+        ordered.put("modrinth_projectid", modrinthProjectId == null ? "" : modrinthProjectId);
+        ordered.put("modrinth_versionid", modrinthVersionId == null ? "" : modrinthVersionId);
         if (directUrls.size() > 1) {
-            JsonArray urls = new JsonArray();
+            DcArray urls = new DcArray();
             for (String url : directUrls) {
                 urls.add(url);
             }
-            ordered.add("directUrl", urls);
+            ordered.put("directUrl", urls);
         } else {
-            ordered.addProperty("directUrl", directUrl == null ? "" : directUrl);
+            ordered.put("directUrl", directUrl == null ? "" : directUrl);
         }
-        ordered.addProperty("priority", priority == null || priority.isBlank() ? "curseforge" : priority);
-        ordered.addProperty("identifier", identifier == null ? "" : identifier);
+        ordered.put("priority", priority == null || priority.isBlank() ? "curseforge" : priority);
+        ordered.put("identifier", identifier == null ? "" : identifier);
         if (fileName != null && !fileName.isBlank()) {
-            ordered.addProperty("source", fileName);
+            ordered.put("source", fileName);
         }
-        ordered.addProperty("target", appliedTarget == null ? "" : appliedTarget);
-        ordered.add("dependencies", deps.element == null ? new JsonPrimitive("") : deps.element);
+        ordered.put("target", appliedTarget == null ? "" : appliedTarget);
+        ordered.put("dependencies", deps.element == null ? DcString.of("") : deps.element);
 
         for (var e : obj.entrySet()) {
             String key = e.getKey();
             if (key == null || ordered.has(key)) {
                 continue;
             }
-            ordered.add(key, e.getValue());
+            ordered.put(key, e.getValue() == null ? DcValue.nullValue() : e.getValue().deepCopy());
         }
 
         NormalizedRequired normalized = new NormalizedRequired();
@@ -327,39 +325,38 @@ public final class DlcRequiredLoader {
 
     private static final class NormalizedRequired {
         private DlcRequiredEntry entry;
-        private JsonObject ordered;
+        private DcObject ordered;
     }
 
-    private static DependencyResult normalizeDependencies(JsonElement element, Path requiredDir) {
+    private static DependencyResult normalizeDependencies(DcValue element, Path requiredDir) {
         DependencyResult result = new DependencyResult();
-        if (element == null || element.isJsonNull()) {
-            result.element = new JsonPrimitive("");
+        if (element == null || element.isNull()) {
+            result.element = DcString.of("");
             return result;
         }
-        if (element.isJsonPrimitive()) {
-            String raw = element.getAsString();
-            result.element = new JsonPrimitive(raw);
+        if (element.isScalar()) {
+            String raw = element.asString();
+            result.element = DcString.of(raw);
             result.names.addAll(splitNames(raw));
             return result;
         }
-        if (element.isJsonArray()) {
-            JsonArray array = new JsonArray();
-            for (JsonElement child : element.getAsJsonArray()) {
-                if (child == null || child.isJsonNull()) {
+        if (element instanceof DcArray sourceArray) {
+            DcArray array = new DcArray();
+            for (DcValue child : sourceArray) {
+                if (child == null || child.isNull()) {
                     continue;
                 }
-                if (child.isJsonPrimitive()) {
-                    String raw = child.getAsString();
-                    array.add(new JsonPrimitive(raw));
+                if (child.isScalar()) {
+                    String raw = child.asString();
+                    array.add(DcString.of(raw));
                     result.names.addAll(splitNames(raw));
                     continue;
                 }
-                if (child.isJsonObject()) {
-                    JsonObject obj = child.getAsJsonObject();
+                if (child instanceof DcObject obj) {
                     if (isIdentifierOnlyObject(obj)) {
                         String identifier = resolveIdentifier(obj, null);
-                        JsonObject ordered = new JsonObject();
-                        ordered.addProperty("identifier", identifier == null ? "" : identifier);
+                        DcObject ordered = new DcObject();
+                        ordered.put("identifier", identifier == null ? "" : identifier);
                         array.add(ordered);
                         if (identifier != null && !identifier.isBlank()) {
                             result.names.add(identifier);
@@ -380,19 +377,18 @@ public final class DlcRequiredLoader {
                     }
                 }
                 DependencyResult childResult = normalizeDependencies(child, requiredDir);
-                array.add(childResult.element == null ? new JsonPrimitive("") : childResult.element);
+                array.add(childResult.element == null ? DcString.of("") : childResult.element);
                 result.names.addAll(childResult.names);
                 result.entries.addAll(childResult.entries);
             }
             result.element = array;
             return result;
         }
-        if (element.isJsonObject()) {
-            JsonObject obj = element.getAsJsonObject();
+        if (element instanceof DcObject obj) {
             if (isIdentifierOnlyObject(obj)) {
                 String identifier = resolveIdentifier(obj, null);
-                JsonObject ordered = new JsonObject();
-                ordered.addProperty("identifier", identifier == null ? "" : identifier);
+                DcObject ordered = new DcObject();
+                ordered.put("identifier", identifier == null ? "" : identifier);
                 result.element = ordered;
                 if (identifier != null && !identifier.isBlank()) {
                     result.names.add(identifier);
@@ -409,39 +405,38 @@ public final class DlcRequiredLoader {
                         result.names.add(identifier);
                     }
                 } else {
-                    result.element = new JsonPrimitive("");
+                    result.element = DcString.of("");
                 }
                 return result;
             }
-            JsonObject ordered = new JsonObject();
+            DcObject ordered = new DcObject();
             for (var entry : obj.entrySet()) {
                 String key = entry.getKey();
-                JsonElement value = entry.getValue();
-                if (value == null || value.isJsonNull()) {
+                DcValue value = entry.getValue();
+                if (value == null || value.isNull()) {
                     continue;
                 }
-                if (value.isJsonPrimitive()) {
-                    if (value.getAsJsonPrimitive().isString()) {
-                        String raw = value.getAsString();
+                if (value.isScalar()) {
+                    if (value instanceof DcString) {
+                        String raw = value.asString();
                         if (raw.isBlank()) {
                             continue;
                         }
-                        JsonObject childOrdered = new JsonObject();
-                        childOrdered.addProperty("identifier", raw);
-                        ordered.add(key, childOrdered);
+                        DcObject childOrdered = new DcObject();
+                        childOrdered.put("identifier", raw);
+                        ordered.put(key, childOrdered);
                         result.names.add(raw);
                     } else {
-                        ordered.add(key, value);
+                        ordered.put(key, value.deepCopy());
                     }
                     continue;
                 }
-                if (value.isJsonObject()) {
-                    JsonObject childObj = value.getAsJsonObject();
+                if (value instanceof DcObject childObj) {
                     if (isIdentifierOnlyObject(childObj)) {
                         String identifier = resolveIdentifier(childObj, key);
-                        JsonObject childOrdered = new JsonObject();
-                        childOrdered.addProperty("identifier", identifier == null ? "" : identifier);
-                        ordered.add(key, childOrdered);
+                        DcObject childOrdered = new DcObject();
+                        childOrdered.put("identifier", identifier == null ? "" : identifier);
+                        ordered.put(key, childOrdered);
                         if (identifier != null && !identifier.isBlank()) {
                             result.names.add(identifier);
                         }
@@ -450,7 +445,7 @@ public final class DlcRequiredLoader {
                     if (isRequiredConfigObject(childObj)) {
                         NormalizedRequired normalized = normalizeRequiredObject(childObj, requiredDir, null, key);
                         if (normalized != null) {
-                            ordered.add(key, normalized.ordered);
+                            ordered.put(key, normalized.ordered);
                             result.entries.add(normalized.entry);
                             String identifier = normalized.entry.getIdentifier();
                             if (identifier != null && !identifier.isBlank()) {
@@ -460,26 +455,26 @@ public final class DlcRequiredLoader {
                         continue;
                     }
                     if (key != null && !key.isBlank()) {
-                        JsonObject childOrdered = new JsonObject();
-                        childOrdered.addProperty("identifier", key);
-                        ordered.add(key, childOrdered);
+                        DcObject childOrdered = new DcObject();
+                        childOrdered.put("identifier", key);
+                        ordered.put(key, childOrdered);
                         result.names.add(key);
                         continue;
                     }
                 }
                 DependencyResult childResult = normalizeDependencies(value, requiredDir);
-                ordered.add(key, childResult.element == null ? new JsonPrimitive("") : childResult.element);
+                ordered.put(key, childResult.element == null ? DcString.of("") : childResult.element);
                 result.names.addAll(childResult.names);
                 result.entries.addAll(childResult.entries);
             }
             result.element = ordered;
             return result;
         }
-        result.element = new JsonPrimitive("");
+        result.element = DcString.of("");
         return result;
     }
 
-    private static boolean isRequiredConfigObject(JsonObject obj) {
+    private static boolean isRequiredConfigObject(DcObject obj) {
         if (obj == null) {
             return false;
         }
@@ -507,7 +502,7 @@ public final class DlcRequiredLoader {
         return false;
     }
 
-    private static boolean isIdentifierOnlyObject(JsonObject obj) {
+    private static boolean isIdentifierOnlyObject(DcObject obj) {
         if (obj == null || obj.size() != 1) {
             return false;
         }
@@ -515,7 +510,7 @@ public final class DlcRequiredLoader {
         return value != null && !value.isBlank();
     }
 
-    private static String resolveIdentifier(JsonObject obj, String fallback) {
+    private static String resolveIdentifier(DcObject obj, String fallback) {
         String value = getString(obj, "identifier");
         if (value != null && !value.isBlank()) {
             return value;
@@ -537,12 +532,12 @@ public final class DlcRequiredLoader {
         return names;
     }
 
-    private static String getString(JsonObject obj, String key) {
+    private static String getString(DcObject obj, String key) {
         return DlcDcConfigIO.getStringIgnoreCase(obj, key);
     }
 
     private static final class DependencyResult {
-        private JsonElement element;
+        private DcValue element;
         private final List<String> names = new ArrayList<>();
         private final List<DlcRequiredEntry> entries = new ArrayList<>();
     }

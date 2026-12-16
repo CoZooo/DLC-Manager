@@ -1,12 +1,13 @@
 package com.cozooo.dlc_manager.core;
 
+import com.cozooo.dclanguage.DcArray;
 import com.cozooo.dclanguage.DcDocument;
 import com.cozooo.dclanguage.DcDocuments;
+import com.cozooo.dclanguage.DcObject;
 import com.cozooo.dlc_manager.client.update.DlcUpdateHashIndex;
 import com.cozooo.dlc_manager.client.update.DlcUpdateJournal;
 import com.cozooo.dlc_manager.platform.PlatformServices;
 import com.cozooo.dlc_manager.test.TestPlatformProvider;
-import com.google.gson.JsonObject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -34,13 +35,13 @@ class DlcDcLanguageIntegrationTest {
             + "extension = {\"flags\": [true, null], \"revision\": 123456789012345678901234567890}\r\n";
         Files.writeString(path, source);
 
-        JsonObject value = DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.GENERIC);
+        DcObject value = DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.GENERIC);
         assertNotNull(value);
-        value.getAsJsonObject("resources").getAsJsonObject("id.with.dots")
-            .addProperty("source", "DLC/downloaded/required/changed.jar");
+        value.getObject("resources").getObject("id.with.dots")
+            .put("source", "DLC/downloaded/required/changed.jar");
         assertTrue(DlcDcConfigIO.write(path, value, DlcDcConfigIO.Layout.GENERIC));
         assertEquals(source.replace("original.jar", "changed.jar"), Files.readString(path));
-        assertEquals(value, DcDocuments.read(path).toJson());
+        assertEquals(value, DcDocuments.read(path).toObject());
     }
 
     @Test
@@ -61,14 +62,14 @@ class DlcDcLanguageIntegrationTest {
             enabled = true
             """;
         Files.writeString(path, source);
-        JsonObject value = DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.DLC_STRUCTURED);
+        DcObject value = DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.DLC_STRUCTURED);
         assertNotNull(value);
-        assertEquals("private", value.get("custom_provider").getAsString());
-        assertTrue(value.getAsJsonObject("future").getAsJsonObject("integration").get("enabled").getAsBoolean());
+        assertEquals("private", value.get("custom_provider").asString());
+        assertTrue(value.getObject("future").getObject("integration").get("enabled").asBoolean());
         assertTrue(DlcDcConfigIO.write(path, value, DlcDcConfigIO.Layout.DLC_STRUCTURED));
         assertEquals(source.replace("file_name", "source"), Files.readString(path));
 
-        value.addProperty("source", "updated.jar");
+        value.put("source", "updated.jar");
         assertTrue(DlcDcConfigIO.write(path, value, DlcDcConfigIO.Layout.DLC_STRUCTURED));
         assertEquals(source.replace("file_name", "source").replace("required.jar", "updated.jar"), Files.readString(path));
     }
@@ -83,9 +84,9 @@ class DlcDcLanguageIntegrationTest {
             conflicts = "other"
             """;
         Files.writeString(path, source);
-        JsonObject value = DlcDcFormatUtil.read(path);
+        DcObject value = DlcDcFormatUtil.read(path);
         assertNotNull(value);
-        value.addProperty("identifier", "changed");
+        value.put("identifier", "changed");
         assertTrue(DlcDcFormatUtil.write(path, value));
         assertEquals(source.replace("\"legacy\"", "\"changed\""), Files.readString(path));
     }
@@ -114,11 +115,11 @@ class DlcDcLanguageIntegrationTest {
             "incompatible.mod"
             """;
         Files.writeString(path, source);
-        JsonObject value = DlcDcFormatUtil.read(path);
+        DcObject value = DlcDcFormatUtil.read(path);
         assertNotNull(value);
-        JsonObject branch = value.getAsJsonObject("dependencies").getAsJsonObject("branch.with.dots");
-        assertEquals("nested/path", branch.getAsJsonObject("dependencies").getAsJsonObject("nested/path").get("identifier").getAsString());
-        branch.addProperty("file_name", "after.jar");
+        DcObject branch = value.getObject("dependencies").getObject("branch.with.dots");
+        assertEquals("nested/path", branch.getObject("dependencies").getObject("nested/path").get("identifier").asString());
+        branch.put("file_name", "after.jar");
         assertTrue(DlcDcFormatUtil.write(path, value));
         assertEquals(source.replace("before.jar", "after.jar"), Files.readString(path));
         assertEquals(value, DlcDcFormatUtil.read(path));
@@ -126,26 +127,26 @@ class DlcDcLanguageIntegrationTest {
 
     @Test
     void newStructuredDocumentsRoundTripInlineObjectsAndQuotedDependencyNames() throws Exception {
-        JsonObject object = new JsonObject();
-        object.addProperty("identifier", "main");
-        object.addProperty("directUrl", "https://example.invalid/main.jar");
-        JsonObject custom = new JsonObject();
-        custom.addProperty("setting", 3);
-        object.add("custom", custom);
-        JsonObject dependencies = new JsonObject();
-        dependencies.addProperty("plain/name", "plain/name");
-        JsonObject branch = new JsonObject();
-        branch.addProperty("identifier", "branch.with.dots");
-        branch.addProperty("file_name", "branch.jar");
-        dependencies.add("branch.with.dots", branch);
-        object.add("dependencies", dependencies);
+        DcObject object = new DcObject();
+        object.put("identifier", "main");
+        object.put("directUrl", "https://example.invalid/main.jar");
+        DcObject custom = new DcObject();
+        custom.put("setting", 3);
+        object.put("custom", custom);
+        DcObject dependencies = new DcObject();
+        dependencies.put("plain/name", "plain/name");
+        DcObject branch = new DcObject();
+        branch.put("identifier", "branch.with.dots");
+        branch.put("file_name", "branch.jar");
+        dependencies.put("branch.with.dots", branch);
+        object.put("dependencies", dependencies);
         Path path = directory.resolve("created.dc");
         assertTrue(DlcDcFormatUtil.write(path, object));
-        JsonObject stored = DcDocuments.read(path).toJson();
-        assertEquals("main", stored.getAsJsonObject("basic").get("identifier").getAsString());
-        assertEquals("branch.jar", stored.getAsJsonObject("dependencies").getAsJsonObject("branch.with.dots")
-            .getAsJsonObject("basic").get("file_name").getAsString());
-        assertEquals(custom, DlcDcFormatUtil.read(path).getAsJsonObject("custom"));
+        DcObject stored = DcDocuments.read(path).toObject();
+        assertEquals("main", stored.getObject("basic").get("identifier").asString());
+        assertEquals("branch.jar", stored.getObject("dependencies").getObject("branch.with.dots")
+            .getObject("basic").get("file_name").asString());
+        assertEquals(custom, DlcDcFormatUtil.read(path).getObject("custom"));
     }
 
     @Test
@@ -158,10 +159,10 @@ class DlcDcLanguageIntegrationTest {
             [items.second]
             enabled = false
             """);
-        JsonObject value = DlcDcFormatUtil.readGeneric(path);
-        value.getAsJsonObject("items").remove("first");
+        DcObject value = DlcDcFormatUtil.readGeneric(path);
+        value.getObject("items").remove("first");
         assertTrue(DlcDcFormatUtil.writeGeneric(path, value));
-        assertFalse(DlcDcFormatUtil.readGeneric(path).getAsJsonObject("items").has("first"));
+        assertFalse(DlcDcFormatUtil.readGeneric(path).getObject("items").has("first"));
         assertTrue(Files.readString(path).contains("# records"));
     }
 
@@ -177,8 +178,8 @@ class DlcDcLanguageIntegrationTest {
             enabled = true
             """;
         Files.writeString(path, source);
-        JsonObject value = DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.DLC_STRUCTURED);
-        value.getAsJsonObject("subhead").addProperty("en_us", "Changed");
+        DcObject value = DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.DLC_STRUCTURED);
+        value.getObject("subhead").put("en_us", "Changed");
         assertTrue(DlcDcConfigIO.write(path, value, DlcDcConfigIO.Layout.DLC_STRUCTURED));
         assertEquals(source.replace("Details", "Changed"), Files.readString(path));
     }
@@ -190,8 +191,8 @@ class DlcDcLanguageIntegrationTest {
             String source = "[basic]\nidentifier = \"unterminated\n";
             Files.writeString(path, source);
             assertNull(DlcDcConfigIO.read(path, layout));
-            JsonObject replacement = new JsonObject();
-            replacement.addProperty("identifier", "replacement");
+            DcObject replacement = new DcObject();
+            replacement.put("identifier", "replacement");
             assertFalse(DlcDcConfigIO.write(path, replacement, layout));
             assertEquals(source, Files.readString(path));
         }
@@ -202,8 +203,8 @@ class DlcDcLanguageIntegrationTest {
         Path path = directory.resolve("precise.dc");
         String source = "[basic]\nidentifier = \"precise\"\nfuture_count = 123456789012345678901234567889 # keep\n";
         Files.writeString(path, source);
-        JsonObject value = DlcDcFormatUtil.read(path);
-        value.addProperty("future_count", new java.math.BigInteger("123456789012345678901234567890"));
+        DcObject value = DlcDcFormatUtil.read(path);
+        value.put("future_count", new java.math.BigInteger("123456789012345678901234567890"));
         assertTrue(DlcDcFormatUtil.write(path, value));
         assertEquals(source.replace("123456789012345678901234567889", "123456789012345678901234567890"), Files.readString(path));
     }
@@ -223,12 +224,12 @@ class DlcDcLanguageIntegrationTest {
               identifier = "archive"
             """;
         Files.writeString(path, source);
-        JsonObject value = DlcDcFormatUtil.read(path);
+        DcObject value = DlcDcFormatUtil.read(path);
         assertNotNull(value);
-        JsonObject dependencies = value.getAsJsonObject("dependencies");
-        assertEquals("library", dependencies.getAsJsonObject("mods/library.jar").get("identifier").getAsString());
-        assertEquals("archive", dependencies.getAsJsonObject("mods/library.zip").get("identifier").getAsString());
-        dependencies.getAsJsonObject("mods/library.jar").addProperty("file_name", "new.jar");
+        DcObject dependencies = value.getObject("dependencies");
+        assertEquals("library", dependencies.getObject("mods/library.jar").get("identifier").asString());
+        assertEquals("archive", dependencies.getObject("mods/library.zip").get("identifier").asString());
+        dependencies.getObject("mods/library.jar").put("file_name", "new.jar");
         assertTrue(DlcDcFormatUtil.write(path, value));
         String written = Files.readString(path);
         assertTrue(written.contains("[dependencies.\"mods/library.jar\"] # first branch"));
@@ -255,13 +256,13 @@ class DlcDcLanguageIntegrationTest {
                 [basic]
                 identifier = "second-child"
             """);
-        JsonObject value = DlcDcFormatUtil.read(path);
+        DcObject value = DlcDcFormatUtil.read(path);
         assertNotNull(value);
-        JsonObject first = value.getAsJsonObject("dependencies").getAsJsonObject("first.parent");
-        JsonObject second = value.getAsJsonObject("dependencies").getAsJsonObject("second.parent");
-        assertEquals("first-child", first.getAsJsonObject("dependencies").getAsJsonObject("shared.child").get("identifier").getAsString());
-        assertEquals("second-child", second.getAsJsonObject("dependencies").getAsJsonObject("shared.child").get("identifier").getAsString());
-        first.getAsJsonObject("dependencies").getAsJsonObject("shared.child").addProperty("file_name", "child.jar");
+        DcObject first = value.getObject("dependencies").getObject("first.parent");
+        DcObject second = value.getObject("dependencies").getObject("second.parent");
+        assertEquals("first-child", first.getObject("dependencies").getObject("shared.child").get("identifier").asString());
+        assertEquals("second-child", second.getObject("dependencies").getObject("shared.child").get("identifier").asString());
+        first.getObject("dependencies").getObject("shared.child").put("file_name", "child.jar");
         assertTrue(DlcDcFormatUtil.write(path, value));
         assertEquals(value, DlcDcFormatUtil.read(path));
         assertNotNull(DcDocuments.read(path));
@@ -283,10 +284,10 @@ class DlcDcLanguageIntegrationTest {
             setting = "unknown"
             """;
         Files.writeString(path, source);
-        JsonObject value = DlcDcFormatUtil.read(path);
+        DcObject value = DlcDcFormatUtil.read(path);
         assertNotNull(value);
-        assertEquals("unknown", value.getAsJsonObject("dependencies").getAsJsonObject("branch").getAsJsonObject("future").get("setting").getAsString());
-        assertTrue(value.get("description").getAsString().contains("[dependencies.not.a.branch]"));
+        assertEquals("unknown", value.getObject("dependencies").getObject("branch").getObject("future").get("setting").asString());
+        assertTrue(value.get("description").asString().contains("[dependencies.not.a.branch]"));
         assertTrue(DlcDcFormatUtil.write(path, value));
         assertEquals(source, Files.readString(path));
     }
@@ -305,10 +306,10 @@ class DlcDcLanguageIntegrationTest {
                   [basic]
                   identifier = "nested"
             """);
-        JsonObject value = DlcDcFormatUtil.read(path);
+        DcObject value = DlcDcFormatUtil.read(path);
         assertNotNull(value);
-        assertEquals("nested", value.getAsJsonObject("dependencies").getAsJsonObject("first.parent")
-            .getAsJsonObject("dependencies").getAsJsonObject("shared.child").get("identifier").getAsString());
+        assertEquals("nested", value.getObject("dependencies").getObject("first.parent")
+            .getObject("dependencies").getObject("shared.child").get("identifier").asString());
         assertTrue(DlcDcFormatUtil.write(path, value));
         assertEquals(value, DlcDcFormatUtil.read(path));
     }
@@ -334,10 +335,10 @@ class DlcDcLanguageIntegrationTest {
             posixView.setPermissions(java.util.Set.of(java.nio.file.attribute.PosixFilePermission.OWNER_READ));
         }
         try {
-            JsonObject updated = new JsonObject();
-            updated.addProperty("value", "after");
+            DcObject updated = new DcObject();
+            updated.put("value", "after");
             assertTrue(DlcDcFormatUtil.writeGeneric(readOnlyPath, updated));
-            assertEquals("after", DlcDcFormatUtil.readGeneric(readOnlyPath).get("value").getAsString());
+            assertEquals("after", DlcDcFormatUtil.readGeneric(readOnlyPath).get("value").asString());
         } finally {
             if (dosView != null) {
                 dosView.setReadOnly(false);
@@ -352,11 +353,11 @@ class DlcDcLanguageIntegrationTest {
 
         Path corruptedState = directory.resolve("corrupt-state.dc");
         Files.writeString(corruptedState, "shown = \"unterminated\n");
-        JsonObject replacement = new JsonObject();
-        replacement.addProperty("recovered", true);
+        DcObject replacement = new DcObject();
+        replacement.put("recovered", true);
         assertFalse(DlcDcFormatUtil.writeGeneric(corruptedState, replacement));
         assertTrue(DlcDcFormatUtil.writeGenericFresh(corruptedState, replacement));
-        assertTrue(DlcDcFormatUtil.readGeneric(corruptedState).get("recovered").getAsBoolean());
+        assertTrue(DlcDcFormatUtil.readGeneric(corruptedState).get("recovered").asBoolean());
 
         Path dirTarget = directory.resolve("as-dir.dc");
         Files.createDirectories(dirTarget);
@@ -367,10 +368,10 @@ class DlcDcLanguageIntegrationTest {
     @Test
     void writeDocumentCreatesDirsPreservesFormattingPermissionsSymlinksRecoversReadOnlyAndRejectsDirs() throws Exception {
         Path nested = directory.resolve("deep/nested/dir/doc.dc");
-        DcDocument initial = DcDocuments.fromJson(new JsonObject());
-        initial.root().addProperty("value", 1);
+        DcDocument initial = DcDocuments.create();
+        initial.root().put("value", 1);
         DlcDcFormatUtil.writeDocument(nested, initial);
-        assertEquals(1, DcDocuments.read(nested).toJson().get("value").getAsInt());
+        assertEquals(1, DcDocuments.read(nested).toObject().get("value").asInt());
 
         Path formatted = directory.resolve("formatted.dc");
         Files.writeString(formatted, "# keep comment\n[basic]\nvalue = 1 # inline\n");
@@ -385,7 +386,7 @@ class DlcDcLanguageIntegrationTest {
         String written = Files.readString(formatted);
         assertTrue(written.contains("# keep comment"));
         assertTrue(written.contains("# inline"));
-        assertEquals(2, DcDocuments.read(formatted).get("basic", "value").getAsInt());
+        assertEquals(2, DcDocuments.read(formatted).get("basic", "value").asInt());
         if (posixView != null) {
             assertEquals(customPerms, posixView.readAttributes().permissions());
         }
@@ -397,7 +398,7 @@ class DlcDcLanguageIntegrationTest {
             Files.createSymbolicLink(symlink, symlinkTarget.getFileName());
             DlcDcFormatUtil.writeDocument(symlink, DcDocuments.read(symlink).set("basic", "value", 20));
             assertTrue(Files.isSymbolicLink(symlink));
-            assertEquals(20, DcDocuments.read(symlinkTarget).get("basic", "value").getAsInt());
+            assertEquals(20, DcDocuments.read(symlinkTarget).get("basic", "value").asInt());
         }
 
         DosFileAttributeView dosView = Files.getFileAttributeView(formatted, DosFileAttributeView.class);
@@ -409,7 +410,7 @@ class DlcDcLanguageIntegrationTest {
         }
         try {
             DlcDcFormatUtil.writeDocument(formatted, DcDocuments.read(formatted).set("basic", "value", 3));
-            assertEquals(3, DcDocuments.read(formatted).get("basic", "value").getAsInt());
+            assertEquals(3, DcDocuments.read(formatted).get("basic", "value").asInt());
         } finally {
             if (dosView != null) {
                 dosView.setReadOnly(false);
@@ -424,6 +425,22 @@ class DlcDcLanguageIntegrationTest {
         try (var children = Files.list(dirTarget.getParent())) {
             assertEquals(List.of(dirTarget), children.toList());
         }
+    }
+
+    @Test
+    void jsonBridgeRoundTripsPrimitivesDecimalsNestedContainersAndNulls() {
+        DcObject original = new DcObject()
+            .put("text", "hello")
+            .put("flag", true)
+            .put("count", 42L)
+            .put("huge", new java.math.BigInteger("123456789012345678901234567890"))
+            .put("ratio", new java.math.BigDecimal("3.14159"))
+            .putNull("empty")
+            .put("items", DcArray.ofStrings(List.of("a", "b")))
+            .put("nested", new DcObject().put("inner", 7));
+        com.google.gson.JsonObject gson = DlcDcJsonBridge.toGsonObject(original);
+        DcObject roundTripped = DlcDcJsonBridge.fromGsonObject(gson);
+        assertEquals(original, roundTripped);
     }
 
     @Test
@@ -458,7 +475,7 @@ class DlcDcLanguageIntegrationTest {
                 setReadOnly(recoveryPath, true);
                 try {
                     journal.capture(modB);
-                    assertEquals(2, DcDocuments.read(recoveryPath).toJson().getAsJsonArray("entries").size());
+                    assertEquals(2, DcDocuments.read(recoveryPath).toObject().getArray("entries").size());
                 } finally {
                     setReadOnly(recoveryPath, false);
                 }
@@ -472,11 +489,52 @@ class DlcDcLanguageIntegrationTest {
             Files.writeString(reqDownloaded, "jar");
             DlcResourceHistory.downloaded(dlcRoot, DlcResourceHistory.key(DlcResourceHistory.relativePath(reqConfig), "req"), "req", reqConfig, reqDownloaded);
             assertTrue(Files.exists(reqTmp.resolve("history.dc")));
-            assertNotNull(DcDocuments.read(reqTmp.resolve("history.dc")).toJson().getAsJsonObject("resources"));
+            assertNotNull(DcDocuments.read(reqTmp.resolve("history.dc")).toObject().getObject("resources"));
         } finally {
             PlatformServices.setProvider(null);
             DlcConfig.setDlcRoot("DLC");
         }
+    }
+
+    @Test
+    void structuredAliasMigrationLeavesMalformedFilesAndMultilineStringsUntouched() throws Exception {
+        Path malformed = directory.resolve("malformed-alias.dc");
+        String malformedSource = "[basic]\nidentifier = \"ok\"\nfile_name = \"ok.jar\"\nbroken = \"unterminated\n";
+        Files.writeString(malformed, malformedSource);
+        DcObject replacement = new DcObject();
+        replacement.put("identifier", "ok");
+        replacement.put("source", "new.jar");
+        assertFalse(DlcDcConfigIO.write(malformed, replacement, DlcDcConfigIO.Layout.DLC_STRUCTURED));
+        assertEquals(malformedSource, Files.readString(malformed));
+
+        Path multiline = directory.resolve("multiline-alias.dc");
+        String multilineSource = "\uFEFF# header\r\n"
+            + "[basic]\r\n"
+            + "identifier = \"ml\"\r\n"
+            + "file_name = \"before.jar\" # keep comment\r\n"
+            + "description = \"\"\"\r\n"
+            + "file_name = \"inside_triple_double\"\r\n"
+            + "appliedTarget = \"mods/keep.jar\"\r\n"
+            + "\"\"\"\r\n"
+            + "notes = '''\r\n"
+            + "isHidden = true\r\n"
+            + "'''\r\n";
+        Files.writeString(multiline, multilineSource);
+        DcObject loaded = DlcDcConfigIO.read(multiline, DlcDcConfigIO.Layout.DLC_STRUCTURED);
+        assertNotNull(loaded);
+        loaded.put("source", "after.jar");
+        assertTrue(DlcDcConfigIO.write(multiline, loaded, DlcDcConfigIO.Layout.DLC_STRUCTURED));
+        String expected = multilineSource
+            .replace("file_name = \"before.jar\"", "source = \"after.jar\"");
+        assertEquals(expected, Files.readString(multiline));
+
+        Path both = directory.resolve("dual-keys.dc");
+        Files.writeString(both, "[basic]\nidentifier = \"dual\"\nsource = \"old.jar\"\nfile_name = \"legacy.jar\"\n");
+        DcObject bothLoaded = DlcDcConfigIO.read(both, DlcDcConfigIO.Layout.DLC_STRUCTURED);
+        assertNotNull(bothLoaded);
+        bothLoaded.put("source", "updated.jar");
+        assertTrue(DlcDcConfigIO.write(both, bothLoaded, DlcDcConfigIO.Layout.DLC_STRUCTURED));
+        assertEquals("updated.jar", DlcDcConfigIO.read(both, DlcDcConfigIO.Layout.DLC_STRUCTURED).get("source").asString());
     }
 
     private static void setReadOnly(Path path, boolean readOnly) throws IOException {

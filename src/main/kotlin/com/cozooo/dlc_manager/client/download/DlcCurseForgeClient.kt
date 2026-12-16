@@ -1,8 +1,15 @@
 package com.cozooo.dlc_manager.client.download
 
 import com.cozooo.dlc_manager.core.DlcConfig
-import com.google.gson.Gson
-import com.google.gson.JsonObject
+import com.cozooo.dlc_manager.core.arrOrNull
+import com.cozooo.dlc_manager.core.int
+import com.cozooo.dlc_manager.core.long
+import com.cozooo.dlc_manager.core.objOrNull
+import com.cozooo.dlc_manager.core.parseJsonObjectOrNull
+import com.cozooo.dlc_manager.core.rawStringList
+import com.cozooo.dlc_manager.core.stringOrNull
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
@@ -16,7 +23,6 @@ import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 
 object DlcCurseForgeClient {
-    private val GSON = Gson()
     private const val API_KEY_SHIFT = 7
     private const val API_KEY_MASK: Byte = 0x5A
     private val API_KEY_PART1 = byteArrayOf(
@@ -47,11 +53,9 @@ object DlcCurseForgeClient {
     @JvmStatic
     @Throws(IOException::class, InterruptedException::class)
     fun fetchFile(projectId: String?, fileId: String?): CurseForgeFile? {
-        if (fileId.isNullOrBlank()) {
-            return null
-        }
+        if (fileId.isNullOrBlank()) return null
         val apiKey = getApiKey()
-        val cacheKey = (projectId ?: "") + ":" + fileId
+        val cacheKey = "${projectId.orEmpty()}:$fileId"
         CACHE[cacheKey]?.let { return it }
         val data = fetchFileDataWithRetry(projectId, fileId, apiKey) ?: return null
         val file = CurseForgeFile()
@@ -59,8 +63,8 @@ object DlcCurseForgeClient {
         applyFileData(file, data)
         var fallbackUrl: String? = null
         var useCdnFallback = false
-        if (data.has("downloadUrl")) {
-            val downloadUrl = getString(data, "downloadUrl")
+        if (data.containsKey("downloadUrl")) {
+            val downloadUrl = data.stringOrNull("downloadUrl")
             if (downloadUrl == null) {
                 useCdnFallback = true
                 fallbackUrl = fallbackDownloadUrl(projectId, fileId)
@@ -84,106 +88,86 @@ object DlcCurseForgeClient {
     @Throws(IOException::class, InterruptedException::class)
     fun fetchMod(modId: String?): CurseForgeMod? {
         val resolvedModId = resolveProjectId(modId)
-        if (resolvedModId.isNullOrBlank()) {
-            return null
-        }
+        if (resolvedModId.isNullOrBlank()) return null
         MOD_CACHE[resolvedModId]?.let { return it }
         val apiKey = getApiKey()
         val endpoint = "https://api.curseforge.com/v1/mods/$resolvedModId"
         val root = fetchJsonObjectWithRetry(endpoint, apiKey) ?: return null
         val mod = CurseForgeMod()
-        applyModData(mod, root.getAsJsonObject("data"))
+        applyModData(mod, root.objOrNull("data"))
         MOD_CACHE[resolvedModId] = mod
         return mod
     }
 
     @JvmStatic
     @Throws(IOException::class, InterruptedException::class)
-    fun fetchFileByIdOrVersion(projectIdOrSlug: String?, fileIdOrVersion: String?, mcVersion: String?, loader: String?): CurseForgeFile? {
-        if (fileIdOrVersion.isNullOrBlank()) {
-            return null
-        }
+    fun fetchFileByIdOrVersion(
+        projectIdOrSlug: String?,
+        fileIdOrVersion: String?,
+        mcVersion: String?,
+        loader: String?,
+    ): CurseForgeFile? {
+        if (fileIdOrVersion.isNullOrBlank()) return null
         val trimmed = fileIdOrVersion.trim()
         if (isNumeric(trimmed)) {
             return fetchFile(resolveProjectId(projectIdOrSlug), trimmed)
         }
         val resolvedProjectId = resolveProjectId(projectIdOrSlug)
-        if (resolvedProjectId.isNullOrBlank()) {
-            return null
-        }
-        val cacheKey = resolvedProjectId +
-            ":" + (mcVersion ?: "") +
-            ":" + (loader ?: "") +
-            ":version:" + trimmed
+        if (resolvedProjectId.isNullOrBlank()) return null
+        val cacheKey = "$resolvedProjectId:${mcVersion.orEmpty()}:${loader.orEmpty()}:version:$trimmed"
         CACHE[cacheKey]?.let { return it }
-        val matched = fetchFileByVersion(resolvedProjectId, trimmed, mcVersion, loader)
-        if (matched != null) {
-            CACHE[cacheKey] = matched
+        return fetchFileByVersion(resolvedProjectId, trimmed, mcVersion, loader)?.also {
+            CACHE[cacheKey] = it
         }
-        return matched
     }
 
     @JvmStatic
     @Throws(IOException::class, InterruptedException::class)
     fun fetchFiles(projectId: String?, mcVersion: String?, loader: String?): List<CurseForgeFile> {
         val resolvedProjectId = resolveProjectId(projectId)
-        if (resolvedProjectId.isNullOrBlank()) {
-            return emptyList()
-        }
-        val cacheKey = "files:" + resolvedProjectId + ":" + (mcVersion ?: "") + ":" + (loader ?: "")
+        if (resolvedProjectId.isNullOrBlank()) return emptyList()
+        val cacheKey = "files:$resolvedProjectId:${mcVersion.orEmpty()}:${loader.orEmpty()}"
         FILES_CACHE[cacheKey]?.let { return it }
         val apiKey = getApiKey()
         var endpoint = "https://api.curseforge.com/v1/mods/$resolvedProjectId/files?pageSize=50"
         if (!mcVersion.isNullOrBlank()) {
             endpoint += "&gameVersion=" + URLEncoder.encode(mcVersion, StandardCharsets.UTF_8)
         }
-        val files = ArrayList<CurseForgeFile>()
-        val targetLoader = loader?.trim() ?: ""
+        val files = mutableListOf<CurseForgeFile>()
+        val targetLoader = loader?.trim().orEmpty()
         var complete = false
         for (page in 0 until FILE_MAX_PAGES) {
-            val root = fetchJsonArrayWithRetry(endpoint + "&index=" + (page * FILE_PAGE_SIZE), apiKey)
-                ?: break
-            val data = root.getAsJsonArray("data")
-            if (data == null || data.size() == 0) {
+            val root = fetchJsonArrayWithRetry("$endpoint&index=${page * FILE_PAGE_SIZE}", apiKey) ?: break
+            val data = root.arrOrNull("data")
+            if (data == null || data.isEmpty()) {
                 complete = true
                 break
             }
             for (element in data) {
-                if (!element.isJsonObject) {
-                    continue
-                }
-                val fileJson = element.asJsonObject
-                if (!matchesGameVersion(fileJson, mcVersion, targetLoader)) {
-                    continue
-                }
+                val fileJson = element as? JsonObject ?: continue
+                if (!matchesGameVersion(fileJson, mcVersion, targetLoader)) continue
                 val file = CurseForgeFile()
-                file.id = getString(fileJson, "id")
+                file.id = fileJson.stringOrNull("id")
                 applyFileData(file, fileJson)
                 file.downloadUrlExplicitlyNull = isExplicitNullDownloadUrl(fileJson)
                 files.add(file)
             }
-            if (data.size() < FILE_PAGE_SIZE) {
+            if (data.size < FILE_PAGE_SIZE) {
                 complete = true
                 break
             }
         }
-        val snapshot = java.util.List.copyOf(files)
-        if (complete) {
-            FILES_CACHE[cacheKey] = snapshot
-        }
+        val snapshot = files.toList()
+        if (complete) FILES_CACHE[cacheKey] = snapshot
         return snapshot
     }
 
     @JvmStatic
     fun resolveDownloadUrl(projectId: String?, file: CurseForgeFile?): Boolean {
-        if (file == null) {
-            return false
-        }
+        if (file == null) return false
         try {
             val resolvedProjectId = resolveProjectId(projectId)
-            if (resolvedProjectId.isNullOrBlank()) {
-                return false
-            }
+            if (resolvedProjectId.isNullOrBlank()) return false
             applyDownloadUrl(resolvedProjectId, file)
         } catch (_: IOException) {
             return false
@@ -196,9 +180,7 @@ object DlcCurseForgeClient {
 
     @Throws(IOException::class, InterruptedException::class)
     private fun applyDownloadUrl(resolvedProjectId: String, file: CurseForgeFile?) {
-        if (file == null) {
-            return
-        }
+        if (file == null) return
         if (file.url.isNullOrBlank()) {
             val downloadUrl = fetchDownloadUrlWithRetry(resolvedProjectId, file.id, getApiKey())
             val fallbackUrl = if (downloadUrl.url == null) fallbackDownloadUrl(resolvedProjectId, file.id) else null
@@ -211,31 +193,9 @@ object DlcCurseForgeClient {
         }
     }
 
-    private fun copyFile(source: CurseForgeFile?): CurseForgeFile? {
-        if (source == null) {
-            return null
-        }
-        val copy = CurseForgeFile()
-        copy.id = source.id
-        copy.fileName = source.fileName
-        copy.displayName = source.displayName
-        copy.fileDate = source.fileDate
-        copy.url = source.url
-        copy.classSlug = source.classSlug
-        copy.sha1 = source.sha1
-        copy.md5 = source.md5
-        copy.alternateUrls.addAll(source.alternateUrls)
-        copy.downloadUrlExplicitlyNull = source.downloadUrlExplicitlyNull
-        copy.size = source.size
-        copy.releaseType = source.releaseType
-        return copy
-    }
-
     @Throws(IOException::class, InterruptedException::class)
     private fun fetchFileByVersion(projectId: String?, version: String?, mcVersion: String?, loader: String?): CurseForgeFile? {
-        if (projectId.isNullOrBlank() || version.isNullOrBlank()) {
-            return null
-        }
+        if (projectId.isNullOrBlank() || version.isNullOrBlank()) return null
         val apiKey = getApiKey()
         var endpoint = "https://api.curseforge.com/v1/mods/$projectId/files?pageSize=50"
         if (!mcVersion.isNullOrBlank()) {
@@ -244,23 +204,16 @@ object DlcCurseForgeClient {
         val root = fetchJsonArrayWithRetry(endpoint, apiKey) ?: return null
         var matched: CurseForgeFile? = null
         var matchedTime: Instant? = null
-        val targetLoader = loader?.trim() ?: ""
+        val targetLoader = loader?.trim().orEmpty()
         val versionLower = version.trim().lowercase()
-        for (element in root.getAsJsonArray("data")) {
-            if (!element.isJsonObject) {
-                continue
-            }
-            val data = element.asJsonObject
-            if (!matchesGameVersion(data, mcVersion, targetLoader)) {
-                continue
-            }
-            val fileName = getString(data, "fileName")
-            val displayName = getString(data, "displayName")
-            if (!containsVersion(fileName, displayName, versionLower)) {
-                continue
-            }
+        for (element in root.arrOrNull("data").orEmpty()) {
+            val data = element as? JsonObject ?: continue
+            if (!matchesGameVersion(data, mcVersion, targetLoader)) continue
+            val fileName = data.stringOrNull("fileName")
+            val displayName = data.stringOrNull("displayName")
+            if (!containsVersion(fileName, displayName, versionLower)) continue
             val file = CurseForgeFile()
-            file.id = getString(data, "id")
+            file.id = data.stringOrNull("id")
             applyFileData(file, data)
             file.downloadUrlExplicitlyNull = isExplicitNullDownloadUrl(data)
             file.fileName = fileName
@@ -287,13 +240,9 @@ object DlcCurseForgeClient {
 
     @Throws(IOException::class, InterruptedException::class)
     private fun resolveProjectId(projectIdOrSlug: String?): String? {
-        if (projectIdOrSlug.isNullOrBlank()) {
-            return null
-        }
+        if (projectIdOrSlug.isNullOrBlank()) return null
         val trimmed = projectIdOrSlug.trim()
-        if (isNumeric(trimmed)) {
-            return trimmed
-        }
+        if (isNumeric(trimmed)) return trimmed
         val lower = trimmed.lowercase()
         PROJECT_ID_CACHE[lower]?.let { return if (it.isBlank()) null else it }
         val apiKey = getApiKey()
@@ -304,12 +253,9 @@ object DlcCurseForgeClient {
             PROJECT_ID_CACHE[lower] = ""
             return null
         }
-        for (element in root.getAsJsonArray("data")) {
-            if (!element.isJsonObject) {
-                continue
-            }
-            val data = element.asJsonObject
-            val id = getString(data, "id")
+        for (element in root.arrOrNull("data").orEmpty()) {
+            val data = element as? JsonObject ?: continue
+            val id = data.stringOrNull("id")
             if (!id.isNullOrBlank()) {
                 PROJECT_ID_CACHE[lower] = id
                 return id
@@ -320,26 +266,13 @@ object DlcCurseForgeClient {
     }
 
     private fun containsVersion(fileName: String?, displayName: String?, versionLower: String?): Boolean {
-        if (versionLower.isNullOrBlank()) {
-            return false
-        }
-        if (fileName != null && fileName.lowercase().contains(versionLower)) {
-            return true
-        }
+        if (versionLower.isNullOrBlank()) return false
+        if (fileName != null && fileName.lowercase().contains(versionLower)) return true
         return displayName != null && displayName.lowercase().contains(versionLower)
     }
 
-    private fun isNumeric(value: String?): Boolean {
-        if (value.isNullOrBlank()) {
-            return false
-        }
-        for (c in value) {
-            if (c < '0' || c > '9') {
-                return false
-            }
-        }
-        return true
-    }
+    private fun isNumeric(value: String?): Boolean =
+        !value.isNullOrBlank() && value.all { it in '0'..'9' }
 
     private fun getApiKey(): String? {
         API_KEY_CACHE?.let { return it }
@@ -363,9 +296,7 @@ object DlcCurseForgeClient {
     }
 
     private fun generatePart2(length: Int): ByteArray {
-        if (length <= 0) {
-            return ByteArray(0)
-        }
+        if (length <= 0) return ByteArray(0)
         val part2 = ByteArray(length)
         var seed = API_KEY_PART2_SEED and 0xFF
         for (i in 0 until length) {
@@ -382,31 +313,22 @@ object DlcCurseForgeClient {
         } else {
             "https://api.curseforge.com/v1/mods/files/$fileId"
         }
-        val root = sendJsonWithRetry(endpoint, apiKey) ?: return null
-        if (!root.has("data") || !root.get("data").isJsonObject) {
-            return null
-        }
-        return root.getAsJsonObject("data")
+        return sendJsonWithRetry(endpoint, apiKey)?.objOrNull("data")
     }
 
     @Throws(IOException::class, InterruptedException::class)
-    private fun fetchDownloadUrlWithRetry(projectId: String?, fileId: String?, apiKey: String?): DownloadUrlResult {
-        return fetchDownloadUrl(projectId, fileId, apiKey)
-    }
+    private fun fetchDownloadUrlWithRetry(projectId: String?, fileId: String?, apiKey: String?): DownloadUrlResult =
+        fetchDownloadUrl(projectId, fileId, apiKey)
 
     @Throws(IOException::class, InterruptedException::class)
     private fun fetchDownloadUrl(projectId: String?, fileId: String?, apiKey: String?): DownloadUrlResult {
-        if (projectId.isNullOrBlank() || fileId.isNullOrBlank()) {
-            return DownloadUrlResult(null, false)
-        }
+        if (projectId.isNullOrBlank() || fileId.isNullOrBlank()) return DownloadUrlResult(null, false)
         val endpoint = "https://api.curseforge.com/v1/mods/$projectId/files/$fileId/download-url"
         var useCdnFallback = false
         var lastError: IOException? = null
         try {
             val official = sendJsonWithFixedRetryResult(endpoint, apiKey)
-            if (official.statusCode == HttpURLConnection.HTTP_FORBIDDEN) {
-                useCdnFallback = true
-            }
+            if (official.statusCode == HttpURLConnection.HTTP_FORBIDDEN) useCdnFallback = true
             extractDownloadUrl(official.root)?.let { return DownloadUrlResult(it, false) }
         } catch (ex: IOException) {
             lastError = ex
@@ -415,17 +337,11 @@ object DlcCurseForgeClient {
         if (mirrorEndpoint != endpoint) {
             try {
                 val mirror = sendJsonWithFixedRetryResult(mirrorEndpoint, null)
-                if (mirror.statusCode == HttpURLConnection.HTTP_FORBIDDEN) {
-                    useCdnFallback = true
-                }
+                if (mirror.statusCode == HttpURLConnection.HTTP_FORBIDDEN) useCdnFallback = true
                 extractDownloadUrl(mirror.root)?.let { return DownloadUrlResult(it, false) }
             } catch (ex: IOException) {
-                if (useCdnFallback) {
-                    return DownloadUrlResult(null, true)
-                }
-                if (lastError != null) {
-                    throw ex
-                }
+                if (useCdnFallback) return DownloadUrlResult(null, true)
+                if (lastError != null) throw ex
             }
         } else if (lastError != null) {
             throw lastError
@@ -433,30 +349,19 @@ object DlcCurseForgeClient {
         return DownloadUrlResult(null, useCdnFallback)
     }
 
-    private fun extractDownloadUrl(root: JsonObject?): String? {
-        if (root == null || !root.has("data") || !root.get("data").isJsonObject) {
-            return null
-        }
-        val data = root.getAsJsonObject("data")
-        return if (data.has("downloadUrl")) getString(data, "downloadUrl") else null
-    }
+    private fun extractDownloadUrl(root: JsonObject?): String? =
+        root?.objOrNull("data")?.stringOrNull("downloadUrl")
 
     @Throws(IOException::class, InterruptedException::class)
     private fun fetchJsonArrayWithRetry(endpoint: String, apiKey: String?): JsonObject? {
         val root = sendJsonWithRetry(endpoint, apiKey) ?: return null
-        if (!root.has("data") || !root.get("data").isJsonArray) {
-            return null
-        }
-        return root
+        return if (root.arrOrNull("data") != null) root else null
     }
 
     @Throws(IOException::class, InterruptedException::class)
     private fun fetchJsonObjectWithRetry(endpoint: String, apiKey: String?): JsonObject? {
         val root = sendJsonWithRetry(endpoint, apiKey) ?: return null
-        if (!root.has("data") || !root.get("data").isJsonObject) {
-            return null
-        }
-        return root
+        return if (root.objOrNull("data") != null) root else null
     }
 
     @Throws(IOException::class, InterruptedException::class)
@@ -464,10 +369,7 @@ object DlcCurseForgeClient {
         var lastError: IOException? = null
         if (!apiKey.isNullOrBlank()) {
             try {
-                val official = sendJsonWithFixedRetry(endpoint, apiKey)
-                if (official != null) {
-                    return official
-                }
+                sendJsonWithFixedRetry(endpoint, apiKey)?.let { return it }
             } catch (ex: IOException) {
                 lastError = ex
             }
@@ -480,16 +382,13 @@ object DlcCurseForgeClient {
                 lastError = ex
             }
         }
-        if (lastError != null) {
-            throw lastError
-        }
+        if (lastError != null) throw lastError
         return null
     }
 
     @Throws(IOException::class, InterruptedException::class)
-    private fun sendJsonWithFixedRetry(endpoint: String, apiKey: String?): JsonObject? {
-        return sendJsonWithFixedRetryResult(endpoint, apiKey).root
-    }
+    private fun sendJsonWithFixedRetry(endpoint: String, apiKey: String?): JsonObject? =
+        sendJsonWithFixedRetryResult(endpoint, apiKey).root
 
     @Throws(IOException::class, InterruptedException::class)
     private fun sendJsonWithFixedRetryResult(endpoint: String, apiKey: String?): ApiJsonResult {
@@ -501,94 +400,60 @@ object DlcCurseForgeClient {
                     .header("User-Agent", "DLC-Manager")
                     .timeout(Duration.ofMillis(DlcConfig.getTaskTimeoutMs().toLong()))
                     .GET()
-                if (!apiKey.isNullOrBlank()) {
-                    builder.header("x-api-key", apiKey)
-                }
-                val request = builder.build()
-                val response = CLIENT.send(request, HttpResponse.BodyHandlers.ofString())
-                if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                    if (isRetryableStatus(response.statusCode()) && attempt < API_MAX_ATTEMPTS) {
-                        continue
-                    }
+                if (!apiKey.isNullOrBlank()) builder.header("x-api-key", apiKey)
+                val response = CLIENT.send(builder.build(), HttpResponse.BodyHandlers.ofString())
+                if (response.statusCode() !in 200..299) {
+                    if (isRetryableStatus(response.statusCode()) && attempt < API_MAX_ATTEMPTS) continue
                     return ApiJsonResult(null, response.statusCode())
                 }
-                val root = GSON.fromJson(response.body(), JsonObject::class.java)
-                return ApiJsonResult(root, response.statusCode())
+                return ApiJsonResult(response.body().parseJsonObjectOrNull(), response.statusCode())
             } catch (ex: IOException) {
                 lastError = ex
             }
         }
-        if (lastError != null) {
-            throw lastError
-        }
+        if (lastError != null) throw lastError
         return ApiJsonResult(null, -1)
     }
 
-    private fun mirrorApiEndpoint(endpoint: String): String {
-        return endpoint.replace("https://api.curseforge.com", "https://mod.mcimirror.top/curseforge")
-    }
+    private fun mirrorApiEndpoint(endpoint: String): String =
+        endpoint.replace("https://api.curseforge.com", "https://mod.mcimirror.top/curseforge")
 
-    private fun isRetryableStatus(statusCode: Int): Boolean {
-        return statusCode == 429 || statusCode >= 500
-    }
+    private fun isRetryableStatus(statusCode: Int): Boolean = statusCode == 429 || statusCode >= 500
 
-    private fun fallbackDownloadUrl(projectId: String?, fileId: String?): String? {
-        if (projectId.isNullOrBlank() || fileId.isNullOrBlank()) {
-            return null
-        }
-        return "https://www.curseforge.com/api/v1/mods/$projectId/files/$fileId/download"
-    }
+    private fun fallbackDownloadUrl(projectId: String?, fileId: String?): String? =
+        if (projectId.isNullOrBlank() || fileId.isNullOrBlank()) null
+        else "https://www.curseforge.com/api/v1/mods/$projectId/files/$fileId/download"
 
     private fun resolveMissingFileName(file: CurseForgeFile?, fallbackUrl: String?) {
-        if (file == null || !file.fileName.isNullOrBlank()) {
-            return
-        }
+        if (file == null || !file.fileName.isNullOrBlank()) return
         var fileName = DlcDownloadUtil.extractFileNameFromUrl(file.url)
         if (fileName.isNullOrBlank() && !fallbackUrl.isNullOrBlank()) {
             fileName = extractFileNameFromFallbackRedirect(fallbackUrl)
         }
-        if (!fileName.isNullOrBlank()) {
-            file.fileName = fileName
-        }
+        if (!fileName.isNullOrBlank()) file.fileName = fileName
     }
 
     private fun resolveAlternateDownloadUrls(file: CurseForgeFile?, fallbackUrl: String?, useCdnFallback: Boolean) {
-        if (file == null) {
-            return
-        }
+        if (file == null) return
         file.alternateUrls.clear()
         val fileName = DlcDownloadUtil.sanitizeFileName(file.fileName)
         if (useCdnFallback && !fallbackUrl.isNullOrBlank() && !file.id.isNullOrBlank() && !fileName.isNullOrBlank()) {
-            for (host in CDN_HOSTS) {
-                addAlternateUrl(file, buildForgeCdnUrl(host, file.id, fileName))
-            }
+            for (host in CDN_HOSTS) addAlternateUrl(file, buildForgeCdnUrl(host, file.id, fileName))
         }
         addAlternateUrl(file, fallbackUrl)
     }
 
     private fun addAlternateUrl(file: CurseForgeFile, url: String?) {
-        if (url.isNullOrBlank() || url == file.url || file.alternateUrls.contains(url)) {
-            return
-        }
+        if (url.isNullOrBlank() || url == file.url || url in file.alternateUrls) return
         file.alternateUrls.add(url)
     }
 
     private fun buildForgeCdnUrl(host: String, fileId: String?, fileName: String?): String? {
-        if (fileId.isNullOrBlank() || fileName.isNullOrBlank()) {
-            return null
-        }
-        val id = try {
-            fileId.trim().toLong()
-        } catch (_: NumberFormatException) {
-            return null
-        }
-        if (id < 0) {
-            return null
-        }
-        val part1 = id / 1000
-        val part2 = id % 1000
+        if (fileId.isNullOrBlank() || fileName.isNullOrBlank()) return null
+        val id = fileId.trim().toLongOrNull() ?: return null
+        if (id < 0) return null
         val encodedName = URLEncoder.encode(fileName, StandardCharsets.UTF_8).replace("+", "%20")
-        return "$host/files/$part1/$part2/$encodedName"
+        return "$host/files/${id / 1000}/${id % 1000}/$encodedName"
     }
 
     private fun extractFileNameFromFallbackRedirect(fallbackUrl: String): String? {
@@ -601,12 +466,9 @@ object DlcCurseForgeClient {
             connection.readTimeout = DlcConfig.getTaskTimeoutMs()
             connection.setRequestProperty("User-Agent", "DLC-Manager")
             connection.connect()
-            if (!isRedirect(connection.responseCode)) {
-                return null
-            }
+            if (!isRedirect(connection.responseCode)) return null
             val location = connection.getHeaderField("Location")
-            val redirected = resolveRedirectUrl(fallbackUrl, location)
-            DlcDownloadUtil.extractFileNameFromUrl(redirected)
+            DlcDownloadUtil.extractFileNameFromUrl(resolveRedirectUrl(fallbackUrl, location))
         } catch (_: Exception) {
             null
         } finally {
@@ -614,18 +476,15 @@ object DlcCurseForgeClient {
         }
     }
 
-    private fun isRedirect(statusCode: Int): Boolean {
-        return statusCode == HttpURLConnection.HTTP_MOVED_PERM
-            || statusCode == HttpURLConnection.HTTP_MOVED_TEMP
-            || statusCode == HttpURLConnection.HTTP_SEE_OTHER
-            || statusCode == 307
-            || statusCode == 308
-    }
+    private fun isRedirect(statusCode: Int): Boolean =
+        statusCode == HttpURLConnection.HTTP_MOVED_PERM ||
+            statusCode == HttpURLConnection.HTTP_MOVED_TEMP ||
+            statusCode == HttpURLConnection.HTTP_SEE_OTHER ||
+            statusCode == 307 ||
+            statusCode == 308
 
     private fun resolveRedirectUrl(baseUrl: String, location: String?): String? {
-        if (location.isNullOrBlank()) {
-            return null
-        }
+        if (location.isNullOrBlank()) return null
         return try {
             URI.create(baseUrl).resolve(location).toString()
         } catch (_: IllegalArgumentException) {
@@ -633,110 +492,42 @@ object DlcCurseForgeClient {
         }
     }
 
-    private fun getString(obj: JsonObject?, key: String): String? {
-        return if (obj != null && obj.has(key) && obj.get(key).isJsonPrimitive) {
-            obj.get(key).asString
-        } else {
-            null
-        }
-    }
-
-    private fun isExplicitNullDownloadUrl(data: JsonObject?): Boolean {
-        return data != null && data.has("downloadUrl") && data.get("downloadUrl").isJsonNull
-    }
+    private fun isExplicitNullDownloadUrl(data: JsonObject?): Boolean =
+        data != null && data["downloadUrl"] === JsonNull
 
     private fun matchesGameVersion(data: JsonObject?, mcVersion: String?, loader: String?): Boolean {
-        if (data == null || !data.has("gameVersions") || !data.get("gameVersions").isJsonArray) {
-            return false
-        }
-        val versions = HashSet<String>()
-        for (entry in data.getAsJsonArray("gameVersions")) {
-            if (entry.isJsonPrimitive) {
-                versions.add(entry.asString)
-            }
-        }
-        if (!mcVersion.isNullOrBlank() && !versions.contains(mcVersion)) {
-            return false
-        }
+        val versions = data?.rawStringList("gameVersions")?.toSet() ?: return false
+        if (!mcVersion.isNullOrBlank() && mcVersion !in versions) return false
         if (!loader.isNullOrBlank()) {
-            for (value in versions) {
-                if (value.equals(loader, ignoreCase = true)) {
-                    return true
-                }
-            }
-            return false
+            return versions.any { it.equals(loader, ignoreCase = true) }
         }
         return true
     }
 
-    private fun parseInstant(value: String?): Instant? {
-        if (value.isNullOrBlank()) {
-            return null
-        }
-        return try {
-            Instant.parse(value)
-        } catch (_: Exception) {
-            null
-        }
-    }
+    private fun parseInstant(value: String?): Instant? =
+        if (value.isNullOrBlank()) null else runCatching { Instant.parse(value) }.getOrNull()
 
     private fun isAfter(candidate: Instant?, current: Instant?): Boolean {
-        if (candidate == null) {
-            return false
-        }
-        if (current == null) {
-            return true
-        }
-        return candidate.isAfter(current)
+        if (candidate == null) return false
+        return current == null || candidate.isAfter(current)
     }
 
-    private fun applyFileData(file: CurseForgeFile?, data: JsonObject?) {
-        if (file == null || data == null) {
-            return
-        }
-        file.fileName = getString(data, "fileName")
-        file.displayName = getString(data, "displayName")
-        file.fileDate = getString(data, "fileDate")
-        file.url = getString(data, "downloadUrl")
+    private fun applyFileData(file: CurseForgeFile, data: JsonObject?) {
+        if (data == null) return
+        file.fileName = data.stringOrNull("fileName")
+        file.displayName = data.stringOrNull("displayName")
+        file.fileDate = data.stringOrNull("fileDate")
+        file.url = data.stringOrNull("downloadUrl")
         file.classSlug = readClassSlug(data)
-        if (data.has("fileLength") && data.get("fileLength").isJsonPrimitive) {
-            try {
-                file.size = data.get("fileLength").asLong
-            } catch (_: Exception) {
-                file.size = -1L
-            }
-        }
-        if (data.has("releaseType") && data.get("releaseType").isJsonPrimitive) {
-            try {
-                file.releaseType = data.get("releaseType").asInt
-            } catch (_: Exception) {
-                file.releaseType = 0
-            }
-        }
-        if (data.has("hashes") && data.get("hashes").isJsonArray) {
-            for (entry in data.getAsJsonArray("hashes")) {
-                if (!entry.isJsonObject) {
-                    continue
-                }
-                val hash = entry.asJsonObject
-                var algo = -1
-                if (hash.has("algo") && hash.get("algo").isJsonPrimitive) {
-                    try {
-                        algo = hash.get("algo").asInt
-                    } catch (_: Exception) {
-                        algo = -1
-                    }
-                }
-                val value = getString(hash, "value")
-                if (value.isNullOrBlank()) {
-                    continue
-                }
-                if (algo == 1 && file.sha1.isNullOrBlank()) {
-                    file.sha1 = value
-                } else if (algo == 2 && file.md5.isNullOrBlank()) {
-                    file.md5 = value
-                }
-            }
+        file.size = data.long("fileLength", default = -1L)
+        file.releaseType = data.int("releaseType", default = 0)
+        data.arrOrNull("hashes")?.forEach { entry ->
+            val hash = entry as? JsonObject ?: return@forEach
+            val algo = hash.int("algo", default = -1)
+            val value = hash.stringOrNull("value")
+            if (value.isNullOrBlank()) return@forEach
+            if (algo == 1 && file.sha1.isNullOrBlank()) file.sha1 = value
+            else if (algo == 2 && file.md5.isNullOrBlank()) file.md5 = value
         }
     }
 
@@ -749,7 +540,7 @@ object DlcCurseForgeClient {
         @JvmField var classSlug: String? = null
         @JvmField var sha1: String? = null
         @JvmField var md5: String? = null
-        @JvmField val alternateUrls: MutableList<String> = ArrayList()
+        @JvmField val alternateUrls: MutableList<String> = mutableListOf()
         @JvmField var downloadUrlExplicitlyNull: Boolean = false
         @JvmField var size: Long = 0L
         @JvmField var releaseType: Int = 0
@@ -760,7 +551,7 @@ object DlcCurseForgeClient {
         @JvmField var classSlug: String? = null
         @JvmField var primaryCategorySlug: String? = null
         @JvmField var primaryCategoryName: String? = null
-        @JvmField val categorySlugs: MutableList<String> = ArrayList()
+        @JvmField val categorySlugs: MutableList<String> = mutableListOf()
     }
 
     private data class DownloadUrlResult(
@@ -773,76 +564,38 @@ object DlcCurseForgeClient {
         val statusCode: Int,
     )
 
-    private fun readClassSlug(data: JsonObject?): String? {
-        if (data == null) {
-            return null
+    private fun readClassSlug(data: JsonObject): String? {
+        data.stringOrNull("classSlug")?.takeIf { it.isNotBlank() }?.let { return it }
+        data.objOrNull("class")?.let { clazz ->
+            clazz.stringOrNull("slug")?.takeIf { it.isNotBlank() }?.let { return it }
+            clazz.stringOrNull("name")?.takeIf { it.isNotBlank() }?.let { return it }
         }
-        val direct = getString(data, "classSlug")
-        if (!direct.isNullOrBlank()) {
-            return direct
-        }
-        if (data.has("class") && data.get("class").isJsonObject) {
-            val clazz = data.getAsJsonObject("class")
-            val slug = getString(clazz, "slug")
-            if (!slug.isNullOrBlank()) {
-                return slug
-            }
-            val name = getString(clazz, "name")
-            if (!name.isNullOrBlank()) {
-                return name
-            }
-        }
-        if (data.has("categories") && data.get("categories").isJsonArray) {
-            for (element in data.getAsJsonArray("categories")) {
-                if (!element.isJsonObject) {
-                    continue
-                }
-                val category = element.asJsonObject
-                val slug = getString(category, "slug")
-                if (!slug.isNullOrBlank()) {
-                    return slug
-                }
-                val name = getString(category, "name")
-                if (!name.isNullOrBlank()) {
-                    return name
-                }
-            }
+        data.arrOrNull("categories")?.forEach { element ->
+            val category = element as? JsonObject ?: return@forEach
+            category.stringOrNull("slug")?.takeIf { it.isNotBlank() }?.let { return it }
+            category.stringOrNull("name")?.takeIf { it.isNotBlank() }?.let { return it }
         }
         return null
     }
 
-    private fun applyModData(mod: CurseForgeMod?, data: JsonObject?) {
-        if (mod == null || data == null) {
-            return
+    private fun applyModData(mod: CurseForgeMod, data: JsonObject?) {
+        if (data == null) return
+        mod.id = data.stringOrNull("id")
+        if (data["classId"] != null) {
+            mod.classSlug = data.stringOrNull("classSlug")
         }
-        mod.id = getString(data, "id")
-        if (data.has("classId") && data.get("classId").isJsonPrimitive) {
-            try {
-                mod.classSlug = getString(data, "classSlug")
-            } catch (_: Exception) {
-                mod.classSlug = null
+        data.arrOrNull("categories")?.forEach { element ->
+            val category = element as? JsonObject ?: return@forEach
+            val slug = category.stringOrNull("slug")
+            val name = category.stringOrNull("name")
+            if (mod.primaryCategorySlug.isNullOrBlank() && !slug.isNullOrBlank()) {
+                mod.primaryCategorySlug = slug
             }
-        }
-        if (data.has("categories") && data.get("categories").isJsonArray) {
-            for (element in data.getAsJsonArray("categories")) {
-                if (!element.isJsonObject) {
-                    continue
-                }
-                val category = element.asJsonObject
-                val slug = getString(category, "slug")
-                val name = getString(category, "name")
-                if (mod.primaryCategorySlug.isNullOrBlank() && !slug.isNullOrBlank()) {
-                    mod.primaryCategorySlug = slug
-                }
-                if (mod.primaryCategoryName.isNullOrBlank() && !name.isNullOrBlank()) {
-                    mod.primaryCategoryName = name
-                }
-                if (!slug.isNullOrBlank()) {
-                    mod.categorySlugs.add(slug)
-                } else if (!name.isNullOrBlank()) {
-                    mod.categorySlugs.add(name)
-                }
+            if (mod.primaryCategoryName.isNullOrBlank() && !name.isNullOrBlank()) {
+                mod.primaryCategoryName = name
             }
+            if (!slug.isNullOrBlank()) mod.categorySlugs.add(slug)
+            else if (!name.isNullOrBlank()) mod.categorySlugs.add(name)
         }
         if (mod.classSlug.isNullOrBlank()) {
             mod.classSlug = mod.primaryCategorySlug

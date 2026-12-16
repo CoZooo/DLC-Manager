@@ -1,6 +1,5 @@
 package com.cozooo.dclanguage;
 
-import com.google.gson.JsonObject;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
@@ -10,19 +9,25 @@ import java.util.Objects;
 
 public final class DcDocuments {
     private DcDocuments() { }
-    public static DcDocument create() { return new DcDocument(new JsonObject()); }
-    public static DcDocument fromJson(JsonObject value) { return new DcDocument(value); }
+
+    public static DcDocument create() { return new DcDocument(new DcObject()); }
+    public static DcDocument fromObject(DcObject value) { return new DcDocument(value); }
+
     public static DcDocument read(Path path) throws IOException {
         return readText(Files.readString(Objects.requireNonNull(path), StandardCharsets.UTF_8));
     }
+
     public static java.util.List<DcCategoryHeader> categoryHeaders(String text) throws DcParseException {
         return DcParser.categoryHeaders(Objects.requireNonNull(text));
     }
+
     public static DcDocument readText(String text) throws DcParseException {
         DcParser.Parsed parsed = DcParser.parse(Objects.requireNonNull(text));
         return new DcDocument(parsed.root(), parsed);
     }
+
     public static void write(Path path, DcDocument document) throws IOException { write(path, document, DcWriteOptions.PRESERVE_FORMATTING); }
+
     public static void write(Path path, DcDocument document, DcWriteOptions options) throws IOException {
         String text = writeText(document, options);
         Path target = Objects.requireNonNull(path).toAbsolutePath().normalize();
@@ -39,6 +44,7 @@ public final class DcDocuments {
             catch (IOException exception) { Files.move(staging, target, StandardCopyOption.REPLACE_EXISTING); }
         } finally { Files.deleteIfExists(staging); }
     }
+
     private static void copyPermissions(Path source, Path target) {
         try {
             PosixFileAttributeView fromPosix = Files.getFileAttributeView(source, PosixFileAttributeView.class);
@@ -52,21 +58,24 @@ public final class DcDocuments {
         } catch (IOException | UnsupportedOperationException | SecurityException ignored) {
         }
     }
-    public static String writeValue(com.google.gson.JsonElement value) {
+
+    public static String writeValue(DcValue value) {
         String text = DcWriter.formatValue(value, "");
         try {
             var parsed = DcParser.parse("value " + com.cozooo.dclanguage.generated.DcGeneratedSyntax.TOKEN_ASSIGNMENT + " " + text).root().get("value");
-            if (!DcValues.same(value == null ? com.google.gson.JsonNull.INSTANCE : value, parsed)) throw new IllegalStateException("Written value differs from its data");
+            if (!DcValues.same(value == null ? DcNull.INSTANCE : value, parsed)) throw new IllegalStateException("Written value differs from its data");
         } catch (DcParseException exception) { throw new IllegalStateException("Cannot write value without data loss", exception); }
         return text;
     }
+
     public static String writeText(DcDocument document) { return writeText(document, DcWriteOptions.PRESERVE_FORMATTING); }
+
     public static String writeText(DcDocument document, DcWriteOptions options) {
         Objects.requireNonNull(document);
         Objects.requireNonNull(options);
         for (var path : document.sectionPaths) {
             var value = DcDocument.valueAt(document.root(), path);
-            if (value == null || !value.isJsonObject()) throw new IllegalArgumentException("Category is missing or is not an object: " + path);
+            if (!(value instanceof DcObject)) throw new IllegalArgumentException("Category is missing or is not an object: " + path);
         }
         String text = options == DcWriteOptions.NORMALIZE || document.source == null ? DcWriter.normalize(document.root()) : DcWriter.preserve(document);
         try {

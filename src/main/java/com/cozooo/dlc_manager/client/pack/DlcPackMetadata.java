@@ -1,12 +1,14 @@
 package com.cozooo.dlc_manager.client.pack;
 
+import com.cozooo.dclanguage.DcArray;
+import com.cozooo.dclanguage.DcDocument;
+import com.cozooo.dclanguage.DcObject;
+import com.cozooo.dclanguage.DcString;
+import com.cozooo.dclanguage.DcValue;
 import com.cozooo.dlc_manager.core.DlcDcConfigIO;
+import com.cozooo.dlc_manager.core.DlcDcFormatUtil;
 import com.cozooo.dlc_manager.platform.DlcPlatformServices;
-import com.google.gson.JsonArray;
-import com.google.gson.JsonElement;
-import com.google.gson.JsonObject;
 
-import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -79,27 +81,24 @@ public class DlcPackMetadata {
         return resolveLocalized(descriptions, lang, "");
     }
 
-    public static Result read(JsonObject obj) {
-        return read(obj, null);
-    }
-
     public static Result read(Path path) {
-        if (path == null) {
+        if (path == null || !DlcDcConfigIO.isDc(path)) {
             return Result.invalid("missing pack.dc");
         }
-        String text = null;
-        try {
-            text = Files.readString(path);
-        } catch (Exception ignored) {
+        DcDocument document = DlcDcFormatUtil.readDocument(path);
+        if (document == null) {
+            return Result.invalid("missing pack.dc");
         }
-        return read(DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.GENERIC), text);
+        DcObject obj = document.toObject();
+        DlcDcConfigIO.canonicalizeAliases(obj);
+        return read(obj);
     }
 
-    public static Result read(JsonObject obj, String sourceText) {
+    public static Result read(DcObject obj) {
         if (obj == null) {
             return Result.invalid("missing pack.dc");
         }
-        JsonObject basic = DlcDcConfigIO.getObjectIgnoreCase(obj, "basic");
+        DcObject basic = DlcDcConfigIO.getObjectIgnoreCase(obj, "basic");
         String identifier = trim(DlcDcConfigIO.getStringIgnoreCase(basic, "identifier"));
         if (!isValidIdentifier(identifier)) {
             return Result.invalid("invalid identifier");
@@ -108,31 +107,20 @@ public class DlcPackMetadata {
         if (!isValidVersion(version)) {
             return Result.invalid("invalid version");
         }
-        JsonObject modpack = DlcDcConfigIO.getObjectIgnoreCase(obj, "modpack");
+        DcObject modpack = DlcDcConfigIO.getObjectIgnoreCase(obj, "modpack");
         List<String> authors = readStringList(DlcDcConfigIO.getIgnoreCase(basic, "author"));
         if (authors.isEmpty()) {
             authors = List.of("Unknown Author");
         }
-        SourceRules sourceRules = readSourceRules(sourceText);
-        List<String> modpacks = sourceRules != null && sourceRules.modpack != null
-            ? sourceRules.modpack
-            : readRuleList(DlcDcConfigIO.getIgnoreCase(modpack, "modpack"));
-        List<String> baseVersions = sourceRules != null && sourceRules.base != null
-            ? sourceRules.base
-            : readRuleList(DlcDcConfigIO.getIgnoreCase(modpack, "base"));
-        List<String> dlcVersions = sourceRules != null && sourceRules.dlc != null
-            ? sourceRules.dlc
-            : readRuleList(DlcDcConfigIO.getIgnoreCase(modpack, "dlc"));
+        List<String> modpacks = readRuleList(DlcDcConfigIO.getIgnoreCase(modpack, "modpack"));
+        List<String> baseVersions = readRuleList(DlcDcConfigIO.getIgnoreCase(modpack, "base"));
+        List<String> dlcVersions = readRuleList(DlcDcConfigIO.getIgnoreCase(modpack, "dlc"));
         return Result.valid(new DlcPackMetadata(
             identifier,
             version,
             normalizePlatform(DlcDcConfigIO.getStringIgnoreCase(basic, "platform")),
-            sourceRules != null && sourceRules.basicGameVersion != null
-                ? sourceRules.basicGameVersion
-                : readRuleString(DlcDcConfigIO.getStringIgnoreCase(basic, "gameVersion")),
-            sourceRules != null && sourceRules.basicModLoader != null
-                ? sourceRules.basicModLoader
-                : readRuleString(DlcDcConfigIO.getStringIgnoreCase(basic, "modLoader")),
+            readRuleString(DlcDcConfigIO.getIgnoreCase(basic, "gameVersion")),
+            readRuleString(DlcDcConfigIO.getIgnoreCase(basic, "modLoader")),
             authors,
             modpacks,
             false,
@@ -283,12 +271,12 @@ public class DlcPackMetadata {
         return fallback;
     }
 
-    private static Map<String, String> readLocalized(JsonObject obj) {
+    private static Map<String, String> readLocalized(DcObject obj) {
         if (obj == null) {
             return Map.of();
         }
         Map<String, String> out = new LinkedHashMap<>();
-        for (Map.Entry<String, JsonElement> entry : obj.entrySet()) {
+        for (Map.Entry<String, DcValue> entry : obj.entrySet()) {
             String lang = DlcDcConfigIO.normalizeLangKey(entry.getKey());
             String text = primitiveString(entry.getValue());
             if (lang != null && text != null) {
@@ -298,7 +286,7 @@ public class DlcPackMetadata {
         return out;
     }
 
-    private static Map<String, String> readLinks(JsonObject root) {
+    private static Map<String, String> readLinks(DcObject root) {
         if (root == null) {
             return Map.of();
         }
@@ -306,13 +294,13 @@ public class DlcPackMetadata {
         readLinksInto(out, DlcDcConfigIO.getObjectIgnoreCase(root, "links"));
         String lang = DlcDcConfigIO.normalizeLangKey(DlcPlatformServices.languageCode());
         if (lang != null && !lang.isBlank()) {
-            JsonObject links = DlcDcConfigIO.getObjectIgnoreCase(root, "links");
+            DcObject links = DlcDcConfigIO.getObjectIgnoreCase(root, "links");
             readLinksInto(out, DlcDcConfigIO.getObjectIgnoreCase(links, lang));
         }
         return out;
     }
 
-    private static void readLinksInto(Map<String, String> out, JsonObject obj) {
+    private static void readLinksInto(Map<String, String> out, DcObject obj) {
         if (out == null || obj == null) {
             return;
         }
@@ -324,22 +312,37 @@ public class DlcPackMetadata {
         }
     }
 
-    private static String readRuleString(String value) {
-        return stringOrEmpty(value);
+    private static String readRuleString(DcValue element) {
+        return element instanceof DcString str && str.quoted() ? str.value().trim() : "";
     }
 
-    private static List<String> readRuleList(JsonElement element) {
-        return readStringList(element);
+    private static List<String> readRuleList(DcValue element) {
+        if (element instanceof DcString str && str.quoted()) {
+            String value = str.value().trim();
+            return value.isEmpty() ? List.of() : List.of(value);
+        }
+        if (element instanceof DcArray array) {
+            List<String> out = new ArrayList<>();
+            for (DcValue item : array) {
+                if (item instanceof DcString str && str.quoted()) {
+                    String value = str.value().trim();
+                    if (!value.isEmpty()) {
+                        out.add(value);
+                    }
+                }
+            }
+            return out;
+        }
+        return List.of();
     }
 
-    private static List<String> readStringList(JsonElement element) {
-        if (element == null || element.isJsonNull()) {
+    private static List<String> readStringList(DcValue element) {
+        if (element == null || element.isNull()) {
             return List.of();
         }
-        if (element.isJsonArray()) {
+        if (element instanceof DcArray array) {
             List<String> out = new ArrayList<>();
-            JsonArray array = element.getAsJsonArray();
-            for (JsonElement item : array) {
+            for (DcValue item : array) {
                 String value = trim(primitiveString(item));
                 if (value != null && !value.isEmpty()) {
                     out.add(value);
@@ -351,23 +354,23 @@ public class DlcPackMetadata {
         return value == null || value.isEmpty() ? List.of() : List.of(value);
     }
 
-    private static List<String> readStringSection(JsonElement element) {
-        if (element == null || element.isJsonNull()) {
+    private static List<String> readStringSection(DcValue element) {
+        if (element == null || element.isNull()) {
             return List.of();
         }
-        if (!element.isJsonObject()) {
+        if (!(element instanceof DcObject obj)) {
             return readStringList(element);
         }
         List<String> out = new ArrayList<>();
-        for (Map.Entry<String, JsonElement> entry : element.getAsJsonObject().entrySet()) {
+        for (Map.Entry<String, DcValue> entry : obj.entrySet()) {
             List<String> values = readStringList(entry.getValue());
             if (!values.isEmpty()) {
                 out.addAll(values);
                 continue;
             }
-            JsonElement value = entry.getValue();
-            if (value != null && value.isJsonObject()) {
-                String identifier = trim(DlcDcConfigIO.getStringIgnoreCase(value.getAsJsonObject(), "identifier"));
+            DcValue value = entry.getValue();
+            if (value instanceof DcObject childObj) {
+                String identifier = trim(DlcDcConfigIO.getStringIgnoreCase(childObj, "identifier"));
                 if (identifier != null && !identifier.isEmpty()) {
                     out.add(identifier);
                 } else if (entry.getKey() != null && !entry.getKey().isBlank()) {
@@ -380,179 +383,12 @@ public class DlcPackMetadata {
         return out;
     }
 
-    private static SourceRules readSourceRules(String sourceText) {
-        if (sourceText == null || sourceText.isBlank()) {
-            return null;
-        }
-        SourceRules rules = new SourceRules();
-        String section = "";
-        String[] lines = sourceText.split("\\R", -1);
-        for (String line : lines) {
-            String stripped = stripComment(line).trim();
-            if (stripped.isEmpty()) {
-                continue;
-            }
-            if (stripped.startsWith("[") && stripped.endsWith("]")) {
-                section = stripped.substring(1, stripped.length() - 1).trim();
-                if (isQuoted(section)) {
-                    section = unquote(section);
-                }
-                continue;
-            }
-            int eq = stripped.indexOf('=');
-            if (eq <= 0) {
-                continue;
-            }
-            String key = stripped.substring(0, eq).trim();
-            String value = stripped.substring(eq + 1).trim();
-            if ("basic".equalsIgnoreCase(section)) {
-                if ("gameVersion".equalsIgnoreCase(key)) {
-                    rules.basicGameVersion = parseQuotedRule(value);
-                } else if ("modLoader".equalsIgnoreCase(key)) {
-                    rules.basicModLoader = parseQuotedRule(value);
-                }
-            } else if ("modpack".equalsIgnoreCase(section)) {
-                if ("modpack".equalsIgnoreCase(key)) {
-                    rules.modpack = parseQuotedRuleList(value);
-                } else if ("base".equalsIgnoreCase(key)) {
-                    rules.base = parseQuotedRuleList(value);
-                } else if ("dlc".equalsIgnoreCase(key)) {
-                    rules.dlc = parseQuotedRuleList(value);
-                }
-            }
-        }
-        return rules;
-    }
-
-    private static String parseQuotedRule(String raw) {
-        String value = raw == null ? "" : raw.trim();
-        return isQuoted(value) ? unquote(value).trim() : "";
-    }
-
-    private static List<String> parseQuotedRuleList(String raw) {
-        String value = raw == null ? "" : raw.trim();
-        if (value.isEmpty()) {
-            return List.of();
-        }
-        if (!value.startsWith("[") || !value.endsWith("]")) {
-            String item = parseQuotedRule(value);
-            return item.isEmpty() ? List.of() : List.of(item);
-        }
-        List<String> out = new ArrayList<>();
-        for (String token : splitArrayTokens(value.substring(1, value.length() - 1))) {
-            String item = parseQuotedRule(token);
-            if (!item.isEmpty()) {
-                out.add(item);
-            }
-        }
-        return out;
-    }
-
-    private static List<String> splitArrayTokens(String text) {
-        List<String> out = new ArrayList<>();
-        StringBuilder current = new StringBuilder();
-        char quote = 0;
-        boolean escaped = false;
-        for (int i = 0; i < text.length(); i++) {
-            char ch = text.charAt(i);
-            if (escaped) {
-                current.append(ch);
-                escaped = false;
-                continue;
-            }
-            if (quote != 0) {
-                current.append(ch);
-                if (quote == '"' && ch == '\\') {
-                    escaped = true;
-                } else if (ch == quote) {
-                    quote = 0;
-                }
-                continue;
-            }
-            if (ch == '"' || ch == '\'') {
-                quote = ch;
-                current.append(ch);
-                continue;
-            }
-            if (ch == ',') {
-                out.add(current.toString().trim());
-                current.setLength(0);
-                continue;
-            }
-            current.append(ch);
-        }
-        out.add(current.toString().trim());
-        return out;
-    }
-
-    private static boolean isQuoted(String value) {
-        return value != null && value.length() >= 2
-            && ((value.startsWith("\"") && value.endsWith("\"")) || (value.startsWith("'") && value.endsWith("'")));
-    }
-
-    private static String unquote(String value) {
-        String inner = value.substring(1, value.length() - 1);
-        if (!value.startsWith("\"")) {
-            return inner;
-        }
-        StringBuilder out = new StringBuilder();
-        boolean escaped = false;
-        for (int i = 0; i < inner.length(); i++) {
-            char ch = inner.charAt(i);
-            if (escaped) {
-                switch (ch) {
-                    case 'n' -> out.append('\n');
-                    case 'r' -> out.append('\r');
-                    case 't' -> out.append('\t');
-                    default -> out.append(ch);
-                }
-                escaped = false;
-            } else if (ch == '\\') {
-                escaped = true;
-            } else {
-                out.append(ch);
-            }
-        }
-        if (escaped) {
-            out.append('\\');
-        }
-        return out.toString();
-    }
-
-    private static String stripComment(String line) {
-        char quote = 0;
-        boolean escaped = false;
-        for (int i = 0; i < line.length(); i++) {
-            char ch = line.charAt(i);
-            if (escaped) {
-                escaped = false;
-                continue;
-            }
-            if (quote != 0) {
-                if (quote == '"' && ch == '\\') {
-                    escaped = true;
-                } else if (ch == quote) {
-                    quote = 0;
-                }
-                continue;
-            }
-            if (ch == '"' || ch == '\'') {
-                quote = ch;
-                continue;
-            }
-            if (ch == '#') {
-                return line.substring(0, i);
-            }
-        }
-        return line;
-    }
-
-    private static String primitiveString(JsonElement element) {
-        if (element == null || !element.isJsonPrimitive()) {
+    private static String primitiveString(DcValue element) {
+        if (element == null || !element.isScalar()) {
             return null;
         }
         try {
-            return element.getAsString();
+            return element.asString();
         } catch (Exception ex) {
             return null;
         }
@@ -598,14 +434,6 @@ public class DlcPackMetadata {
         } catch (NumberFormatException ex) {
             return null;
         }
-    }
-
-    private static class SourceRules {
-        String basicGameVersion;
-        String basicModLoader;
-        List<String> modpack;
-        List<String> base;
-        List<String> dlc;
     }
 
     public static class Result {

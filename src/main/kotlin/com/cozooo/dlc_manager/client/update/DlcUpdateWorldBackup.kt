@@ -1,16 +1,20 @@
 package com.cozooo.dlc_manager.client.update
 
+import com.cozooo.dclanguage.DcArray
+import com.cozooo.dclanguage.DcBoolean
 import com.cozooo.dclanguage.DcDocuments
+import com.cozooo.dclanguage.DcNumber
+import com.cozooo.dclanguage.DcObject
+import com.cozooo.dclanguage.DcString
 import com.cozooo.dlc_manager.core.DlcDcFormatUtil
-import com.google.gson.JsonArray
-import com.google.gson.JsonObject
 import java.io.IOException
 import java.nio.channels.FileChannel
 import java.nio.channels.FileLock
 import java.nio.file.*
-import java.nio.file.attribute.BasicFileAttributes
 import java.util.UUID
+import kotlin.io.path.*
 
+@OptIn(ExperimentalPathApi::class)
 object DlcUpdateWorldBackup {
     data class World(val name: String, val modified: Long) {
         fun name(): String = name
@@ -26,55 +30,49 @@ object DlcUpdateWorldBackup {
     @JvmStatic fun listWorlds(rawGame: Path): List<World> {
         val game = canonical(rawGame)
         val saves = game.resolve("saves")
-        if (!Files.exists(saves)) return emptyList()
+        if (!saves.exists()) return emptyList()
         safe(saves)
-        val result = mutableListOf<World>()
-        Files.list(saves).use { paths ->
-            for (path in paths.toList()) {
-                if (!Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(path)) continue
+        return saves.useDirectoryEntries { paths ->
+            paths.mapNotNull { path ->
+                if (!path.isDirectory(LinkOption.NOFOLLOW_LINKS) || path.isSymbolicLink()) return@mapNotNull null
                 val level = path.resolve("level.dat")
-                if (Files.isRegularFile(level, LinkOption.NOFOLLOW_LINKS)) {
-                    result.add(World(path.fileName.toString(), Files.getLastModifiedTime(level).toMillis()))
-                }
-            }
+                if (!level.isRegularFile(LinkOption.NOFOLLOW_LINKS)) return@mapNotNull null
+                World(path.name, level.getLastModifiedTime().toMillis())
+            }.sortedWith(compareByDescending<World> { it.modified }.thenBy { it.name }).toList()
         }
-        return result.sortedWith(compareByDescending<World> { it.modified }.thenBy { it.name })
     }
 
     @JvmStatic fun list(rawRoot: Path): List<Snapshot> {
-        val root = canonical(rawRoot)
-        val sets = root.resolve("worlds/sets")
-        if (!Files.exists(sets)) return emptyList()
+        val sets = canonical(rawRoot).resolve("worlds/sets")
+        if (!sets.exists()) return emptyList()
         safe(sets)
-        val result = mutableListOf<Snapshot>()
-        Files.list(sets).use { paths ->
-            for (file in paths.filter { it.toString().endsWith(".dc") }.toList()) {
+        return sets.useDirectoryEntries { paths ->
+            paths.filter { it.name.endsWith(".dc") }.mapNotNull { file ->
                 safe(file)
-                val data = DcDocuments.read(file).toJson()
-                val names = data.getAsJsonArray("worlds").map { validName(it.asJsonObject.get("name").asString) }
-                if (names.isEmpty()) continue
-                result.add(Snapshot(data.get("id").asString, data.get("kind").asString, data.get("timestamp").asLong, names))
-            }
+                val data = DcDocuments.read(file).toObject()
+                val names = (data.getArray("worlds") ?: DcArray()).map { validName(it.asObject().getString("name").orEmpty()) }
+                if (names.isEmpty()) return@mapNotNull null
+                Snapshot(data.getString("id").orEmpty(), data.getString("kind").orEmpty(), readLong(data, "timestamp"), names)
+            }.sortedWith(compareByDescending<Snapshot> { it.timestamp }.thenBy { it.id }).toList()
         }
-        return result.sortedWith(compareByDescending<Snapshot> { it.timestamp }.thenBy { it.id })
     }
 
     @JvmStatic fun pointer(rawRoot: Path, kind: String): String? {
         val root = canonical(rawRoot)
         val file = root.resolve("worlds/$kind.dc")
-        if (!Files.exists(file)) return null
+        if (!file.exists()) return null
         safe(file)
-        val id = validName(DcDocuments.read(file).toJson().get("id").asString)
+        val id = validName(DcDocuments.read(file).toObject().getString("id").orEmpty())
         return id.takeIf { available(root, it) }
     }
 
-    @JvmStatic fun worldNames(root: Path, id: String): List<String> = read(canonical(root), id)
-        .getAsJsonArray("worlds").map { validName(it.asJsonObject.get("name").asString) }
+    @JvmStatic fun worldNames(root: Path, id: String): List<String> = (read(canonical(root), id)
+        .getArray("worlds") ?: DcArray()).map { validName(it.asObject().getString("name").orEmpty()) }
 
     @JvmStatic fun point(rawRoot: Path, kind: String, id: String) {
         val root = canonical(rawRoot)
-        val data = JsonObject()
-        data.addProperty("id", validName(id))
+        val data = DcObject()
+        data.put("id", validName(id))
         val file = root.resolve("worlds/$kind.dc")
         safe(file)
         DlcUpdateJournal.beforeWriteCanonical(file)
@@ -87,24 +85,24 @@ object DlcUpdateWorldBackup {
         val id = UUID.randomUUID().toString()
         val directory = root.resolve("worlds/data/$id")
         safe(directory)
-        val data = JsonObject()
-        data.addProperty("id", id)
-        data.addProperty("kind", kind)
-        data.addProperty("timestamp", System.currentTimeMillis())
-        val worlds = JsonArray()
+        val data = DcObject()
+        data.put("id", id)
+        data.put("kind", kind)
+        data.put("timestamp", System.currentTimeMillis())
+        val worlds = DcArray()
         for (raw in names.toSet()) {
             val name = validName(raw)
             val source = game.resolve("saves").resolve(name)
             safe(source)
             if (directory.startsWith(source) || source.startsWith(directory)) throw IOException("World backup overlaps source world: $name")
-            val exists = Files.exists(source)
-            val entry = JsonObject()
-            entry.addProperty("name", name)
-            entry.addProperty("exists", exists)
+            val exists = source.exists()
+            val entry = DcObject()
+            entry.put("name", name)
+            entry.put("exists", exists)
             if (exists) lock(source).use { copy(source, directory.resolve(name)) }
             worlds.add(entry)
         }
-        data.add("worlds", worlds)
+        data.put("worlds", worlds)
         val manifest = root.resolve("worlds/sets/$id.dc")
         safe(manifest)
         write(manifest, data)
@@ -119,7 +117,7 @@ object DlcUpdateWorldBackup {
 
     private fun restoreWithRecovery(game: Path, root: Path, id: String, selection: Collection<String>?, kind: String): String? {
         val data = read(root, id)
-        val names = data.getAsJsonArray("worlds").map { validName(it.asJsonObject.get("name").asString) }
+        val names = (data.getArray("worlds") ?: DcArray()).map { validName(it.asObject().getString("name").orEmpty()) }
             .filter { selection == null || selection.contains(it) }
         if (names.isEmpty()) return null
         val recovery = capture(game, root, names, kind)
@@ -127,7 +125,7 @@ object DlcUpdateWorldBackup {
         try {
             restoreRaw(game, root, id, names)
             if (kind != "return") {
-                val targets = returnTargets(root).toMutableMap()
+                val targets = returnTargets(root)
                 names.forEach { targets[it] = recovery }
                 saveReturns(root, targets)
             }
@@ -152,13 +150,17 @@ object DlcUpdateWorldBackup {
         val file = root.resolve("worlds/returns.dc")
         safe(file)
         val result = linkedMapOf<String, String>()
-        if (!Files.exists(file)) return result
-        val data = DcDocuments.read(file).toJson()
+        if (!file.exists()) return result
+        val data = DcDocuments.read(file).toObject()
         if (!data.has("worlds")) return result
-        for ((rawName, value) in data.getAsJsonObject("worlds").entrySet()) {
+        val namesBySnapshot = mutableMapOf<String, Set<String>>()
+        for ((rawName, value) in (data.getObject("worlds") ?: DcObject()).entrySet()) {
             val name = validName(rawName)
-            val id = validName(value.asString)
-            if (available(root, id) && worldNames(root, id).contains(name)) result[name] = id
+            val id = validName(value.asString())
+            val names = namesBySnapshot.getOrPut(id) {
+                if (available(root, id)) worldNames(root, id).toSet() else emptySet()
+            }
+            if (name in names) result[name] = id
         }
         return result
     }
@@ -172,18 +174,18 @@ object DlcUpdateWorldBackup {
         val temporary = restoreWithRecovery(game, root, id, listOf(name), "return")
         targets.remove(name)
         saveReturns(root, targets)
-        if (read(root, id).get("kind").asString != "update") delete(root, id, listOf(name))
+        if (read(root, id).getString("kind") != "update") delete(root, id, listOf(name))
         if (temporary != null) delete(root, temporary, null)
     }
 
     @JvmStatic fun delete(rawRoot: Path, id: String, selection: Collection<String>?) {
         val root = canonical(rawRoot)
         val data = read(root, id)
-        val remaining = JsonArray()
+        val remaining = DcArray()
         val removed = mutableListOf<String>()
-        for (value in data.getAsJsonArray("worlds")) {
-            val name = validName(value.asJsonObject.get("name").asString)
-            if (selection == null || selection.contains(name)) removed.add(name) else remaining.add(value)
+        for (value in data.getArray("worlds") ?: DcArray()) {
+            val name = validName(value.asObject().getString("name").orEmpty())
+            if (selection == null || selection.contains(name)) removed.add(name) else remaining.add(value.deepCopy())
         }
         if (removed.isEmpty() && selection != null) return
         val manifest = root.resolve("worlds/sets/${validName(id)}.dc")
@@ -193,22 +195,22 @@ object DlcUpdateWorldBackup {
         removed.forEach { checkTree(directory.resolve(it)) }
         val moved = mutableListOf<String>()
         try {
-            Files.createDirectories(trash)
+            trash.createDirectories()
             for (name in removed) {
                 val source = directory.resolve(name)
-                if (Files.exists(source)) {
-                    Files.move(source, trash.resolve(name))
+                if (source.exists()) {
+                    source.moveTo(trash.resolve(name))
                     moved.add(name)
                 }
             }
-            if (remaining.isEmpty) Files.move(manifest, trash.resolve("meta.dc"))
+            if (remaining.isEmpty) manifest.moveTo(trash.resolve("meta.dc"))
             else {
-                data.add("worlds", remaining)
+                data.put("worlds", remaining)
                 write(manifest, data)
             }
         } catch (failure: Exception) {
             for (name in moved) {
-                try { Files.move(trash.resolve(name), directory.resolve(name)) }
+                try { trash.resolve(name).moveTo(directory.resolve(name)) }
                 catch (restoreFailure: Exception) { failure.addSuppressed(restoreFailure) }
             }
             throw failure
@@ -217,27 +219,23 @@ object DlcUpdateWorldBackup {
             for (kind in listOf("before", "after")) {
                 val file = root.resolve("worlds/$kind.dc")
                 safe(file)
-                if (Files.exists(file) && id == DcDocuments.read(file).toJson().get("id").asString) Files.delete(file)
+                if (file.exists() && id == DcDocuments.read(file).toObject().getString("id")) file.deleteExisting()
             }
         }
         saveReturns(root, returnTargets(root))
         removeTree(trash)
-        if (Files.isDirectory(directory)) {
-            Files.list(directory).use { children -> if (children.findAny().isEmpty) Files.delete(directory) }
-        }
+        if (directory.isDirectory() && directory.useDirectoryEntries { it.none() }) directory.deleteExisting()
     }
 
     @JvmStatic fun deleteAll(root: Path) {
-        val worlds = canonical(root).resolve("worlds")
-        checkTree(worlds)
-        removeTree(worlds)
+        removeTree(canonical(root).resolve("worlds"))
     }
 
     private fun saveReturns(root: Path, targets: Map<String, String>) {
-        val worlds = JsonObject()
-        for ((name, id) in targets) worlds.addProperty(validName(name), validName(id))
-        val data = JsonObject()
-        data.add("worlds", worlds)
+        val worlds = DcObject()
+        for ((name, id) in targets) worlds.put(validName(name), validName(id))
+        val data = DcObject()
+        data.put("worlds", worlds)
         val file = root.resolve("worlds/returns.dc")
         safe(file)
         DlcUpdateJournal.beforeWriteCanonical(file)
@@ -247,68 +245,65 @@ object DlcUpdateWorldBackup {
     private fun available(root: Path, id: String): Boolean {
         val file = root.resolve("worlds/sets/${validName(id)}.dc")
         safe(file)
-        return Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)
+        return file.isRegularFile(LinkOption.NOFOLLOW_LINKS)
     }
 
     private fun checkTree(path: Path) {
         safe(path)
-        if (!Files.exists(path)) return
-        Files.walk(path).use { paths -> paths.iterator().forEachRemaining { safe(it) } }
+        if (!path.exists()) return
+        path.visitFileTree {
+            onPreVisitDirectory { dir, _ ->
+                safe(dir)
+                FileVisitResult.CONTINUE
+            }
+            onVisitFile { file, _ ->
+                safe(file)
+                FileVisitResult.CONTINUE
+            }
+        }
     }
 
     private fun removeTree(path: Path) {
         checkTree(path)
-        if (!Files.exists(path)) return
-        Files.walkFileTree(path, object : SimpleFileVisitor<Path>() {
-            override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
-                safe(file)
-                Files.delete(file)
-                return FileVisitResult.CONTINUE
-            }
-            override fun postVisitDirectory(dir: Path, error: IOException?): FileVisitResult {
-                if (error != null) throw error
-                Files.delete(dir)
-                return FileVisitResult.CONTINUE
-            }
-        })
+        deleteContents(path, preserveWorld = false)
     }
 
-    private fun write(file: Path, data: JsonObject) {
-        Files.createDirectories(file.parent)
-        val document = if (Files.exists(file)) DcDocuments.read(file) else DcDocuments.create()
+    private fun write(file: Path, data: DcObject) {
+        file.parent.createDirectories()
+        val document = if (file.exists()) DcDocuments.read(file) else DcDocuments.create()
         val current = document.root()
-        for ((key, value) in data.entrySet()) current.add(key, value)
+        for ((key, value) in data.entrySet()) current.put(key, value.deepCopy())
         DlcDcFormatUtil.writeDocument(file, document)
     }
 
-    private fun read(root: Path, id: String): JsonObject {
+    private fun read(root: Path, id: String): DcObject {
         val file = root.resolve("worlds/sets/${validName(id)}.dc")
         safe(file)
-        val data = DcDocuments.read(file).toJson()
-        if (id != data.get("id").asString) throw IOException("Invalid world backup")
+        val data = DcDocuments.read(file).toObject()
+        if (id != data.getString("id")) throw IOException("Invalid world backup")
         return data
     }
 
     private fun restoreRaw(game: Path, root: Path, id: String, names: Collection<String>) {
         val data = read(root, id)
-        for (value in data.getAsJsonArray("worlds")) {
-            val entry = value.asJsonObject
-            val name = validName(entry.get("name").asString)
+        for (value in data.getArray("worlds") ?: DcArray()) {
+            val entry = value.asObject()
+            val name = validName(entry.getString("name").orEmpty())
             if (!names.contains(name)) continue
             val target = game.resolve("saves").resolve(name)
             val source = root.resolve("worlds/data/${validName(id)}").resolve(name)
             safe(target)
             safe(source)
-            val exists = entry.get("exists").asBoolean
-            if (exists && !Files.isDirectory(source, LinkOption.NOFOLLOW_LINKS)) throw IOException("Missing world backup: $name")
+            val exists = readBoolean(entry, "exists")
+            if (exists && !source.isDirectory(LinkOption.NOFOLLOW_LINKS)) throw IOException("Missing world backup: $name")
             DlcUpdateJournal.beforeWriteCanonical(target)
             lock(target).use {
-                clear(target)
+                deleteContents(target, preserveWorld = true)
                 if (exists) copy(source, target)
             }
-            if (!exists && Files.exists(target)) {
-                Files.deleteIfExists(target.resolve("session.lock"))
-                Files.delete(target)
+            if (!exists && target.exists()) {
+                target.resolve("session.lock").deleteIfExists()
+                target.deleteExisting()
             }
         }
     }
@@ -323,55 +318,58 @@ object DlcUpdateWorldBackup {
     private fun canonical(path: Path): Path {
         val absolute = path.toAbsolutePath().normalize()
         var ancestor = absolute
-        while (!Files.exists(ancestor, LinkOption.NOFOLLOW_LINKS)) ancestor = ancestor.parent
+        while (!ancestor.exists(LinkOption.NOFOLLOW_LINKS)) ancestor = ancestor.parent
         return ancestor.toRealPath().resolve(ancestor.relativize(absolute))
     }
 
     private fun safe(path: Path) {
         var part: Path? = path.toAbsolutePath().normalize()
         while (part != null) {
-            if (Files.isSymbolicLink(part)) throw IOException("World backups do not support symbolic links: $part")
+            if (part.isSymbolicLink()) throw IOException("World backups do not support symbolic links: $part")
             part = part.parent
         }
     }
 
     private fun copy(source: Path, target: Path) {
-        Files.walkFileTree(source, object : SimpleFileVisitor<Path>() {
-            override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+        val sessionLock = source.resolve("session.lock")
+        source.visitFileTree {
+            onPreVisitDirectory { dir, _ ->
                 safe(dir)
-                Files.createDirectories(target.resolve(source.relativize(dir)))
-                return FileVisitResult.CONTINUE
+                target.resolve(source.relativize(dir)).createDirectories()
+                FileVisitResult.CONTINUE
             }
-            override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
-                if (file == source.resolve("session.lock")) return FileVisitResult.CONTINUE
-                safe(file)
-                if (!attrs.isRegularFile) throw IOException("Unsupported world file: $file")
-                Files.copy(file, target.resolve(source.relativize(file)), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES)
-                return FileVisitResult.CONTINUE
+            onVisitFile { file, attrs ->
+                if (file != sessionLock) {
+                    safe(file)
+                    if (!attrs.isRegularFile) throw IOException("Unsupported world file: $file")
+                    file.copyTo(target.resolve(source.relativize(file)), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES)
+                }
+                FileVisitResult.CONTINUE
             }
-        })
+        }
     }
 
-    private fun clear(target: Path) {
-        if (!Files.exists(target)) return
-        Files.walkFileTree(target, object : SimpleFileVisitor<Path>() {
-            override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+    private fun deleteContents(target: Path, preserveWorld: Boolean) {
+        if (!target.exists()) return
+        val sessionLock = if (preserveWorld) target.resolve("session.lock") else null
+        target.visitFileTree {
+            onVisitFile { file, _ ->
                 safe(file)
-                if (file != target.resolve("session.lock")) Files.delete(file)
-                return FileVisitResult.CONTINUE
+                if (file != sessionLock) file.deleteExisting()
+                FileVisitResult.CONTINUE
             }
-            override fun postVisitDirectory(dir: Path, error: IOException?): FileVisitResult {
+            onPostVisitDirectory { dir, error ->
                 if (error != null) throw error
-                if (dir != target) Files.delete(dir)
-                return FileVisitResult.CONTINUE
+                if (!preserveWorld || dir != target) dir.deleteExisting()
+                FileVisitResult.CONTINUE
             }
-        })
+        }
     }
 
     private fun lock(world: Path): WorldLock {
         val file = world.resolve("session.lock")
         safe(file)
-        if (!Files.exists(file)) return WorldLock(null, null)
+        if (!file.exists()) return WorldLock(null, null)
         val channel = FileChannel.open(file, StandardOpenOption.WRITE)
         try {
             val lock = channel.tryLock() ?: throw IOException("World is open. Leave the world before backing up or restoring: ${world.fileName}")
@@ -380,6 +378,18 @@ object DlcUpdateWorldBackup {
             channel.close()
             throw IOException("World is open or locked: ${world.fileName}", failure)
         }
+    }
+
+    private fun readLong(obj: DcObject?, key: String): Long = when (val value = obj?.get(key)) {
+        is DcNumber -> value.asLong()
+        is DcString -> value.value().trim().toLong()
+        else -> throw IllegalStateException("Missing or invalid long field: $key")
+    }
+
+    private fun readBoolean(obj: DcObject?, key: String): Boolean = when (val value = obj?.get(key)) {
+        is DcBoolean -> value.value()
+        is DcString -> value.value().toBoolean()
+        else -> false
     }
 
     private class WorldLock(val channel: FileChannel?, val lock: FileLock?) : AutoCloseable {

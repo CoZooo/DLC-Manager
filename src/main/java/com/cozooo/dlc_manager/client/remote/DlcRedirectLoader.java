@@ -1,9 +1,9 @@
 package com.cozooo.dlc_manager.client.remote;
 
+import com.cozooo.dclanguage.DcObject;
+import com.cozooo.dclanguage.DcValue;
 import com.cozooo.dlc_manager.core.DlcDcConfigIO;
 import com.cozooo.dlc_manager.core.DlcDcFormatUtil;
-import com.google.gson.JsonElement;
-import com.google.gson.JsonObject;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -39,7 +39,7 @@ public final class DlcRedirectLoader {
     }
 
     private static DlcRedirectEntry readEntry(Path path) {
-        JsonObject obj = DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.GENERIC);
+        DcObject obj = DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.GENERIC);
         if (obj == null) {
             return null;
         }
@@ -62,16 +62,16 @@ public final class DlcRedirectLoader {
         return entry;
     }
 
-    private static Map<String, String> readLocalized(JsonObject obj) {
+    private static Map<String, String> readLocalized(DcObject obj) {
         Map<String, String> values = new HashMap<>();
         if (obj == null) {
             return values;
         }
-        for (Map.Entry<String, JsonElement> entry : obj.entrySet()) {
-            if (entry.getValue().isJsonPrimitive()) {
+        for (Map.Entry<String, DcValue> entry : obj.entrySet()) {
+            if (entry.getValue() != null && entry.getValue().isScalar()) {
                 String key = DlcDcConfigIO.normalizeLangKey(entry.getKey());
                 if (key != null) {
-                    values.put(key, entry.getValue().getAsString());
+                    values.put(key, entry.getValue().asString());
                 }
             }
         }

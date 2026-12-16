@@ -35,7 +35,6 @@ public class DlcPaths {
         return dlcRoot().resolve("tmp");
     }
 
-    /** Canonical manager-owned configuration directory under the instance config directory. */
     public static Path managerConfigDir() {
         return DlcPlatformServices.configDir().resolve(MANAGER_CONFIG_DIR).toAbsolutePath().normalize();
     }
@@ -48,7 +47,6 @@ public class DlcPaths {
         return managerConfigDir().resolve("notice.dc");
     }
 
-    /** Resolve the canonical version path and migrate the old DLC/info/version.dc file when present. */
     public static Path resolveVersionConfigPath(Path dlcRoot) {
         Path canonical = versionConfigPath();
         if (Files.exists(canonical)) return canonical;
@@ -56,7 +54,6 @@ public class DlcPaths {
         return migrateLegacyDlcConfigFile(legacy, canonical);
     }
 
-    /** Resolve the canonical notice path and migrate the old DLC/info/notice.dc file when present. */
     public static Path resolveNoticeConfigPath(Path dlcRoot) {
         Path canonical = noticeConfigPath();
         if (Files.exists(canonical)) return canonical;

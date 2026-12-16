@@ -10,14 +10,14 @@ object DlcUpdateRuntime {
     class ClientUpdateSnapshot private constructor(
         baseVersion: String?,
         currentVersion: String?,
-        @JvmField val rollbackFrom: String?,
-        @JvmField val rolledBackMode: Boolean,
-        @JvmField val updateCheck: DlcUpdateService.UpdateCheckResult?,
+        val rollbackFrom: String?,
+        val rolledBackMode: Boolean,
+        val updateCheck: DlcUpdateService.UpdateCheckResult?,
         history: List<DlcUpdateMeta>?,
     ) {
-        @JvmField val baseVersion: String = baseVersion ?: ""
-        @JvmField val currentVersion: String = currentVersion ?: ""
-        @JvmField val history: List<DlcUpdateMeta> = history ?: emptyList()
+        val baseVersion: String = baseVersion ?: ""
+        val currentVersion: String = currentVersion ?: ""
+        val history: List<DlcUpdateMeta> = history ?: emptyList()
 
         companion object {
             fun create(
@@ -33,7 +33,6 @@ object DlcUpdateRuntime {
         }
     }
 
-    @JvmStatic
     fun pollTitlePromptCandidate(): DlcUpdateService.UpdateCheckResult? {
         if (promptedThisSession) {
             return null
@@ -49,17 +48,14 @@ object DlcUpdateRuntime {
         return result
     }
 
-    @JvmStatic
     fun isPrompted(): Boolean {
         return promptedThisSession
     }
 
-    @JvmStatic
     fun markPrompted() {
         promptedThisSession = true
     }
 
-    @JvmStatic
     fun buildLocalizedChangelog(result: DlcUpdateService.UpdateCheckResult?): String {
         if (result == null) {
             return ""
@@ -67,25 +63,20 @@ object DlcUpdateRuntime {
         return DlcUpdateService.buildChangelogText(result.updates, DlcPlatformServices.languageCode())
     }
 
-    @JvmStatic
     fun isUpdateManagerEnabled(): Boolean {
         return DlcConfig.isUpdateManagerOn()
     }
 
-    @JvmStatic
     fun loadClientSnapshot(dlcRoot: Path?): ClientUpdateSnapshot {
         val version = DlcUpdateVersion.load(dlcRoot)
-        val currentVersion = version.getDlc() ?: ""
-        val baseVersion = version.getBase() ?: ""
-        val rollbackFrom = version.getRollbackFrom()
+        val currentVersion = version.dlc ?: ""
+        val baseVersion = version.base ?: ""
+        val rollbackFrom = version.rollbackFrom
         val rolledBackMode = DlcUpdateService.isRollbackMarkerActive(rollbackFrom, baseVersion, currentVersion)
-        var baseHistory = DlcUpdateRowPlanner.visibleOnly(DlcUpdateService.listUpdateHistory())
-        if (rolledBackMode) {
-            val rolledHistory = DlcUpdateRowPlanner.visibleOnly(DlcUpdateService.listUpdateHistoryFrom(rollbackFrom))
-            if (rolledHistory.isNotEmpty()) {
-                baseHistory = rolledHistory
-            }
-        }
+        val rolledHistory = if (rolledBackMode) {
+            DlcUpdateRowPlanner.visibleOnly(DlcUpdateService.listUpdateHistoryFrom(rollbackFrom))
+        } else emptyList()
+        val baseHistory = rolledHistory.ifEmpty { DlcUpdateRowPlanner.visibleOnly(DlcUpdateService.listUpdateHistory()) }
         val updateCheck = DlcUpdateService.checkForUpdates()
         return ClientUpdateSnapshot.create(
             baseVersion,

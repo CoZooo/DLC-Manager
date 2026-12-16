@@ -1,8 +1,10 @@
 package com.cozooo.dlc_manager.client.update
 
+import com.cozooo.dlc_manager.client.update.DlcUpdateManifest.WhichSpec
 import com.cozooo.dlc_manager.client.download.DlcDownloadCandidate
 import com.cozooo.dlc_manager.client.download.DlcDownloadHeaderUtil
 import com.cozooo.dlc_manager.client.download.DlcDownloadService
+import com.cozooo.dlc_manager.client.download.DlcDownloadSource
 import com.cozooo.dlc_manager.client.download.DlcDownloadUtil
 import com.cozooo.dlc_manager.client.helper.DlcFileOpsHelperClient
 import com.cozooo.dlc_manager.client.notice.DlcNoticeStateStore
@@ -20,87 +22,41 @@ import com.cozooo.dlc_manager.client.selfupdate.DlcSelfUpdateService
 import com.cozooo.dlc_manager.core.*
 import com.cozooo.dlc_manager.core.DlcApplier.ApplyResult
 import com.cozooo.dlc_manager.core.DlcStateConfig.DlcState
+import com.cozooo.dclanguage.DcArray
+import com.cozooo.dclanguage.DcNull
+import com.cozooo.dclanguage.DcObject
+import com.cozooo.dclanguage.DcString
+import com.cozooo.dclanguage.DcValue
 import com.cozooo.dlc_manager.platform.DlcPlatformServices
-import com.google.gson.*
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
 import java.nio.charset.StandardCharsets
-import java.nio.file.*
+import java.nio.file.FileVisitResult
+import java.nio.file.Files
+import java.nio.file.Path
 import java.nio.file.attribute.BasicFileAttributes
-import java.time.Instant
-import java.util.*
-import java.util.List
-import java.util.function.Function
-import kotlin.Any
-import kotlin.Array
-import kotlin.Boolean
-import kotlin.Comparator
-import kotlin.Exception
-import kotlin.Float
-import kotlin.IllegalStateException
-import kotlin.Int
-import kotlin.IntArray
-import kotlin.Long
-import kotlin.NumberFormatException
-import kotlin.Throwable
-import kotlin.Throws
-import kotlin.also
-import kotlin.arrayOf
-import kotlin.check
-import kotlin.collections.ArrayList
-import kotlin.collections.HashMap
-import kotlin.collections.HashSet
-import kotlin.collections.Iterable
-import kotlin.collections.LinkedHashMap
-import kotlin.collections.LinkedHashSet
-import kotlin.collections.MutableList
-import kotlin.collections.MutableMap
-import kotlin.collections.MutableSet
-import kotlin.collections.dropLastWhile
-import kotlin.collections.indices
-import kotlin.collections.isEmpty
-import kotlin.collections.iterator
-import kotlin.collections.mutableListOf
-import kotlin.collections.mutableSetOf
-import kotlin.collections.sort
-import kotlin.collections.toTypedArray
-import kotlin.io.iterator
-import kotlin.io.normalize
-import kotlin.io.resolve
-import kotlin.io.use
-import kotlin.math.max
-import kotlin.math.min
-import kotlin.plus
-import kotlin.text.StringBuilder
-import kotlin.text.compareTo
-import kotlin.text.contains
-import kotlin.text.endsWith
-import kotlin.text.equals
-import kotlin.text.get
-import kotlin.text.indexOf
-import kotlin.text.isBlank
-import kotlin.text.isEmpty
-import kotlin.text.iterator
-import kotlin.text.lowercase
-import kotlin.text.replace
-import kotlin.text.split
-import kotlin.text.startsWith
-import kotlin.text.substring
-import kotlin.text.toInt
-import kotlin.text.toLong
-import kotlin.text.toRegex
-import kotlin.text.trim
-import kotlin.use
+import kotlin.io.path.ExperimentalPathApi
+import kotlin.io.path.copyTo
+import kotlin.io.path.createDirectories
+import kotlin.io.path.deleteIfExists
+import kotlin.io.path.exists
+import kotlin.io.path.getLastModifiedTime
+import kotlin.io.path.isDirectory
+import kotlin.io.path.isRegularFile
+import kotlin.io.path.moveTo
+import kotlin.io.path.name
+import kotlin.io.path.readText
+import kotlin.io.path.useDirectoryEntries
+import kotlin.io.path.visitFileTree
+import kotlin.io.path.walk
+import kotlin.io.path.writeText
 
 object DlcUpdateService {
-    private val UPDATE_GSON: Gson = GsonBuilder().setPrettyPrinting().create()
     private const val PLATFORM_CLIENT = "client"
     private const val PLATFORM_SERVER = "server"
     private const val PLATFORM_UNIVERSAL = "universal"
-    private val RESUMING = ThreadLocal<Boolean>()
     private val CURRENT_UPDATE_CONTEXT = ThreadLocal<UpdateContext?>()
-    private val CURRENT_PROGRESS_LISTENER = ThreadLocal<ApplyProgressListener?>()
 
     class DlcUpdateMessage private constructor(
         val type: Type,
@@ -154,29 +110,14 @@ object DlcUpdateService {
     }
 
     @JvmStatic
-    fun checkForUpdates(): UpdateCheckResult {
-        if (!DlcConfig.isUpdateManagerOn()) {
-            val dlcRoot: Path? = dlcRoot
-            return UpdateCheckResult(DlcUpdateVersion.load(dlcRoot), mutableListOf<DlcUpdatePackage?>())
-        }
-        val dlcRoot: Path? = dlcRoot
-        val version = DlcUpdateVersion.load(dlcRoot)
-        val packages: MutableList<DlcUpdatePackage?> = scanUpdatePackages(dlcRoot)
-        val applicable: MutableList<DlcUpdatePackage?> = resolveUpdateChain(version, packages, false)
-        return UpdateCheckResult(version, applicable)
-    }
-
-    @JvmStatic
-    fun checkForUpdates(ignoreRollback: Boolean): UpdateCheckResult {
-        if (!DlcConfig.isUpdateManagerOn()) {
-            val dlcRoot: Path? = dlcRoot
-            return UpdateCheckResult(DlcUpdateVersion.load(dlcRoot), mutableListOf<DlcUpdatePackage?>())
-        }
-        val dlcRoot: Path? = dlcRoot
-        val version = DlcUpdateVersion.load(dlcRoot)
-        val packages: MutableList<DlcUpdatePackage?> = scanUpdatePackages(dlcRoot)
-        val applicable: MutableList<DlcUpdatePackage?> = resolveUpdateChain(version, packages, ignoreRollback)
-        return UpdateCheckResult(version, applicable)
+    @JvmOverloads
+    fun checkForUpdates(ignoreRollback: Boolean = false): UpdateCheckResult {
+        val root = dlcRoot
+        val version = DlcUpdateVersion.load(root)
+        val chain = if (DlcConfig.isUpdateManagerOn()) {
+            resolveUpdateChain(version, scanUpdatePackages(root), ignoreRollback)
+        } else mutableListOf()
+        return UpdateCheckResult(version, chain)
     }
 
     @JvmStatic
@@ -190,17 +131,17 @@ object DlcUpdateService {
         if (packages.isEmpty()) {
             return null
         }
-        val base: String = DlcUpdateService.safeVersion(current.getBase())
+        val base: String = safeVersion(current.base)
         val targetOld: String = safeVersion(dlcOld)
         var targetNew: String? = optionalVersion(dlcNew)
         if (targetNew == null) {
             targetNew = targetOld
         }
         for (pkg in packages) {
-            if (pkg == null || pkg.getManifest().getVersion() == null) {
+            if (pkg == null || pkg.manifest.version == null) {
                 continue
             }
-            val info = pkg.getManifest().getVersion()
+            val info = pkg.manifest.version
             if (!hasVersionTransition(info)) {
                 continue
             }
@@ -222,7 +163,7 @@ object DlcUpdateService {
         }
         val version = DlcUpdateVersion.load(dlcRoot)
         val packages: MutableList<DlcUpdatePackage?> = scanUpdatePackages(dlcRoot)
-        val currentBase: String? = version.getBase()
+        val currentBase: String? = version.base
         return resolveUpdateChainTo(version, packages, currentBase, targetDlcNew, ignoreRollback)
     }
 
@@ -238,7 +179,7 @@ object DlcUpdateService {
         }
         val version = DlcUpdateVersion.load(dlcRoot)
         val packages: MutableList<DlcUpdatePackage?> = scanUpdatePackages(dlcRoot)
-        val currentBase: String? = version.getBase()
+        val currentBase: String? = version.base
         return resolveUpdateChainTo(
             version,
             packages,
@@ -278,34 +219,25 @@ object DlcUpdateService {
     @JvmStatic
     @JvmOverloads
     fun applyUpdates(
-        packages: MutableList<DlcUpdatePackage?>?,
+        packages: List<DlcUpdatePackage?>?,
         forceMissing: Boolean,
-        progressListener: ApplyProgressListener? = null
-    ): UpdateApplyResult? {
-        CURRENT_PROGRESS_LISTENER.set(progressListener)
-        try {
-            return applyUpdatesInternal(packages, forceMissing)
-        } finally {
-            CURRENT_PROGRESS_LISTENER.remove()
-        }
-    }
+        progressListener: ApplyProgressListener? = null,
+    ): UpdateApplyResult = applyUpdatesInternal(packages, forceMissing, progressListener, resuming = false)
 
     @JvmStatic
-    fun resumeUpdates(packages: kotlin.collections.List<DlcUpdatePackage>, forceMissing: Boolean, listener: ApplyProgressListener): UpdateApplyResult {
-        RESUMING.set(true)
-        try { return applyUpdates(packages.toMutableList<DlcUpdatePackage?>(), forceMissing, listener)!! }
-        finally { RESUMING.remove() }
-    }
+    fun resumeUpdates(packages: List<DlcUpdatePackage>, forceMissing: Boolean, listener: ApplyProgressListener): UpdateApplyResult =
+        applyUpdatesInternal(packages, forceMissing, listener, resuming = true)
+
+    private fun DlcUpdatePackage.requiresManagerUpdate() =
+        manifest.isUpdateDLCM || compatibilityAction == DlcUpdatePackage.CompatibilityAction.UPDATE_MANAGER
 
     @JvmStatic
-    fun willDefer(packages: kotlin.collections.List<DlcUpdatePackage?>?): Boolean = RESUMING.get() != true && packages?.any { pkg ->
-        pkg != null && (pkg.getManifest().isUpdateDLCM() || pkg.getCompatibilityAction() == DlcUpdatePackage.CompatibilityAction.UPDATE_MANAGER)
-    } == true
+    fun willDefer(packages: List<DlcUpdatePackage?>?): Boolean = packages.orEmpty().any { it?.requiresManagerUpdate() == true }
 
     @JvmStatic
-    fun unknownParameters(packages: kotlin.collections.List<DlcUpdatePackage?>?): kotlin.collections.List<String> = packages.orEmpty().flatMap { pkg ->
-        if (pkg == null || pkg.getCompatibilityAction() != DlcUpdatePackage.CompatibilityAction.ASK) emptyList()
-        else pkg.getManifest().getUnknownParameters().map { pkg.getName() + ": " + it }
+    fun unknownParameters(packages: List<DlcUpdatePackage?>?): List<String> = packages.orEmpty().flatMap { pkg ->
+        if (pkg == null || pkg.compatibilityAction != DlcUpdatePackage.CompatibilityAction.ASK) emptyList()
+        else pkg.manifest.unknownParameters.map { pkg.name + ": " + it }
     }
 
     @JvmStatic
@@ -345,60 +277,57 @@ object DlcUpdateService {
     }
 
     private fun applyUpdatesInternal(
-        packages: MutableList<DlcUpdatePackage?>?,
-        forceMissing: Boolean
+        packages: List<DlcUpdatePackage?>?,
+        forceMissing: Boolean,
+        progress: ApplyProgressListener?,
+        resuming: Boolean,
     ): UpdateApplyResult {
-        if (packages == null || packages.isEmpty()) {
-            return UpdateApplyResult.Companion.empty()
-        }
+        if (packages.isNullOrEmpty()) return UpdateApplyResult.empty()
         if (packages.any { it == null }) return UpdateApplyResult.failed("Missing update manifest")
-        val unknown = unknownParameters(packages)
+        val chain = packages.requireNoNulls()
+        val unknown = unknownParameters(chain)
         if (unknown.isNotEmpty()) return UpdateApplyResult.compatibility(unknown)
-        notifyApplyProgress("Applying update...", -1f)
-        val dlcRoot: Path? = dlcRoot
-        var current = DlcUpdateVersion.load(dlcRoot)
+        progress?.onProgress("Applying update...", -1f)
+        val root = dlcRoot
+        var current = DlcUpdateVersion.load(root)
+        if (!resuming && willDefer(chain)) return scheduleManagerUpdate(chain, forceMissing, progress)
+
         var addedRequired = false
         var addedRemote = false
         var helperScheduled = false
-        var dlcManagerUpdated = false
-        val latestManager = packages.any { it?.getCompatibilityAction() == DlcUpdatePackage.CompatibilityAction.UPDATE_MANAGER }
-        val requiresDlcManagerUpdate = willDefer(packages)
-        val requestedDlcManagerVersions: LinkedHashSet<String?> = collectRequestedDlcManagerVersions(packages)
-        if (requiresDlcManagerUpdate && !latestManager && requestedDlcManagerVersions.size > 1) {
-            return UpdateApplyResult.Companion.failed("Conflicting UpdateDLCM versions in update chain")
-        }
-        val requiredDlcManagerVersion = if (latestManager) null else requestedDlcManagerVersions.stream().findFirst().orElse(null)
-        if (requiresDlcManagerUpdate) {
-            val progressMessage = if (requiredDlcManagerVersion == null)
-                "Downloading DLC Manager update..."
-            else
-                "Downloading DLC Manager update " + requiredDlcManagerVersion + "..."
-            notifyApplyProgress(progressMessage, -1f)
-            val managerResult = applyRequiredDlcManagerUpdate(requiredDlcManagerVersion)
-            if (!managerResult.isSuccess) {
-                return managerResult
-            }
-            helperScheduled = helperScheduled || managerResult.isHelperScheduled
-            dlcManagerUpdated = managerResult.isDlcManagerUpdated
-            try {
-                DlcPendingUpdate.schedule(packages.filterNotNull(), forceMissing)
-                return UpdateApplyResult.pending(managerResult.isDlcManagerUpdated)
-            } catch (exception: IOException) {
-                return UpdateApplyResult.failed(exception.message)
-            }
-        }
-        for (pkg in packages) {
-            val result = applyUpdate(pkg, current, forceMissing)
-            if (!result.isSuccess) {
-                return result
-            }
+        for (pkg in chain) {
+            val result = applyPackage(pkg, current, forceMissing, progress)
+            if (!result.isSuccess) return result
             addedRequired = addedRequired || result.addedRequired
             addedRemote = addedRemote || result.addedRemote
             helperScheduled = helperScheduled || result.isHelperScheduled
-            current = DlcUpdateVersion.load(dlcRoot)
+            current = DlcUpdateVersion.load(root)
         }
         clearUpdatePromptSkipMarker()
-        return UpdateApplyResult.Companion.success("OK", addedRequired, addedRemote, helperScheduled, dlcManagerUpdated)
+        return UpdateApplyResult.success("OK", addedRequired, addedRemote, helperScheduled, false)
+    }
+
+    private fun scheduleManagerUpdate(
+        packages: List<DlcUpdatePackage>,
+        forceMissing: Boolean,
+        progress: ApplyProgressListener?,
+    ): UpdateApplyResult {
+        val latest = packages.any { it.compatibilityAction == DlcUpdatePackage.CompatibilityAction.UPDATE_MANAGER }
+        val versions = if (latest) emptySet() else packages.mapNotNullTo(linkedSetOf()) { pkg ->
+            pkg.manifest.takeIf { it.isUpdateDLCM }?.updateDLCMVersion?.takeIf { it.isNotBlank() }?.trim { it <= ' ' }
+        }
+        if (versions.size > 1) return UpdateApplyResult.failed("Conflicting UpdateDLCM versions in update chain")
+        val version = versions.singleOrNull()
+        val suffix = version?.let { " $it" }.orEmpty()
+        progress?.onProgress("Downloading DLC Manager update$suffix...", -1f)
+        val manager = applyRequiredDlcManagerUpdate(version)
+        if (!manager.isSuccess) return manager
+        return try {
+            DlcPendingUpdate.schedule(packages, forceMissing)
+            UpdateApplyResult.pending(manager.isDlcManagerUpdated)
+        } catch (error: IOException) {
+            UpdateApplyResult.failed(error.message)
+        }
     }
 
     private fun applyRequiredDlcManagerUpdate(targetVersion: String?): UpdateApplyResult {
@@ -423,35 +352,25 @@ object DlcUpdateService {
         return UpdateApplyResult.Companion.success("OK", false, false, false, true)
     }
 
-    private fun collectRequestedDlcManagerVersions(packages: MutableList<DlcUpdatePackage?>?): LinkedHashSet<String?> {
-        val versions = LinkedHashSet<String?>()
-        if (packages == null) {
-            return versions
-        }
-        for (pkg in packages) {
-            if (pkg == null || !pkg.getManifest().isUpdateDLCM()) {
-                continue
-            }
-            val version = pkg.getManifest().getUpdateDLCMVersion()
-            if (version != null && !version.isBlank()) {
-                versions.add(version.trim { it <= ' ' })
-            }
-        }
-        return versions
-    }
-
     @JvmStatic
     fun applyUpdate(pkg: DlcUpdatePackage?, current: DlcUpdateVersion?, forceMissing: Boolean): UpdateApplyResult {
-        if (pkg == null) {
-            return UpdateApplyResult.Companion.failed("Missing update manifest")
+        if (pkg == null) return UpdateApplyResult.failed("Missing update manifest")
+        if (pkg.compatibilityAction == DlcUpdatePackage.CompatibilityAction.ASK && pkg.manifest.unknownParameters.isNotEmpty()) {
+            return UpdateApplyResult.compatibility(pkg.manifest.unknownParameters)
         }
-        if (pkg.getCompatibilityAction() == DlcUpdatePackage.CompatibilityAction.ASK && pkg.getManifest().getUnknownParameters().isNotEmpty()) {
-            return UpdateApplyResult.compatibility(pkg.getManifest().getUnknownParameters())
-        }
-        if (willDefer(listOf(pkg))) return applyUpdates(mutableListOf(pkg), forceMissing)!!
-        val force = forceMissing || pkg.getCompatibilityAction() == DlcUpdatePackage.CompatibilityAction.IGNORE
-        val manifest = pkg.getManifest()
-        val info = manifest.getVersion()
+        if (pkg.requiresManagerUpdate()) return applyUpdates(listOf(pkg), forceMissing)
+        return applyPackage(pkg, current, forceMissing, null)
+    }
+
+    private fun applyPackage(
+        pkg: DlcUpdatePackage,
+        current: DlcUpdateVersion?,
+        forceMissing: Boolean,
+        progress: ApplyProgressListener?,
+    ): UpdateApplyResult {
+        val force = forceMissing || pkg.compatibilityAction == DlcUpdatePackage.CompatibilityAction.IGNORE
+        val manifest = pkg.manifest
+        val info = manifest.version
         if (info == null) {
             return UpdateApplyResult.Companion.failed("Missing version info")
         }
@@ -459,20 +378,20 @@ object DlcUpdateService {
         if (dlcRoot == null) {
             return UpdateApplyResult.Companion.failed("Missing DLC root")
         }
-        if (!matchesVersion(current, info)) {
+        if (current == null || !matchesVersion(current, info)) {
             return UpdateApplyResult.Companion.failed("Version mismatch")
         }
 
         val hashIndex = try {
-            notifyApplyProgress("dlc_manager.update.organizing_resources", -1f)
+            progress?.onProgress("dlc_manager.update.organizing_resources", -1f)
             DlcUpdateHashIndex.prepare(DlcPaths.gameDir(), dlcRoot).also {
-                notifyApplyProgress("Applying update...", -1f)
+                progress?.onProgress("Applying update...", -1f)
             }
         } catch (exception: IOException) {
             return UpdateApplyResult.failed(exception.message)
         }
         val missingTargets: MutableList<String?> =
-            DlcUpdateService.findMissingUpdateTargets(manifest, DlcPaths.gameDir(), hashIndex)
+            findMissingUpdateTargets(manifest, DlcPaths.gameDir(), hashIndex)
         if (!missingTargets.isEmpty() && !force) {
             return UpdateApplyResult.Companion.missing(missingTargets)
         }
@@ -485,50 +404,50 @@ object DlcUpdateService {
         val meta = DlcUpdateMeta()
         val manifestHasDlc = hasExplicitDlc(info)
         val persistDlc = hasPersistedDlc(current) || manifestHasDlc
-        val sourceDlc = if (manifestHasDlc) sourceDlcVersion(info) else safeVersion(current!!.getDlc())
+        val sourceDlc = if (manifestHasDlc) sourceDlcVersion(info) else safeVersion(current.dlc)
         val targetDlc = if (manifestHasDlc) targetDlcVersion(info) else sourceDlc
         if (persistDlc) {
-            meta.setDlcOld(sourceDlc)
-            meta.setDlcNew(targetDlc)
+            meta.dlcOld = sourceDlc
+            meta.dlcNew = targetDlc
         }
-        meta.setBaseOld(DlcUpdateService.safeVersion(current!!.getBase()))
-        val baseNew: String? = optionalVersion(info.getBaseNew())
+        meta.baseOld = safeVersion(current.base)
+        val baseNew: String? = optionalVersion(info.baseNew)
         if (baseNew != null) {
-            meta.setBaseNew(baseNew)
+            meta.baseNew = baseNew
         }
-        meta.setTimestamp(System.currentTimeMillis().toString())
-        meta.setHidden(manifest.isHidden())
-        meta.setChangelog(manifest.getChangelog())
+        meta.timestamp = System.currentTimeMillis().toString()
+        meta.hidden = manifest.isHidden
+        meta.setChangelog(manifest.changelog)
         val nextBase: String =
-            if (baseNew != null) safeVersion(baseNew) else DlcUpdateService.safeVersion(current.getBase())
+            if (baseNew != null) safeVersion(baseNew) else safeVersion(current.base)
         val nextDlc: String = targetDlc
         val backupRoot: Path? = resolveMetaRootByPair(dlcRoot, nextBase, nextDlc)
         val metaPath: Path? = resolveMetaPath(backupRoot)
 
-        val context = UpdateContext(dlcRoot, staging, backupRoot, meta)
-        val presetSession = preparePresetUpdateSession(manifest.getUpdateOps(), dlcRoot)
+        val context = UpdateContext(dlcRoot, staging, backupRoot, meta, progress)
+        val presetSession = preparePresetUpdateSession(manifest.updateOps, dlcRoot)
 
         var worldBefore: String? = null
         var worldsRestored = false
         CURRENT_UPDATE_CONTEXT.set(context)
         try {
-            val worldAfter = if (pkg.isRestoreWorldsAfterReapply()) DlcUpdateWorldBackup.pointer(backupRoot!!, "after") else null
-            val worlds = pkg.getBackupWorlds().toMutableSet()
+            val worldAfter = if (pkg.isRestoreWorldsAfterReapply) DlcUpdateWorldBackup.pointer(backupRoot!!, "after") else null
+            val worlds = pkg.backupWorlds.toMutableSet()
             if (worldAfter != null) {
                 worlds.addAll(DlcUpdateWorldBackup.worldNames(backupRoot!!, worldAfter))
             }
-            notifyApplyProgress("dlc_manager.update.world_backing_up", -1f)
+            progress?.onProgress("dlc_manager.update.world_backing_up", -1f)
             worldBefore = DlcUpdateWorldBackup.capture(DlcPaths.gameDir(), backupRoot!!, worlds, "update")
-            notifyApplyProgress("Applying update...", -1f)
-            applyDeleteOps(manifest.getFileOps(), context, hashIndex)
-            applyMoveOps(manifest.getFileOps(), context)
-            applyAddOps(manifest.getFileOps(), context)
-            applyModifyOps(manifest.getFileOps(), context, force)
+            progress?.onProgress("Applying update...", -1f)
+            applyDeleteOps(manifest.fileOps, context, hashIndex)
+            applyMoveOps(manifest.fileOps, context)
+            applyAddOps(manifest.fileOps, context)
+            applyModifyOps(manifest.fileOps, context, force)
             disablePresetUpdatesForApply(presetSession)
-            applyUpdateOps(manifest.getUpdateOps(), context)
+            applyUpdateOps(manifest.updateOps, context)
             check(context.failureMessages.isEmpty()) { context.failureMessages.joinToString("\n") }
             if (context.helperScheduled) {
-                DlcUpdateHashIndex.invalidate(DlcPaths.gameDir(), dlcRoot, meta.getRestorePaths() + meta.getCreatedPaths())
+                DlcUpdateHashIndex.invalidate(DlcPaths.gameDir(), dlcRoot, meta.restorePaths + meta.createdPaths)
             } else {
                 DlcUpdateHashIndex.prepare(DlcPaths.gameDir(), dlcRoot)
             }
@@ -540,19 +459,14 @@ object DlcUpdateService {
             meta.save(metaPath)
 
             val updated = DlcUpdateVersion()
-            updated.setBase(nextBase)
+            updated.base = nextBase
             if (persistDlc) {
-                updated.setDlc(nextDlc)
+                updated.dlc = nextDlc
             }
-            updated.setRollbackFrom(null)
-            val previousChangelogShown = current.getChangelogShown()
-            updated.setChangelogShown(
-                if (previousChangelogShown.isNullOrBlank()) {
-                    composeVersionMarker(sourceBaseVersion(info), sourceDlc, persistDlc)
-                } else {
-                    previousChangelogShown
-                },
-            )
+            updated.rollbackFrom = null
+            val previousChangelogShown = current.changelogShown
+            updated.changelogShown = previousChangelogShown?.takeUnless { it.isBlank() }
+                ?: composeVersionMarker(sourceBaseVersion(info), sourceDlc, persistDlc)
             updated.save(dlcRoot)
 
             if (context.addedRemote) {
@@ -590,7 +504,7 @@ object DlcUpdateService {
     }
 
     @JvmStatic
-    fun rollbackTo(targetVersion: kotlin.String?): UpdateRollbackResult {
+    fun rollbackTo(targetVersion: String?): UpdateRollbackResult {
         val dlcRoot: Path? = dlcRoot
         if (dlcRoot == null) {
             return UpdateRollbackResult.Companion.failed("Missing DLC root")
@@ -599,14 +513,14 @@ object DlcUpdateService {
         if (targetVersion == null || targetVersion.isBlank()) {
             return UpdateRollbackResult.Companion.failed("Missing target version")
         }
-        val currentBase: kotlin.String = DlcUpdateService.safeVersion(current.getBase())
-        val currentDlc: kotlin.String = DlcUpdateService.safeVersion(current.getDlc())
+        val currentBase: String = safeVersion(current.base)
+        val currentDlc: String = safeVersion(current.dlc)
         val targetState = parseVersionState(targetVersion, currentBase)
         if (targetState == null) {
             return UpdateRollbackResult.Companion.failed("Missing target version")
         }
         if (stateMatchesTarget(currentBase, currentDlc, targetState)) {
-            return UpdateRollbackResult.Companion.success(current.getDlc())
+            return UpdateRollbackResult.Companion.success(current.dlc)
         }
 
         val chain: MutableList<DlcUpdateMeta?> = loadRollbackChain(dlcRoot, currentBase, currentDlc)
@@ -631,8 +545,8 @@ object DlcUpdateService {
             if (meta == null) {
                 break
             }
-            val metaTargetDlc: kotlin.String = targetDlcVersion(meta)
-            val metaTargetBase: kotlin.String = targetBaseVersion(meta)
+            val metaTargetDlc: String = targetDlcVersion(meta)
+            val metaTargetBase: String = targetBaseVersion(meta)
             if (working != metaTargetDlc || safeVersion(workingBase) != metaTargetBase) {
                 continue
             }
@@ -648,11 +562,11 @@ object DlcUpdateService {
             }
         }
         val updated = DlcUpdateVersion()
-        updated.setBase(workingBase)
+        updated.base = workingBase
         if (persistDlc) {
-            updated.setDlc(working)
+            updated.dlc = working
         }
-        updated.setRollbackFrom(beforeRollback)
+        updated.rollbackFrom = beforeRollback
         updated.save(dlcRoot)
         if (!stateMatchesTarget(workingBase, working, targetState)) {
             return UpdateRollbackResult.Companion.failed("Rollback incomplete")
@@ -667,17 +581,17 @@ object DlcUpdateService {
             return mutableListOf<DlcUpdateMeta?>()
         }
         val version = DlcUpdateVersion.load(dlcRoot)
-        return DlcUpdateService.loadRollbackChain(dlcRoot, version.getBase(), version.getDlc())
+        return loadRollbackChain(dlcRoot, version.base, version.dlc)
     }
 
     @JvmStatic
-    fun listUpdateHistoryFrom(startVersion: kotlin.String?): MutableList<DlcUpdateMeta?> {
+    fun listUpdateHistoryFrom(startVersion: String?): MutableList<DlcUpdateMeta?> {
         val dlcRoot: Path? = dlcRoot
         if (dlcRoot == null || startVersion == null || startVersion.isBlank()) {
             return mutableListOf<DlcUpdateMeta?>()
         }
         val version = DlcUpdateVersion.load(dlcRoot)
-        val start = DlcUpdateService.parseVersionState(startVersion, version.getBase())
+        val start = parseVersionState(startVersion, version.base)
         if (start == null) {
             return mutableListOf<DlcUpdateMeta?>()
         }
@@ -689,13 +603,13 @@ object DlcUpdateService {
     }
 
     @JvmStatic
-    fun loadMetaForVersion(dlcVersion: kotlin.String?): DlcUpdateMeta? {
+    fun loadMetaForVersion(dlcVersion: String?): DlcUpdateMeta? {
         val dlcRoot: Path? = dlcRoot
         if (dlcRoot == null || dlcVersion == null || dlcVersion.isBlank()) {
             return null
         }
         val version = DlcUpdateVersion.load(dlcRoot)
-        val base: kotlin.String? = version.getBase()
+        val base: String? = version.base
         val meta = loadMetaForVersion(dlcRoot, base, dlcVersion)
         if (meta != null) {
             return meta
@@ -704,7 +618,7 @@ object DlcUpdateService {
     }
 
     @JvmStatic
-    fun loadMetaForVersion(baseVersion: kotlin.String?, dlcVersion: kotlin.String?): DlcUpdateMeta? {
+    fun loadMetaForVersion(baseVersion: String?, dlcVersion: String?): DlcUpdateMeta? {
         val dlcRoot: Path? = dlcRoot
         if (dlcRoot == null) {
             return null
@@ -713,25 +627,21 @@ object DlcUpdateService {
     }
 
     @JvmStatic
-    fun buildChangelogText(packages: MutableList<DlcUpdatePackage?>?, lang: kotlin.String?): kotlin.String {
-        if (packages == null || packages.isEmpty()) {
+    fun buildChangelogText(packages: MutableList<DlcUpdatePackage?>?, lang: String?): String {
+        if (packages.isNullOrEmpty()) {
             return ""
         }
-        val builder = StringBuilder()
-        for (pkg in packages) {
-            if (pkg == null || pkg.getManifest().getVersion() == null) {
-                continue
-            }
-            val text = pkg.getManifest().resolveChangelog(lang)
-            if (text.isBlank()) {
-                continue
-            }
-            val info = pkg.getManifest().getVersion()
-            if (builder.length > 0) {
-                builder.append("\n\n")
-            }
-            if (info != null) {
-                builder.append(
+        return buildString {
+            for (pkg in packages) {
+                val info = pkg?.manifest?.version ?: continue
+                val text = pkg.manifest.resolveChangelog(lang)
+                if (text.isBlank()) {
+                    continue
+                }
+                if (isNotEmpty()) {
+                    append("\n\n")
+                }
+                append(
                     formatCompactTransition(
                         sourceBaseVersion(info),
                         sourceDlcVersion(info),
@@ -739,231 +649,141 @@ object DlcUpdateService {
                         targetDlcVersion(info)
                     )
                 ).append("\n")
+                append(text.trim { it <= ' ' })
             }
-            builder.append(text.trim { it <= ' ' })
         }
-        return builder.toString()
     }
 
     @get:JvmStatic
-    val updateDir: Path?
-        get() {
-            val dlcRoot: Path? = dlcRoot
-            return if (dlcRoot == null) null else dlcRoot.resolve("update")
-        }
+    val updateDir: Path? get() = dlcRoot?.resolve("update")
 
     @JvmStatic
     fun ensureUpdateDir() {
-        if (!DlcConfig.isUpdateManagerOn()) {
-            return
-        }
-        val updateDir: Path? = updateDir
-        if (updateDir == null) {
-            return
-        }
+        if (!DlcConfig.isUpdateManagerOn()) return
         try {
-            Files.createDirectories(updateDir)
-        } catch (ignored: IOException) {
+            updateDir?.createDirectories()
+        } catch (_: IOException) {
         }
     }
 
     @JvmStatic
-    fun isImportPackageValid(zipPath: Path?): Boolean {
-        return validateImportPackage(zipPath).isValid
-    }
+    fun isImportPackageValid(zipPath: Path?) = validateImportPackage(zipPath).isValid
 
     @JvmStatic
-    fun validateImportPackage(zipPath: Path?): ImportValidationResult {
-        if (zipPath == null) {
-            return ImportValidationResult.INVALID_PACKAGE
+    fun validateImportPackage(zipPath: Path?): ImportValidationResult =
+        validateVersion(DlcUpdatePackage.fromZip(zipPath)?.manifest?.version)
+
+    private fun validateVersion(info: DlcUpdateManifest.VersionInfo?): ImportValidationResult {
+        if (info == null) return ImportValidationResult.INVALID_PACKAGE
+        val root = dlcRoot ?: return ImportValidationResult.DLC_ROOT_MISSING
+        val current = DlcUpdateVersion.load(root)
+        return when {
+            !hasVersionTransition(info) -> ImportValidationResult.INVALID_PACKAGE
+            !isPlatformCompatible(info) -> ImportValidationResult.PLATFORM_MISMATCH
+            safeVersion(current.base) != sourceBaseVersion(info) ||
+                safeVersion(current.dlc) != sourceDlcVersion(info) -> ImportValidationResult.VERSION_MISMATCH
+            else -> ImportValidationResult.VALID
         }
-        val pkg = DlcUpdatePackage.fromZip(zipPath)
-        if (pkg == null || pkg.getManifest().getVersion() == null) {
-            return ImportValidationResult.INVALID_PACKAGE
-        }
-        val dlcRoot: Path? = dlcRoot
-        if (dlcRoot == null) {
-            return ImportValidationResult.DLC_ROOT_MISSING
-        }
-        val current = DlcUpdateVersion.load(dlcRoot)
-        val info = pkg.getManifest().getVersion()
-        if (!hasVersionTransition(info)) {
-            return ImportValidationResult.INVALID_PACKAGE
-        }
-        if (!isPlatformCompatible(info)) {
-            return ImportValidationResult.PLATFORM_MISMATCH
-        }
-        val currentBase: kotlin.String = DlcUpdateService.safeVersion(current.getBase())
-        val currentDlc: kotlin.String = DlcUpdateService.safeVersion(current.getDlc())
-        if (currentBase != sourceBaseVersion(info) || currentDlc != sourceDlcVersion(info)) {
-            return ImportValidationResult.VERSION_MISMATCH
-        }
-        return ImportValidationResult.VALID
+    }
+
+    internal sealed interface PackageImport {
+        object Imported : PackageImport
+        object Rejected : PackageImport
+        data class Invalid(val validation: ImportValidationResult) : PackageImport
+    }
+
+    internal fun importLocalPackage(path: Path): PackageImport {
+        val before = path.snapshot() ?: return PackageImport.Invalid(ImportValidationResult.INVALID_PACKAGE)
+        val info = DlcUpdatePackage.fromZip(path)?.manifest?.version
+        val validation = validateVersion(info)
+        if (before != path.snapshot()) return PackageImport.Rejected
+        if (!validation.isValid || info == null) return PackageImport.Invalid(validation)
+        return if (storePackage(path, info)) PackageImport.Imported else PackageImport.Rejected
+    }
+
+    private data class ArchiveStamp(val key: Any?, val size: Long, val modified: java.nio.file.attribute.FileTime)
+
+    private fun Path.snapshot(): ArchiveStamp? = try {
+        val attrs = Files.readAttributes(this, BasicFileAttributes::class.java)
+        ArchiveStamp(attrs.fileKey(), attrs.size(), attrs.lastModifiedTime())
+    } catch (_: IOException) {
+        null
     }
 
     @JvmStatic
     fun importUpdatePackage(zipPath: Path?): Boolean {
-        if (zipPath == null || !Files.exists(zipPath)) {
-            return false
-        }
-        val pkg = DlcUpdatePackage.fromZip(zipPath)
-        if (pkg == null || pkg.getManifest().getVersion() == null) {
-            return false
-        }
-        val updateDir: Path? = updateDir
-        if (updateDir == null) {
-            return false
-        }
-        try {
-            Files.createDirectories(updateDir)
-            val target = updateDir.resolve(zipPath.getFileName().toString())
-            if (target.normalize() != zipPath.normalize()) {
-                if (!copyWithHelperFallback(zipPath, target, true)) {
-                    return false
-                }
-            }
-            removeDuplicatePackages(updateDir, target, pkg.getManifest().getVersion())
-            return true
-        } catch (ignored: IOException) {
-            return false
+        val pkg = DlcUpdatePackage.fromZip(zipPath) ?: return false
+        return storePackage(pkg.archivePath, pkg.manifest.version ?: return false)
+    }
+
+    private fun storePackage(path: Path, info: DlcUpdateManifest.VersionInfo): Boolean {
+        val dir = updateDir ?: return false
+        return try {
+            val target = dir.createDirectories().resolve(path.fileName.toString())
+            if (target.normalize() != path.normalize() && !copyWithHelperFallback(path, target, true)) return false
+            removeDuplicatePackages(dir, target, info)
+            true
+        } catch (_: IOException) {
+            false
         }
     }
 
     @JvmStatic
     fun skipPromptForUpdate(result: UpdateCheckResult?) {
-        val span = resolveUpdatePromptSpan(result)
-        if (span == null) {
-            return
-        }
-        try {
-            val obj = JsonObject()
-            obj.addProperty("fromBase", span.fromBase)
-            obj.addProperty("fromDlc", span.fromDlc)
-            obj.addProperty("toBase", span.toBase)
-            obj.addProperty("toDlc", span.toDlc)
-            obj.addProperty("skippedAt", Instant.now().toString())
-            DlcUpdateSkipStore.writeSection(DlcUpdateSkipStore.SECTION_HOT_UPDATE, obj)
-        } catch (ignored: Exception) {
-        }
+        result?.promptSpan()?.let(DlcUpdateSkipStore::saveHot)
     }
 
     @JvmStatic
-    fun isPromptSkippedForUpdate(result: UpdateCheckResult?): Boolean {
-        val span = resolveUpdatePromptSpan(result)
-        if (span == null) {
-            return false
-        }
-        val obj = DlcUpdateSkipStore.readSection(DlcUpdateSkipStore.SECTION_HOT_UPDATE)
-        if (obj == null) {
-            return false
-        }
-        val fromBase: kotlin.String = safeVersion(readJsonString(obj, "fromBase"))
-        val fromDlc: kotlin.String = safeVersion(readJsonString(obj, "fromDlc"))
-        val toBase: kotlin.String = safeVersion(readJsonString(obj, "toBase"))
-        val toDlc: kotlin.String = safeVersion(readJsonString(obj, "toDlc"))
-        return span.fromBase == fromBase
-                && span.fromDlc == fromDlc
-                && span.toBase == toBase
-                && span.toDlc == toDlc
-    }
+    fun isPromptSkippedForUpdate(result: UpdateCheckResult?): Boolean =
+        result?.promptSpan()?.let(DlcUpdateSkipStore::matchesHot) ?: false
 
-    private fun resolveUpdatePromptSpan(result: UpdateCheckResult?): UpdatePromptSpan? {
-        if (result == null || !result.hasUpdates() || result.current == null) {
-            return null
-        }
-        val updates: MutableList<DlcUpdatePackage?>? =
-            result.updates
-        if (updates == null || updates.isEmpty()) {
-            return null
-        }
-        var tail: DlcUpdateManifest.VersionInfo? = null
-        for (i in updates.indices.reversed()) {
-            val pkg = updates.get(i)
-            if (pkg == null || pkg.getManifest().getVersion() == null) {
-                continue
-            }
-            tail = pkg.getManifest().getVersion()
-            break
-        }
-        if (tail == null) {
-            return null
-        }
-        val span = UpdatePromptSpan()
-        span.fromBase = DlcUpdateService.safeVersion(result.current.getBase())
-        span.fromDlc = DlcUpdateService.safeVersion(result.current.getDlc())
-        span.toBase = targetBaseVersion(tail)
-        span.toDlc = targetDlcVersion(tail)
-        return span
+    private fun UpdateCheckResult.promptSpan(): DlcUpdateSkipStore.Span? {
+        val from = current ?: return null
+        val to = updates.asReversed().firstNotNullOfOrNull { it?.manifest?.version } ?: return null
+        return DlcUpdateSkipStore.Span(
+            safeVersion(from.base), safeVersion(from.dlc), targetBaseVersion(to), targetDlcVersion(to),
+        )
     }
 
     private fun clearUpdatePromptSkipMarker() {
         DlcUpdateSkipStore.removeSection(DlcUpdateSkipStore.SECTION_HOT_UPDATE)
     }
 
+    private data class PackageKey(
+        val platform: String,
+        val fromBase: String,
+        val toBase: String,
+        val fromDlc: String,
+        val toDlc: String,
+    )
+
     private fun scanUpdatePackages(dlcRoot: Path?): MutableList<DlcUpdatePackage?> {
-        if (dlcRoot == null) {
-            return mutableListOf<DlcUpdatePackage?>()
-        }
-        val updateDir = dlcRoot.resolve("update")
-        if (!Files.isDirectory(updateDir)) {
-            return mutableListOf<DlcUpdatePackage?>()
-        }
-        val packages: MutableList<DlcUpdatePackage?> = ArrayList<DlcUpdatePackage?>()
+        val dir = dlcRoot?.resolve("update") ?: return mutableListOf()
+        if (!dir.isDirectory()) return mutableListOf()
+        val newest = linkedMapOf<PackageKey, Pair<Long, DlcUpdatePackage>>()
         try {
-            Files.list(updateDir).use { stream ->
-                stream.filter { path: Path -> Files.isRegularFile(path) }
-                    .filter { path: Path ->
-                        path.getFileName() != null && path.getFileName().toString().lowercase(Locale.getDefault())
-                            .endsWith(".zip")
+            dir.useDirectoryEntries { paths ->
+                for (path in paths) {
+                    if (!path.fileName.toString().endsWith(".zip", true) || !path.isRegularFile()) continue
+                    val pkg = DlcUpdatePackage.fromZip(path) ?: continue
+                    val info = pkg.manifest.version ?: continue
+                    if (!isPlatformCompatible(info)) continue
+                    val key = PackageKey(versionPlatform(info), sourceBaseVersion(info), targetBaseVersion(info),
+                        sourceDlcVersion(info), targetDlcVersion(info))
+                    val modified = try {
+                        path.getLastModifiedTime().toMillis()
+                    } catch (_: IOException) {
+                        0L
                     }
-                    .forEach { path: Path ->
-                        val pkg = DlcUpdatePackage.fromZip(path)
-                        if (pkg != null && isPackageCompatible(pkg)) {
-                            packages.add(pkg)
-                        }
-                    }
+                    if (modified >= (newest[key]?.first ?: Long.MIN_VALUE)) newest[key] = modified to pkg
+                }
             }
-        } catch (ignored: IOException) {
+        } catch (_: IOException) {
         }
-        return dedupeUpdatePackages(packages)
+        return newest.values.mapTo(mutableListOf()) { it.second }
     }
 
-    private fun dedupeUpdatePackages(packages: MutableList<DlcUpdatePackage?>?): MutableList<DlcUpdatePackage?> {
-        if (packages == null || packages.isEmpty()) {
-            return mutableListOf<DlcUpdatePackage?>()
-        }
-        val best: MutableMap<kotlin.String?, DlcUpdatePackage?> = LinkedHashMap<kotlin.String?, DlcUpdatePackage?>()
-        val times: MutableMap<kotlin.String?, Long?> = HashMap<kotlin.String?, Long?>()
-        for (pkg in packages) {
-            if (pkg == null || pkg.getManifest().getVersion() == null) {
-                continue
-            }
-            val info = pkg.getManifest().getVersion()
-            val key =
-                versionPlatform(info) + "|" + sourceBaseVersion(info) + "|" + targetBaseVersion(info) + "|" + sourceDlcVersion(
-                    info
-                ) + "|" + targetDlcVersion(info)
-            val modified = getLastModifiedMillis(pkg.getArchivePath())
-            val existing = times.get(key)
-            if (existing == null || modified >= existing) {
-                best.put(key, pkg)
-                times.put(key, modified)
-            }
-        }
-        return ArrayList<DlcUpdatePackage?>(best.values)
-    }
-
-    private fun getLastModifiedMillis(path: Path?): Long {
-        if (path == null) {
-            return 0L
-        }
-        try {
-            return Files.getLastModifiedTime(path).toMillis()
-        } catch (ignored: IOException) {
-            return 0L
-        }
-    }
-
+    @OptIn(ExperimentalPathApi::class)
     private fun removeDuplicatePackages(
         updateDir: Path?,
         keepPath: Path?,
@@ -973,26 +793,13 @@ object DlcUpdateService {
             return
         }
         try {
-            Files.walk(updateDir).use { stream ->
-                stream.filter { path: Path ->
-                    path.getFileName() != null && path.getFileName().toString().lowercase(
-                        Locale.getDefault()
-                    ).endsWith(".zip")
+            updateDir.walk()
+                .filter { it != keepPath && it.name.endsWith(".zip", true) }
+                .forEach { path ->
+                    val info = DlcUpdatePackage.fromZip(path)?.manifest?.version ?: return@forEach
+                    if (sameVersion(versionInfo, info)) deleteWithHelperFallback(path)
                 }
-                    .forEach { path: Path ->
-                        if (path == keepPath) {
-                            return@forEach
-                        }
-                        val pkg = DlcUpdatePackage.fromZip(path)
-                        if (pkg == null || pkg.getManifest().getVersion() == null) {
-                            return@forEach
-                        }
-                        if (sameVersion(versionInfo, pkg.getManifest().getVersion())) {
-                            deleteWithHelperFallback(path)
-                        }
-                    }
-            }
-        } catch (ignored: IOException) {
+        } catch (_: IOException) {
         }
     }
 
@@ -1007,174 +814,114 @@ object DlcUpdateService {
                 && versionPlatform(left) == versionPlatform(right)
     }
 
+    private fun DlcUpdateVersion.allowsUpdates(packages: List<DlcUpdatePackage?>, ignoreRollback: Boolean): Boolean {
+        val marker = rollbackFrom
+        return ignoreRollback || marker.isNullOrBlank() || packages.any { pkg ->
+            val info = pkg?.manifest?.version ?: return@any false
+            rollbackMarkerMatchesSource(marker, sourceBaseVersion(info), sourceDlcVersion(info))
+        }
+    }
+
     private fun resolveUpdateChain(
-        version: DlcUpdateVersion?, packages: MutableList<DlcUpdatePackage?>?,
-        ignoreRollback: Boolean
+        version: DlcUpdateVersion,
+        packages: List<DlcUpdatePackage?>,
+        ignoreRollback: Boolean,
     ): MutableList<DlcUpdatePackage?> {
-        if (version == null || packages == null || packages.isEmpty()) {
-            return mutableListOf<DlcUpdatePackage?>()
+        if (!version.allowsUpdates(packages, ignoreRollback)) return mutableListOf()
+        val remaining = packages.filterNotNull().filter { hasVersionTransition(it.manifest.version) }
+            .groupByTo(mutableMapOf()) { sourceBaseVersion(it.manifest.version) }
+        val order = Comparator<DlcUpdatePackage> { left, right ->
+            val a = left.manifest.version
+            val b = right.manifest.version
+            val base = compareVersion(targetBaseVersion(a), targetBaseVersion(b))
+            if (base != 0) base else compareVersion(targetDlcVersion(a), targetDlcVersion(b))
         }
-        if (!ignoreRollback && version.getRollbackFrom() != null && !version.getRollbackFrom()!!.isBlank()) {
-            val hasNewer = packages.stream().anyMatch { pkg: DlcUpdatePackage? ->
-                val info = pkg?.getManifest()?.getVersion()
-                info != null && DlcUpdateService.rollbackMarkerMatchesSource(
-                    version.getRollbackFrom(),
-                    sourceBaseVersion(info),
-                    sourceDlcVersion(info)
-                )
-            }
-            if (!hasNewer) {
-                return mutableListOf<DlcUpdatePackage?>()
-            }
-        }
-        val remaining: MutableList<DlcUpdatePackage> = ArrayList<DlcUpdatePackage>(packages)
-        val chain: MutableList<DlcUpdatePackage?> = ArrayList<DlcUpdatePackage?>()
-        var currentBase: kotlin.String = DlcUpdateService.safeVersion(version.getBase())
-        var currentDlc: kotlin.String = DlcUpdateService.safeVersion(version.getDlc())
+        val chain = mutableListOf<DlcUpdatePackage?>()
+        var base = safeVersion(version.base)
+        var dlc = safeVersion(version.dlc)
         while (true) {
-            val candidates: MutableList<DlcUpdatePackage> = ArrayList<DlcUpdatePackage>()
-            for (pkg in remaining) {
-                val info = pkg.getManifest().getVersion()
-                if (info == null) {
-                    continue
-                }
-                if (!hasVersionTransition(info)) {
-                    continue
-                }
-                if (currentBase == sourceBaseVersion(info) &&
-                    (!hasExplicitDlc(info) || currentDlc == sourceDlcVersion(info))
-                ) {
-                    candidates.add(pkg)
-                }
-            }
-            if (candidates.isEmpty()) {
-                break
-            }
-            candidates.sortWith(
-                Comparator
-                    .comparing<DlcUpdatePackage, kotlin.String>(
-                        { pkg: DlcUpdatePackage -> targetBaseVersion(pkg.getManifest().getVersion()) },
-                        DlcUpdateService::compareVersion
-                    )
-                    .thenComparing(
-                        { pkg: DlcUpdatePackage -> targetDlcVersion(pkg.getManifest().getVersion()) },
-                        DlcUpdateService::compareVersion
-                    )
-            )
-            val chosen = candidates.get(0)
-            chain.add(chosen)
-            remaining.remove(chosen)
-            val info = chosen.getManifest().getVersion()
-            currentBase = targetBaseVersion(info)
-            if (hasExplicitDlc(info)) {
-                currentDlc = targetDlcVersion(info)
-            }
+            val bucket = remaining[base] ?: break
+            val chosen = bucket.asSequence().filter {
+                val info = it.manifest.version
+                !hasExplicitDlc(info) || sourceDlcVersion(info) == dlc
+            }.minWithOrNull(order) ?: break
+            chain += chosen
+            bucket.remove(chosen)
+            val info = chosen.manifest.version
+            base = targetBaseVersion(info)
+            if (hasExplicitDlc(info)) dlc = targetDlcVersion(info)
         }
         return chain
     }
 
+    private data class VersionKey(val base: String, val dlc: String)
+
     private fun resolveUpdateChainTo(
-        version: DlcUpdateVersion?, packages: MutableList<DlcUpdatePackage?>?,
-        targetBase: kotlin.String?, targetDlc: kotlin.String?, ignoreRollback: Boolean
+        version: DlcUpdateVersion?,
+        packages: List<DlcUpdatePackage?>?,
+        targetBase: String?,
+        targetDlc: String?,
+        ignoreRollback: Boolean,
     ): MutableList<DlcUpdatePackage?> {
-        if (version == null || packages == null || packages.isEmpty()) {
-            return mutableListOf<DlcUpdatePackage?>()
-        }
-        val targetBaseVersion: kotlin.String = safeVersion(targetBase)
-        val targetDlcVersion: kotlin.String = safeVersion(targetDlc)
-        if (targetBaseVersion.isEmpty() || targetDlcVersion.isEmpty()) {
-            return mutableListOf<DlcUpdatePackage?>()
-        }
-        val startBase: kotlin.String = DlcUpdateService.safeVersion(version.getBase())
-        val startDlc: kotlin.String = DlcUpdateService.safeVersion(version.getDlc())
-        if (startBase == targetBaseVersion && startDlc == targetDlcVersion) {
-            return mutableListOf<DlcUpdatePackage?>()
-        }
-        if (!ignoreRollback && version.getRollbackFrom() != null && !version.getRollbackFrom()!!.isBlank()) {
-            val hasNewer = packages.stream().anyMatch { pkg: DlcUpdatePackage? ->
-                val info = pkg!!.getManifest().getVersion()
-                info != null && DlcUpdateService.rollbackMarkerMatchesSource(
-                    version.getRollbackFrom(),
-                    sourceBaseVersion(info),
-                    sourceDlcVersion(info)
-                )
+        if (version == null || packages.isNullOrEmpty()) return mutableListOf()
+        val target = VersionKey(safeVersion(targetBase), safeVersion(targetDlc))
+        val start = VersionKey(safeVersion(version.base), safeVersion(version.dlc))
+        if (target.base.isEmpty() || target.dlc.isEmpty() || start == target) return mutableListOf()
+        if (!version.allowsUpdates(packages, ignoreRollback)) return mutableListOf()
+        val outgoing = packages.asSequence().filterNotNull()
+            .filter { hasVersionTransition(it.manifest.version) }
+            .groupBy {
+                val info = it.manifest.version
+                VersionKey(sourceBaseVersion(info), sourceDlcVersion(info))
             }
-            if (!hasNewer) {
-                return mutableListOf<DlcUpdatePackage?>()
-            }
-        }
-        val filtered: MutableList<DlcUpdatePackage> = ArrayList<DlcUpdatePackage>()
-        for (pkg in packages) {
-            if (pkg == null || pkg.getManifest().getVersion() == null) {
-                continue
-            }
-            val info = pkg.getManifest().getVersion()
-            if (!hasVersionTransition(info)) {
-                continue
-            }
-            filtered.add(pkg)
-        }
-        if (filtered.isEmpty()) {
-            return mutableListOf<DlcUpdatePackage?>()
-        }
-        val byOld: MutableMap<kotlin.String, MutableList<DlcUpdatePackage>> =
-            HashMap<kotlin.String, MutableList<DlcUpdatePackage>>()
-        for (pkg in filtered) {
-            val info = pkg.getManifest().getVersion()
-            val oldState: kotlin.String = stateKey(sourceBaseVersion(info), sourceDlcVersion(info))
-            byOld.computeIfAbsent(oldState) { ArrayList<DlcUpdatePackage>() }.add(pkg)
-        }
-        val queue = ArrayDeque<PathNode>()
-        val visited: MutableSet<kotlin.String?> = HashSet<kotlin.String?>()
-        queue.add(PathNode(startBase, startDlc, ArrayList<DlcUpdatePackage?>()))
-        visited.add(stateKey(startBase, startDlc))
-        while (!queue.isEmpty()) {
-            val node = queue.poll()
-            if (node.base == targetBaseVersion && node.dlc == targetDlcVersion) {
-                return node.path
-            }
-            val nextPkgs = byOld.get(stateKey(node.base, node.dlc))
-            if (nextPkgs == null || nextPkgs.isEmpty()) {
-                continue
-            }
-            for (pkg in nextPkgs) {
-                val info = pkg.getManifest().getVersion()
-                val nextBase: kotlin.String = targetBaseVersion(info)
-                val nextDlc: kotlin.String = targetDlcVersion(info)
-                val nextState: kotlin.String = stateKey(nextBase, nextDlc)
-                if (visited.contains(nextState)) {
-                    continue
+        val queue = ArrayDeque<VersionKey>()
+        val previous = mutableMapOf<VersionKey, Pair<VersionKey, DlcUpdatePackage>>()
+        queue.addLast(start)
+        while (queue.isNotEmpty()) {
+            val from = queue.removeFirst()
+            for (pkg in outgoing[from].orEmpty()) {
+                val info = pkg.manifest.version
+                val next = VersionKey(targetBaseVersion(info), targetDlcVersion(info))
+                if (next == start || next in previous) continue
+                previous[next] = from to pkg
+                if (next == target) {
+                    val chain = mutableListOf<DlcUpdatePackage?>()
+                    var cursor = target
+                    while (cursor != start) {
+                        val (parent, step) = previous.getValue(cursor)
+                        chain += step
+                        cursor = parent
+                    }
+                    chain.reverse()
+                    return chain
                 }
-                val nextPath: MutableList<DlcUpdatePackage?> = ArrayList<DlcUpdatePackage?>(node.path)
-                nextPath.add(pkg)
-                visited.add(nextState)
-                queue.add(PathNode(nextBase, nextDlc, nextPath))
+                queue.addLast(next)
             }
         }
-        return mutableListOf<DlcUpdatePackage?>()
+        return mutableListOf()
     }
 
     private fun resolveUpdateChainTo(
         version: DlcUpdateVersion?,
         packages: MutableList<DlcUpdatePackage?>?,
-        targetBaseOld: kotlin.String?,
-        targetDlcOld: kotlin.String?,
-        targetBaseNew: kotlin.String?,
-        targetDlcNew: kotlin.String?,
+        targetBaseOld: String?,
+        targetDlcOld: String?,
+        targetBaseNew: String?,
+        targetDlcNew: String?,
         ignoreRollback: Boolean
     ): MutableList<DlcUpdatePackage?> {
         if (version == null || packages == null || packages.isEmpty()) {
             return mutableListOf<DlcUpdatePackage?>()
         }
-        val oldBase: kotlin.String = safeVersion(targetBaseOld)
-        val targetOld: kotlin.String = safeVersion(targetDlcOld)
-        var newBase: kotlin.String? = optionalVersion(targetBaseNew)
+        val oldBase: String = safeVersion(targetBaseOld)
+        val targetOld: String = safeVersion(targetDlcOld)
+        var newBase: String? = optionalVersion(targetBaseNew)
         if (newBase == null) {
             newBase = oldBase
         } else {
             newBase = safeVersion(newBase)
         }
-        var targetNew: kotlin.String? = optionalVersion(targetDlcNew)
+        var targetNew: String? = optionalVersion(targetDlcNew)
         if (targetNew == null) {
             targetNew = targetOld
         } else {
@@ -1185,10 +932,10 @@ object DlcUpdateService {
         }
         var targetPkg: DlcUpdatePackage? = null
         for (pkg in packages) {
-            if (pkg == null || pkg.getManifest().getVersion() == null) {
+            if (pkg == null || pkg.manifest.version == null) {
                 continue
             }
-            val info = pkg.getManifest().getVersion()
+            val info = pkg.manifest.version
             if (!hasVersionTransition(info)) {
                 continue
             }
@@ -1206,8 +953,8 @@ object DlcUpdateService {
         if (targetPkg == null) {
             return mutableListOf<DlcUpdatePackage?>()
         }
-        val currentBase: kotlin.String = DlcUpdateService.safeVersion(version.getBase())
-        val currentDlc: kotlin.String = DlcUpdateService.safeVersion(version.getDlc())
+        val currentBase: String = safeVersion(version.base)
+        val currentDlc: String = safeVersion(version.dlc)
         if (currentDlc == targetOld
             && currentBase == oldBase
         ) {
@@ -1233,32 +980,32 @@ object DlcUpdateService {
         if (!isPlatformCompatible(info)) {
             return false
         }
-        val base: kotlin.String = DlcUpdateService.safeVersion(current.getBase())
-        val dlc: kotlin.String = DlcUpdateService.safeVersion(current.getDlc())
+        val base: String = safeVersion(current.base)
+        val dlc: String = safeVersion(current.dlc)
         return base == sourceBaseVersion(info)
                 && (!hasExplicitDlc(info) || dlc == sourceDlcVersion(info))
     }
 
-    private fun findMissingUpdateTargets(manifest: DlcUpdateManifest?, gameDir: Path, hashIndex: DlcUpdateHashIndex): MutableList<kotlin.String?> {
-        if (manifest == null || manifest.getFileOps() == null) {
-            return mutableListOf<kotlin.String?>()
+    private fun findMissingUpdateTargets(manifest: DlcUpdateManifest?, gameDir: Path, hashIndex: DlcUpdateHashIndex): MutableList<String?> {
+        if (manifest == null || manifest.fileOps == null) {
+            return mutableListOf<String?>()
         }
-        val missing: LinkedHashSet<kotlin.String?> = LinkedHashSet<kotlin.String?>()
-        for (entry in manifest.getFileOps()!!.getModify()) {
-            val target: Path? = resolveGamePath(gameDir, entry.getTargetPath())
-            if (target == null || !Files.exists(target)) {
-                addMissingPath(missing, entry.getTargetPath())
+        val missing: LinkedHashSet<String?> = LinkedHashSet<String?>()
+        for (entry in manifest.fileOps!!.modify) {
+            val target: Path? = resolveGamePath(gameDir, entry.targetPath)
+            if (target == null || !target.exists()) {
+                addMissingPath(missing, entry.targetPath)
             }
         }
-        for (raw in manifest.getFileOps()!!.getDel()) {
+        for (raw in manifest.fileOps!!.del) {
             if (raw.isBlank()) {
                 continue
             }
-            if (!DlcPathUtil.hasWildcard(raw) && hashIndex.findDeleteMatches(gameDir, raw, manifest.getFileOps()!!.getDeleteHashes()[raw]).isEmpty()) {
+            if (!DlcPathUtil.hasWildcard(raw) && hashIndex.findDeleteMatches(gameDir, raw, manifest.fileOps!!.deleteHashes[raw]).isEmpty()) {
                 addMissingPath(missing, raw)
             }
         }
-        for (entry in manifest.getFileOps()!!.getMove().entries) {
+        for (entry in manifest.fileOps!!.move.entries) {
             val rawFrom = entry.key
             if (rawFrom.isBlank()) {
                 continue
@@ -1267,10 +1014,10 @@ object DlcUpdateService {
                 addMissingPath(missing, rawFrom)
             }
         }
-        return ArrayList<kotlin.String?>(missing)
+        return ArrayList<String?>(missing)
     }
 
-    private fun addMissingPath(missing: MutableSet<kotlin.String?>, path: kotlin.String?) {
+    private fun addMissingPath(missing: MutableSet<String?>, path: String?) {
         if (path.isNullOrBlank()) {
             return
         }
@@ -1282,11 +1029,11 @@ object DlcUpdateService {
             return
         }
         val gameDir = DlcPaths.gameDir()
-        for (raw in ops.getDel()) {
+        for (raw in ops.del) {
             if (raw.isBlank()) {
                 continue
             }
-            for (target in hashIndex.findDeleteMatches(gameDir, raw, ops.getDeleteHashes()[raw])) {
+            for (target in hashIndex.findDeleteMatches(gameDir, raw, ops.deleteHashes[raw])) {
                 DlcUpdateJournal.beforeOperation(target)
                 val actualRelative = DlcPathUtil.toGameRelativePath(target)
                 backupPath(actualRelative, target, context)
@@ -1303,7 +1050,7 @@ object DlcUpdateService {
         val addedRequiredFiles: MutableList<Path?> = ArrayList<Path?>()
         var hasRemoteAdd = false
         var hasRequiredAdd = false
-        for (key in ops.getAdd().keys) {
+        for (key in ops.add.keys) {
             val normalized = key.replace('\\', '/')
             if (normalized.startsWith("remote/")) {
                 hasRemoteAdd = true
@@ -1312,30 +1059,30 @@ object DlcUpdateService {
                 hasRequiredAdd = true
             }
         }
-        for (entry in ops.getAdd().entries) {
+        for (entry in ops.add.entries) {
             val sourceKey = entry.key
             val add = entry.value
             if (sourceKey.isBlank()) {
                 continue
             }
             val source: Path? = resolveStagingPath(context.stagingRoot, sourceKey)
-            if (source == null || !Files.exists(source)) {
+            if (source == null || !source.exists()) {
                 continue
             }
-            val target: Path? = DlcUpdateService.resolveGamePath(DlcPaths.gameDir(), add.getAppliedTarget())
+            val target: Path? = resolveGamePath(DlcPaths.gameDir(), add.appliedTarget)
             if (target == null) {
                 continue
             }
             DlcUpdateJournal.beforeOperation(target)
-            val sourceIsDir = add.isSourceDir() || Files.isDirectory(source)
-            val targetIsDir = add.getAppliedTarget() != null && add.getAppliedTarget()!!.endsWith("/")
+            val sourceIsDir = add.isSourceDir || source.isDirectory()
+            val targetIsDir = add.appliedTarget?.endsWith("/") == true
             if (sourceIsDir) {
-                applyAddDirectory(source, target, add.getOverrideMode(), sourceKey, targetIsDir, context)
+                applyAddDirectory(source, target, add.overrideMode, sourceKey, targetIsDir, context)
                 if (isRemotePath(target, context.dlcRoot)) {
                     context.addedRemote = true
                 }
             } else {
-                applyAddFile(source, target, add.getOverrideMode(), sourceKey, targetIsDir, context)
+                applyAddFile(source, target, add.overrideMode, sourceKey, targetIsDir, context)
             }
             if (isRequiredPath(target, context.dlcRoot)) {
                 addedRequiredFiles.add(target)
@@ -1351,18 +1098,18 @@ object DlcUpdateService {
         if (ops == null || context == null) {
             return
         }
-        if (ops.getMove().isEmpty()) {
+        if (ops.move.isEmpty()) {
             return
         }
         val gameDir: Path = DlcPaths.gameDir()
-        for (entry in ops.getMove().entries) {
+        for (entry in ops.move.entries) {
             val rawFrom = entry.key
             val rawTo = entry.value
             if (rawFrom.isBlank() || rawTo.isBlank()) {
                 continue
             }
             val from: Path? = resolveGamePath(gameDir, rawFrom)
-            if (from == null || !Files.exists(from)) {
+            if (from == null || !from.exists()) {
                 continue
             }
             val toIsDirHint = rawTo.endsWith("/")
@@ -1370,23 +1117,21 @@ object DlcUpdateService {
             if (to == null) {
                 continue
             }
-            if (toIsDirHint || Files.isDirectory(to)) {
-                to = to.resolve(from.getFileName().toString())
+            if (toIsDirHint || to.isDirectory()) {
+                to = to.resolve(from.fileName.toString())
             }
             DlcUpdateJournal.beforeOperation(from)
             DlcUpdateJournal.beforeOperation(to)
-            val destExisted = Files.exists(to)
+            val destExisted = to.exists()
             backupPath(DlcPathUtil.toGameRelativePath(from), from, context)
             if (destExisted) {
                 backupPath(DlcPathUtil.toGameRelativePath(to), to, context)
                 deleteRecursive(to)
             } else {
-                context.meta!!.getCreatedPaths().add(DlcPathUtil.toGameRelativePath(to))
+                context.meta.createdPaths.add(DlcPathUtil.toGameRelativePath(to))
             }
             try {
-                if (to.getParent() != null) {
-                    Files.createDirectories(to.getParent())
-                }
+                to.parent?.createDirectories()
                 if (moveWithHelperFallback(from, to, true)) {
                     continue
                 }
@@ -1401,17 +1146,17 @@ object DlcUpdateService {
     }
 
     private fun applyAddDirectory(
-        source: Path?, target: Path, mode: DlcUpdateManifest.OverrideMode, rawSourceKey: kotlin.String?,
+        source: Path?, target: Path, mode: DlcUpdateManifest.OverrideMode, rawSourceKey: String?,
         targetIsDir: Boolean, context: UpdateContext
     ) {
         var targetIsDir = targetIsDir
-        if (!targetIsDir && !Files.isDirectory(target)) {
+        if (!targetIsDir && !target.isDirectory()) {
             targetIsDir = true
         }
         if (!targetIsDir) {
             return
         }
-        if (Files.exists(target)) {
+        if (target.exists()) {
             when (mode) {
                 DlcUpdateManifest.OverrideMode.NONE -> {
                     return
@@ -1435,7 +1180,7 @@ object DlcUpdateService {
                 }
             }
         } else {
-            context.meta!!.getCreatedPaths().add(DlcPathUtil.toGameRelativePath(target))
+            context.meta.createdPaths.add(DlcPathUtil.toGameRelativePath(target))
             copyRecursive(source, target)
         }
     }
@@ -1444,26 +1189,21 @@ object DlcUpdateService {
         source: Path,
         target: Path,
         mode: DlcUpdateManifest.OverrideMode?,
-        rawSourceKey: kotlin.String?,
+        rawSourceKey: String?,
         targetIsDir: Boolean,
         context: UpdateContext
     ) {
-        var actualTarget: Path? = target
-        if (targetIsDir || Files.isDirectory(target)) {
-            actualTarget = target.resolve(source.getFileName().toString())
-        }
-        if (Files.exists(actualTarget)) {
+        val actualTarget = if (targetIsDir || target.isDirectory()) target.resolve(source.fileName) else target
+        if (actualTarget.exists()) {
             if (mode == DlcUpdateManifest.OverrideMode.FALSE || mode == DlcUpdateManifest.OverrideMode.NONE) {
                 return
             }
             backupPath(DlcPathUtil.toGameRelativePath(actualTarget), actualTarget, context)
         } else {
-            context.meta!!.getCreatedPaths().add(DlcPathUtil.toGameRelativePath(actualTarget))
+            context.meta.createdPaths.add(DlcPathUtil.toGameRelativePath(actualTarget))
         }
         try {
-            if (actualTarget!!.getParent() != null) {
-                Files.createDirectories(actualTarget.getParent())
-            }
+            actualTarget.parent?.createDirectories()
             if (!copyWithHelperFallback(source, actualTarget, true)) {
                 return
             }
@@ -1481,25 +1221,25 @@ object DlcUpdateService {
         if (ops == null) {
             return
         }
-        for (entry in ops.getModify()) {
-            val target: Path? = DlcUpdateService.resolveGamePath(DlcPaths.gameDir(), entry.getTargetPath())
-            if (target == null || !Files.exists(target)) {
+        for (entry in ops.modify) {
+            val target: Path? = resolveGamePath(DlcPaths.gameDir(), entry.targetPath)
+            if (target == null || !target.exists()) {
                 if (forceMissing) {
                     continue
                 }
                 throw IllegalStateException("Missing modify target")
             }
             DlcUpdateJournal.beforeOperation(target)
-            backupPath(entry.getTargetPath(), target, context)
-            val content: kotlin.String? = readString(target)
+            backupPath(entry.targetPath, target, context)
+            val content: String? = readString(target)
             if (content == null) {
                 continue
             }
-            val find = entry.getNormalizedFind()
+            val find = entry.normalizedFind
             if (find == null || find.isEmpty()) {
                 continue
             }
-            val replaced: kotlin.String? = replaceOccurrences(content, find, entry.getReplace()!!, entry.getWhich())
+            val replaced: String? = replaceOccurrences(content, find, entry.replace!!, entry.which)
             if (content != replaced) {
                 writeString(target, replaced)
             }
@@ -1514,25 +1254,25 @@ object DlcUpdateService {
         if (ops == null || context == null || context.dlcRoot == null) {
             return
         }
-        if (!ops.getRemote().isEmpty()) {
-            applyRemoteUpdateOps(ops.getRemote(), context)
+        if (ops.remote.isNotEmpty()) {
+            applyRemoteUpdateOps(ops.remote, context)
         }
-        if (!ops.getRequired().isEmpty()) {
-            applyRequiredUpdateOps(ops.getRequired(), context)
+        if (ops.required.isNotEmpty()) {
+            applyRequiredUpdateOps(ops.required, context)
         }
-        if (!ops.getInfo().isEmpty()) {
-            applyInfoUpdateOps(ops.getInfo(), context)
+        if (ops.info.isNotEmpty()) {
+            applyInfoUpdateOps(ops.info, context)
         }
-        if (!ops.getPreset().isEmpty()) {
-            applyPresetUpdateOps(ops.getPreset(), context)
+        if (ops.preset.isNotEmpty()) {
+            applyPresetUpdateOps(ops.preset, context)
         }
     }
 
     private fun applyInfoUpdateOps(
-        updates: MutableMap<kotlin.String, DlcUpdateManifest.UpdateEntry>,
+        updates: MutableMap<String, DlcUpdateManifest.UpdateEntry>,
         context: UpdateContext
     ) {
-        val infoByIdentifier: MutableMap<kotlin.String?, Path?> = loadInfoConfigPathByIdentifier(context.dlcRoot)
+        val infoByIdentifier: MutableMap<String?, Path?> = loadInfoConfigPathByIdentifier(context.dlcRoot)
         if (infoByIdentifier.isEmpty()) {
             return
         }
@@ -1542,7 +1282,7 @@ object DlcUpdateService {
                 continue
             }
             val infoPath = infoByIdentifier.get(identifier)
-            if (infoPath == null || !Files.exists(infoPath)) {
+            if (infoPath == null || !infoPath.exists()) {
                 continue
             }
             val updateEntry = update.value
@@ -1552,10 +1292,10 @@ object DlcUpdateService {
     }
 
     private fun applyPresetUpdateOps(
-        updates: MutableMap<kotlin.String, DlcUpdateManifest.UpdateEntry>,
+        updates: MutableMap<String, DlcUpdateManifest.UpdateEntry>,
         context: UpdateContext
     ) {
-        val presetById: MutableMap<kotlin.String?, Path?> = loadPresetConfigPathById(context.dlcRoot)
+        val presetById = loadPresetConfigPathById(context.dlcRoot)
         if (presetById.isEmpty()) {
             return
         }
@@ -1565,7 +1305,7 @@ object DlcUpdateService {
                 continue
             }
             val presetPath: Path? = findPresetConfigPath(presetById, presetId)
-            if (presetPath == null || !Files.exists(presetPath)) {
+            if (presetPath == null || !presetPath.exists()) {
                 continue
             }
             val updateEntry = update.value
@@ -1576,10 +1316,10 @@ object DlcUpdateService {
 
     @Throws(IOException::class, InterruptedException::class)
     private fun applyRemoteUpdateOps(
-        updates: MutableMap<kotlin.String, DlcUpdateManifest.UpdateEntry>,
+        updates: MutableMap<String, DlcUpdateManifest.UpdateEntry>,
         context: UpdateContext
     ) {
-        val entries: MutableMap<kotlin.String?, DlcRemoteEntry?> = loadRemoteEntries(context.dlcRoot)
+        val entries: MutableMap<String?, DlcRemoteEntry?> = loadRemoteEntries(context.dlcRoot)
         if (entries.isEmpty()) {
             return
         }
@@ -1592,26 +1332,26 @@ object DlcUpdateService {
             if (entry == null) {
                 continue
             }
-            val shouldRedownload = hasRemoteDownloadSourceChanges(entry, update.value)
+            val shouldRedownload = hasDownloadSourceChanges(entry, update.value)
             if (shouldRedownload) {
                 context.addedRemote = true
             }
             val wasEnabled = isRemoteEnabled(entry)
             if (shouldRedownload && wasEnabled) prepareRemoteUpdateBackups(entry, context)
             val oldTarget: Path? = entry.getTargetPath()
-            val oldHistoryKey = oldTarget?.let { DlcResourceHistory.key(buildConfigKey(entry.getDlcRoot(), it, entry.getType()) ?: "", "dlc") }
+            val oldHistoryKey = oldTarget?.let { DlcResourceHistory.key(buildConfigKey(entry.dlcRoot, it, entry.type) ?: "", "dlc") }
             if (shouldRedownload && wasEnabled && oldTarget != null) {
                 uninstallDlcPath(oldTarget, context.dlcRoot, context)
             }
-            if (shouldRedownload && oldTarget != null && Files.exists(oldTarget)) {
-                if (oldTarget.toAbsolutePath().normalize().startsWith(entry.getDlcRoot()!!.toAbsolutePath().normalize().resolve("downloaded/DLCs"))) backupAndDelete(oldTarget, context)
+            if (shouldRedownload && oldTarget != null && oldTarget.exists()) {
+                if (oldTarget.toAbsolutePath().normalize().startsWith(entry.dlcRoot!!.toAbsolutePath().normalize().resolve("downloaded/DLCs"))) backupAndDelete(oldTarget, context)
                 else backupPath(DlcPathUtil.toGameRelativePath(oldTarget), oldTarget, context)
             }
             val updateEntry = update.value
-            val configPath: Path? = entry.getConfigPath()
-            if (configPath != null && Files.exists(configPath)) {
+            val configPath: Path? = entry.configPath
+            if (configPath != null && configPath.exists()) {
                 backupPath(DlcPathUtil.toGameRelativePath(configPath), configPath, context)
-                updateRemoteConfigFields(configPath, updateEntry)
+                updateDownloadConfig(configPath, updateEntry)
                 entry = DlcRemoteLoader.loadSingle(configPath, context.dlcRoot)
                 if (entry == null) {
                     continue
@@ -1620,23 +1360,14 @@ object DlcUpdateService {
             if (!shouldRedownload) {
                 continue
             }
-            val downloaded = downloadRemoteEntry(entry, true)
-            if (downloaded == null) {
-                throw IOException("remote update download failed")
-            }
-            if (downloaded.path != null) {
-                val created: kotlin.String = DlcPathUtil.toGameRelativePath(downloaded.path)
-                if (!created.isBlank() && !context.meta!!.getCreatedPaths().contains(created)) {
-                    context.meta.getCreatedPaths().add(created)
-                }
-            }
-            if (downloaded.fileName != null && !downloaded.fileName.isBlank()) {
+            val downloaded = context.downloadWithRetry(entry.resolver(), entry::resolveTargetPath)
+            if (downloaded.fileName.isNotBlank()) {
                 updateRemoteFileName(configPath, downloaded.fileName)
             }
             if (wasEnabled) {
                 if (oldHistoryKey != null) {
-                    val newHistoryKey = DlcResourceHistory.key(buildConfigKey(entry.getDlcRoot(), downloaded.path, entry.getType()) ?: "", "dlc")
-                    DlcResourceHistory.rekey(entry.getDlcRoot()!!, "dlc", oldHistoryKey, newHistoryKey)
+                    val newHistoryKey = DlcResourceHistory.key(buildConfigKey(entry.dlcRoot, downloaded.path, entry.type) ?: "", "dlc")
+                    DlcResourceHistory.rekey(entry.dlcRoot!!, "dlc", oldHistoryKey, newHistoryKey)
                     context.resourceRekeys[oldHistoryKey] = newHistoryKey
                 }
                 val applied: MutableList<Path?> = applyRemoteTargets(entry, downloaded.path, context)
@@ -1647,11 +1378,11 @@ object DlcUpdateService {
 
     @Throws(IOException::class, InterruptedException::class)
     private fun applyRequiredUpdateOps(
-        updates: MutableMap<kotlin.String, DlcUpdateManifest.UpdateEntry>,
+        updates: MutableMap<String, DlcUpdateManifest.UpdateEntry>,
         context: UpdateContext
     ) {
-        val entries: MutableMap<kotlin.String?, DlcRequiredEntry?> = loadRequiredEntries(context.dlcRoot)
-        val infoByIdentifier: MutableMap<kotlin.String?, Path?> = loadInfoConfigPathByIdentifier(context.dlcRoot)
+        val entries: MutableMap<String?, DlcRequiredEntry?> = loadRequiredEntries(context.dlcRoot)
+        val infoByIdentifier: MutableMap<String?, Path?> = loadInfoConfigPathByIdentifier(context.dlcRoot)
         if (entries.isEmpty()) {
             return
         }
@@ -1665,21 +1396,21 @@ object DlcUpdateService {
                 continue
             }
             val infoPath = infoByIdentifier.get(identifier)
-            val shouldRedownload = hasRequiredDownloadSourceChanges(entry, update.value)
-            val oldFileName: kotlin.String? = resolveRequiredFileName(entry, context.dlcRoot)
+            val shouldRedownload = hasDownloadSourceChanges(entry, update.value)
+            val oldFileName: String? = resolveRequiredFileName(entry, context.dlcRoot)
             val appliedTargets: MutableList<AppliedTarget> = collectExistingRequiredTargets(entry, oldFileName)
             val wasApplied = !appliedTargets.isEmpty()
             if (shouldRedownload && oldFileName != null) {
                 val oldDownload = entry.resolveDownloadPath(oldFileName)
-                if (oldDownload != null && Files.exists(oldDownload)) {
+                if (oldDownload != null && oldDownload.exists()) {
                     backupAndDelete(oldDownload, context)
                 }
             }
             val updateEntry = update.value
-            val configPath = entry.getConfigPath()
-            if (configPath != null && Files.exists(configPath)) {
+            val configPath = entry.configPath
+            if (configPath != null && configPath.exists()) {
                 backupPath(DlcPathUtil.toGameRelativePath(configPath), configPath, context)
-                updateRequiredConfigFields(configPath, updateEntry)
+                updateDownloadConfig(configPath, updateEntry)
                 syncInfoConfigFields(infoPath, updateEntry, context)
                 entry = DlcRequiredLoader.loadSingle(configPath, context.dlcRoot)
                 if (entry == null) {
@@ -1689,17 +1420,10 @@ object DlcUpdateService {
             if (!shouldRedownload) {
                 continue
             }
-            val downloaded = downloadRequiredEntry(entry, true)
-            if (downloaded == null) {
-                throw IOException("required update download failed")
+            val downloaded = context.downloadWithRetry(entry.resolver(), entry::resolveDownloadPath) { target ->
+                DlcResourceHistory.downloaded(requireNotNull(entry.dlcRoot), entry.historyKey, entry.getIdentifier(), entry.configPath, target)
             }
-            if (downloaded.path != null) {
-                val created: kotlin.String = DlcPathUtil.toGameRelativePath(downloaded.path)
-                if (!created.isBlank() && !context.meta!!.getCreatedPaths().contains(created)) {
-                    context.meta.getCreatedPaths().add(created)
-                }
-            }
-            if (downloaded.fileName != null && !downloaded.fileName.isBlank()) {
+            if (downloaded.fileName.isNotBlank()) {
                 updateRequiredFileName(configPath, downloaded.fileName)
                 rewriteInfoFileWithNewFileName(infoPath, downloaded.fileName, context)
             }
@@ -1709,102 +1433,39 @@ object DlcUpdateService {
         }
     }
 
-    private fun hasRemoteDownloadSourceChanges(
-        entry: DlcRemoteEntry?,
-        update: DlcUpdateManifest.UpdateEntry?
-    ): Boolean {
-        if (entry == null || update == null) {
-            return false
-        }
-        if (update.getCurseforge() != null
-            && normalizeNullable(update.getCurseforge()) != DlcUpdateService.normalizeNullable(entry.getCurseforgeFileId())
-        ) {
-            return true
-        }
-        if (update.getModrinth() != null
-            && normalizeNullable(update.getModrinth()) != DlcUpdateService.normalizeNullable(entry.getModrinthVersionId())
-        ) {
-            return true
-        }
-        if (update.getFields().containsKey("download.directUrl")) {
-            return normalizeStringList(readStringArray(update.getFields().get("download.directUrl"))) !=
-                DlcUpdateService.normalizeStringList(entry.getDirectUrls())
-        }
-        return false
+    private fun hasDownloadSourceChanges(entry: DlcDownloadSource?, update: DlcUpdateManifest.UpdateEntry?): Boolean {
+        if (entry == null || update == null) return false
+        fun String?.normalized() = this?.trim { it <= ' ' }
+        fun List<String?>.normalized() = mapNotNull { it.normalized()?.takeIf(String::isNotEmpty) }
+        if (update.curseforge?.normalized()?.let { it != entry.curseforgeFileId.normalized() } == true) return true
+        if (update.modrinth?.normalized()?.let { it != entry.modrinthVersionId.normalized() } == true) return true
+        val fields = update.fields
+        return "download.directUrl" in fields && readStringArray(fields["download.directUrl"]).normalized() != entry.directUrls.normalized()
     }
 
-    private fun hasRequiredDownloadSourceChanges(
-        entry: DlcRequiredEntry?,
-        update: DlcUpdateManifest.UpdateEntry?
-    ): Boolean {
-        if (entry == null || update == null) {
-            return false
-        }
-        if (update.getCurseforge() != null
-            && normalizeNullable(update.getCurseforge()) != normalizeNullable(entry.getCurseforgeFileId())
-        ) {
-            return true
-        }
-        if (update.getModrinth() != null
-            && normalizeNullable(update.getModrinth()) != normalizeNullable(entry.getModrinthVersionId())
-        ) {
-            return true
-        }
-        if (update.getFields().containsKey("download.directUrl")) {
-            return normalizeStringList(readStringArray(update.getFields().get("download.directUrl"))) !=
-                normalizeStringList(entry.getDirectUrls().toMutableList())
-        }
-        return false
-    }
-
-    private fun normalizeNullable(value: kotlin.String?): kotlin.String? {
-        if (value == null) {
-            return null
-        }
-        val trimmed = value.trim { it <= ' ' }
-        return if (trimmed.isEmpty()) "" else trimmed
-    }
-
-    private fun normalizeStringList(values: MutableList<kotlin.String?>?): MutableList<kotlin.String?> {
-        if (values == null || values.isEmpty()) {
-            return mutableListOf<kotlin.String?>()
-        }
-        val normalized: MutableList<kotlin.String?> = ArrayList<kotlin.String?>()
-        for (value in values) {
-            if (value == null) {
-                continue
-            }
-            val trimmed = value.trim { it <= ' ' }
-            if (!trimmed.isEmpty()) {
-                normalized.add(trimmed)
-            }
-        }
-        return normalized
-    }
-
-    private fun readStringArray(element: JsonElement?): MutableList<kotlin.String?> {
-        val values: MutableList<kotlin.String?> = ArrayList<kotlin.String?>()
-        if (element == null || element.isJsonNull()) {
+    private fun readStringArray(element: DcValue?): MutableList<String?> {
+        val values: MutableList<String?> = ArrayList<String?>()
+        if (element == null || element.isNull) {
             return values
         }
-        if (element.isJsonPrimitive()) {
-            values.add(element.getAsString())
+        if (element.isScalar) {
+            values.add(element.asString())
             return values
         }
-        if (element.isJsonArray()) {
-            for (child in element.getAsJsonArray()) {
-                if (child != null && !child.isJsonNull() && child.isJsonPrimitive()) {
-                    values.add(child.getAsString())
+        if (element is DcArray) {
+            for (child in element) {
+                if (child != null && !child.isNull && child.isScalar) {
+                    values.add(child.asString())
                 }
             }
         }
         return values
     }
 
-    private fun loadRemoteEntries(dlcRoot: Path?): MutableMap<kotlin.String?, DlcRemoteEntry?> {
-        val map: MutableMap<kotlin.String?, DlcRemoteEntry?> = HashMap<kotlin.String?, DlcRemoteEntry?>()
+    private fun loadRemoteEntries(dlcRoot: Path?): MutableMap<String?, DlcRemoteEntry?> {
+        val map: MutableMap<String?, DlcRemoteEntry?> = HashMap<String?, DlcRemoteEntry?>()
         for (entry in DlcRemoteLoader.load(dlcRoot)) {
-            val id: kotlin.String? = entry.getDlcIdentifier()
+            val id: String? = entry.dlcIdentifier
             if (id != null && !id.isBlank()) {
                 map.put(id, entry)
             }
@@ -1812,19 +1473,19 @@ object DlcUpdateService {
         return map
     }
 
-    private fun loadRequiredEntries(dlcRoot: Path?): MutableMap<kotlin.String?, DlcRequiredEntry?> {
-        val map: MutableMap<kotlin.String?, DlcRequiredEntry?> = HashMap<kotlin.String?, DlcRequiredEntry?>()
+    private fun loadRequiredEntries(dlcRoot: Path?): MutableMap<String?, DlcRequiredEntry?> {
+        val map: MutableMap<String?, DlcRequiredEntry?> = HashMap<String?, DlcRequiredEntry?>()
         val requiredDir = if (dlcRoot == null) null else dlcRoot.resolve("required")
-        if (requiredDir == null || !Files.isDirectory(requiredDir)) {
+        if (requiredDir == null || !requiredDir.isDirectory()) {
             return map
         }
         try {
-            Files.newDirectoryStream(requiredDir).use { stream ->
+            requiredDir.useDirectoryEntries { stream ->
                 for (path in stream) {
-                    if (path.getFileName() == null) {
+                    if (path.fileName == null) {
                         continue
                     }
-                    val fileName = path.getFileName().toString()
+                    val fileName = path.name
                     if (!DlcDcFormatUtil.isDcName(fileName)) {
                         continue
                     }
@@ -1848,11 +1509,11 @@ object DlcUpdateService {
 
     private fun remoteItem(entry: DlcRemoteEntry?, source: Path?): DlcItem? {
         if (entry == null || source == null) return null
-        val type = entry.getType() ?: DlcType.UNKNOWN
-        val identifier = entry.getDlcIdentifier()?.takeIf { it.isNotBlank() } ?: source.fileName.toString()
-        val item = DlcItem(buildConfigKey(entry.getDlcRoot(), source, type), identifier, identifier, type, source, entry.getAppliedTargetRaw(), false, null, null, emptyList(), emptyList(), true, false, entry.isConfigType(), false)
-        item.setDlcRoot(entry.getDlcRoot()!!)
-        item.setMatchMode(entry.getMatchMode())
+        val type = entry.type ?: DlcType.UNKNOWN
+        val identifier = entry.dlcIdentifier?.takeIf { it.isNotBlank() } ?: source.fileName.toString()
+        val item = DlcItem(buildConfigKey(entry.dlcRoot, source, type), identifier, identifier, type, source, entry.appliedTargetRaw, false, null, null, emptyList(), emptyList(), true, false, entry.isConfigType, false)
+        item.setDlcRoot(entry.dlcRoot!!)
+        item.setMatchMode(entry.matchMode)
         return item
     }
 
@@ -1879,12 +1540,12 @@ object DlcUpdateService {
 
     private fun collectExistingRequiredTargets(
         entry: DlcRequiredEntry?,
-        fileName: kotlin.String?
+        fileName: String?
     ): MutableList<AppliedTarget> {
         if (entry == null) return mutableListOf()
         try {
             val result = mutableListOf<AppliedTarget>()
-            for (path in com.cozooo.dlc_manager.client.required.DlcRequiredInstaller.paths(entry)) if (Files.exists(path)) {
+            for (path in com.cozooo.dlc_manager.client.required.DlcRequiredInstaller.paths(entry)) if (path.exists()) {
                 val directory = !entry.shouldUnzip(fileName) && !entry.resolveAppliedTargets().contains(path)
                 result.add(AppliedTarget(if (directory) path.parent else path, directory))
             }
@@ -1892,92 +1553,56 @@ object DlcUpdateService {
         } catch (exception: IOException) { throw java.io.UncheckedIOException("Required resource target resolution failed", exception) }
     }
 
-    private fun updateRemoteConfigFields(configPath: Path?, update: DlcUpdateManifest.UpdateEntry?) {
-        if (configPath == null || update == null) {
-            return
-        }
-        val obj = readJson(configPath)
-        if (obj == null) {
-            return
-        }
-        if (update.getCurseforge() != null && !update.getCurseforge()!!.isBlank()) {
-            obj.addProperty("curseforge_fileid", update.getCurseforge())
-        }
-        if (update.getModrinth() != null && !update.getModrinth()!!.isBlank()) {
-            obj.addProperty("modrinth_versionid", update.getModrinth())
-        }
+    private fun updateDownloadConfig(configPath: Path?, update: DlcUpdateManifest.UpdateEntry?) {
+        if (configPath == null || update == null) return
+        val obj = readDc(configPath) ?: return
+        if (!update.curseforge.isNullOrBlank()) obj.put("curseforge_fileid", update.curseforge)
+        if (!update.modrinth.isNullOrBlank()) obj.put("modrinth_versionid", update.modrinth)
         applyEntryFieldUpdates(obj, update, FieldUpdateMode.NORMAL)
-        writeJson(configPath, obj)
-    }
-
-    private fun updateRequiredConfigFields(configPath: Path?, update: DlcUpdateManifest.UpdateEntry?) {
-        if (configPath == null || update == null) {
-            return
-        }
-        val obj = readJson(configPath)
-        if (obj == null) {
-            return
-        }
-        if (update.getCurseforge() != null && !update.getCurseforge()!!.isBlank()) {
-            obj.addProperty("curseforge_fileid", update.getCurseforge())
-        }
-        if (update.getModrinth() != null && !update.getModrinth()!!.isBlank()) {
-            obj.addProperty("modrinth_versionid", update.getModrinth())
-        }
-        applyEntryFieldUpdates(obj, update, FieldUpdateMode.NORMAL)
-        writeJson(configPath, obj)
+        writeDc(configPath, obj)
     }
 
     private fun syncInfoConfigFields(infoPath: Path?, update: DlcUpdateManifest.UpdateEntry?, context: UpdateContext?) {
-        if (infoPath == null || update == null || !Files.exists(infoPath)) {
+        if (infoPath == null || update == null || !infoPath.exists()) {
             return
         }
-        val info = readJson(infoPath)
-        if (info == null) {
-            return
-        }
+        val info = readDc(infoPath) ?: return
         if (applyEntryFieldUpdates(info, update, FieldUpdateMode.INFO_ALLOWED)) {
             backupPath(DlcPathUtil.toGameRelativePath(infoPath), infoPath, context)
-            writeJson(infoPath, info)
+            writeDc(infoPath, info)
         }
     }
 
     private fun updateInfoConfigFields(infoPath: Path?, update: DlcUpdateManifest.UpdateEntry?) {
-        if (infoPath == null || update == null || !Files.exists(infoPath)) {
+        if (infoPath == null || update == null || !infoPath.exists()) {
             return
         }
-        val info = readJson(infoPath)
-        if (info == null) {
-            return
-        }
+        val info = readDc(infoPath) ?: return
         if (applyEntryFieldUpdates(info, update, FieldUpdateMode.NORMAL)) {
-            writeJson(infoPath, info)
+            writeDc(infoPath, info)
         }
     }
 
     private fun updatePresetConfigFields(presetPath: Path?, update: DlcUpdateManifest.UpdateEntry?) {
-        if (presetPath == null || update == null || !Files.exists(presetPath)) {
+        if (presetPath == null || update == null || !presetPath.exists()) {
             return
         }
-        val preset = readJson(presetPath)
-        if (preset == null) {
-            return
-        }
+        val preset = readDc(presetPath) ?: return
         if (applyEntryFieldUpdates(preset, update, FieldUpdateMode.NORMAL)) {
-            writeJson(presetPath, preset)
+            writeDc(presetPath, preset)
         }
     }
 
     private fun applyEntryFieldUpdates(
-        obj: JsonObject?,
+        obj: DcObject?,
         update: DlcUpdateManifest.UpdateEntry?,
         mode: FieldUpdateMode?
     ): Boolean {
-        if (obj == null || update == null || update.getFields().isEmpty()) {
+        if (obj == null || update == null || update.fields.isEmpty()) {
             return false
         }
         var changed = false
-        for (field in update.getFields().entries) {
+        for (field in update.fields.entries) {
             val path = field.key
             val value = field.value
             if (path.isBlank()) {
@@ -1990,10 +1615,10 @@ object DlcUpdateService {
         return changed
     }
 
-    private val INFO_ALLOWED_TABLES = mutableSetOf<kotlin.String?>(
+    private val INFO_ALLOWED_TABLES = mutableSetOf<String?>(
         "basic", "displayname", "tip", "alarm", "dependencies", "conflicts"
     )
-    private val INFO_ALLOWED_BASIC_KEYS = mutableSetOf<kotlin.String?>(
+    private val INFO_ALLOWED_BASIC_KEYS = mutableSetOf<String?>(
         "identifier",
         "source",
         "type",
@@ -2007,15 +1632,15 @@ object DlcUpdateService {
     )
 
     private fun applyStructuredFieldPath(
-        root: JsonObject?,
-        dottedPath: kotlin.String?,
-        value: JsonElement?,
+        root: DcObject?,
+        dottedPath: String?,
+        value: DcValue?,
         mode: FieldUpdateMode?
     ): Boolean {
         if (root == null || dottedPath == null || dottedPath.isBlank()) {
             return false
         }
-        val parts: Array<kotlin.String?> =
+        val parts: Array<String?> =
             dottedPath.split("\\.".toRegex()).dropLastWhile { it.isEmpty() }.toTypedArray()
         if (parts.size < 2) {
             return false
@@ -2027,7 +1652,7 @@ object DlcUpdateService {
         if (mode == FieldUpdateMode.INFO_ALLOWED && !INFO_ALLOWED_TABLES.contains(table)) {
             return false
         }
-        val keyPath = Arrays.copyOfRange(parts, 1, parts.size)
+        val keyPath = parts.copyOfRange(1, parts.size)
         if ("basic" == table || "download" == table) {
             if (mode == FieldUpdateMode.INFO_ALLOWED && "download" == table) {
                 return false
@@ -2056,12 +1681,10 @@ object DlcUpdateService {
             return false
         }
         val containerElement = DlcDcConfigIO.getIgnoreCase(root, containerKey)
-        val container: JsonObject?
-        if (containerElement != null && containerElement.isJsonObject()) {
-            container = containerElement.getAsJsonObject()
+        val container: DcObject = if (containerElement is DcObject) {
+            containerElement
         } else {
-            container = JsonObject()
-            upsertCaseInsensitive(root, containerKey, container)
+            DcObject().also { upsertCaseInsensitive(root, containerKey, it) }
         }
         if (keyPath.size == 0) {
             return false
@@ -2070,7 +1693,7 @@ object DlcUpdateService {
         return true
     }
 
-    private fun normalizeBasicFieldKey(key: kotlin.String?): kotlin.String {
+    private fun normalizeBasicFieldKey(key: String?): String {
         if (key == null) {
             return ""
         }
@@ -2086,7 +1709,7 @@ object DlcUpdateService {
         return key
     }
 
-    private fun findExistingKeyIgnoreCase(obj: JsonObject?, key: kotlin.String?): kotlin.String? {
+    private fun findExistingKeyIgnoreCase(obj: DcObject?, key: String?): String? {
         if (obj == null || key == null) {
             return null
         }
@@ -2101,23 +1724,24 @@ object DlcUpdateService {
         return null
     }
 
-    private fun upsertCaseInsensitive(obj: JsonObject?, key: kotlin.String?, value: JsonElement?) {
+    private fun upsertCaseInsensitive(obj: DcObject?, key: String?, value: DcValue?) {
         if (obj == null || key == null || key.isBlank()) {
             return
         }
-        val existing: kotlin.String? = findExistingKeyIgnoreCase(obj, key)
+        val existing: String? = findExistingKeyIgnoreCase(obj, key)
+        val stored = value ?: DcNull.INSTANCE
         if (existing != null) {
-            obj.add(existing, value)
+            obj.put(existing, stored)
         } else {
-            obj.add(key, value)
+            obj.put(key, stored)
         }
     }
 
-    private fun setNestedPath(root: JsonObject?, path: Array<kotlin.String?>?, value: JsonElement?) {
+    private fun setNestedPath(root: DcObject?, path: Array<String?>?, value: DcValue?) {
         if (root == null || path == null || path.size == 0) {
             return
         }
-        var current: JsonObject? = root
+        var current: DcObject? = root
         for (i in path.indices) {
             val raw = path[i]
             val key = if (raw == null) "" else raw.trim { it <= ' ' }
@@ -2129,45 +1753,44 @@ object DlcUpdateService {
                 return
             }
             val child = DlcDcConfigIO.getIgnoreCase(current, key)
-            val next: JsonObject?
-            if (child != null && child.isJsonObject()) {
-                next = child.getAsJsonObject()
+            val next: DcObject = if (child is DcObject) {
+                child
             } else {
-                next = JsonObject()
-                upsertCaseInsensitive(current, key, next)
+                DcObject().also { upsertCaseInsensitive(current, key, it) }
             }
             current = next
         }
     }
 
-    private fun safeCopy(value: JsonElement?): JsonElement? {
-        if (value == null || value.isJsonNull()) {
-            return JsonNull.INSTANCE
+    private fun safeCopy(value: DcValue?): DcValue {
+        if (value == null || value.isNull) {
+            return DcNull.INSTANCE
         }
         return value.deepCopy()
     }
 
-    private fun loadInfoConfigPathByIdentifier(dlcRoot: Path?): MutableMap<kotlin.String?, Path?> {
-        val map: MutableMap<kotlin.String?, Path?> = HashMap<kotlin.String?, Path?>()
+    @OptIn(ExperimentalPathApi::class)
+    private fun loadInfoConfigPathByIdentifier(dlcRoot: Path?): MutableMap<String?, Path?> {
+        val map: MutableMap<String?, Path?> = HashMap<String?, Path?>()
         if (dlcRoot == null) {
             return map
         }
         val infoDir = dlcRoot.resolve("info")
-        if (!Files.isDirectory(infoDir)) {
+        if (!infoDir.isDirectory()) {
             return map
         }
         try {
-            Files.walk(infoDir).use { stream ->
-                stream.filter { path: Path? -> Files.isRegularFile(path) }
-                    .forEach { path: Path? ->
-                        if (path!!.getFileName() == null) {
-                            return@forEach
-                        }
-                        val fileName = path.getFileName().toString()
+            infoDir.walk()
+                .filter { path -> path.isRegularFile() }
+                .forEach { path ->
+                    if (path.fileName == null) {
+                        return@forEach
+                    }
+                    val fileName = path.name
                         if (!DlcDcFormatUtil.isDcName(fileName)) {
                             return@forEach
                         }
-                        val baseName: kotlin.String = DlcDcFormatUtil.stripConfigExtension(fileName)
+                        val baseName: String = DlcDcFormatUtil.stripConfigExtension(fileName)
                         if ("version".equals(baseName, ignoreCase = true) || "notice".equals(
                                 baseName,
                                 ignoreCase = true
@@ -2175,127 +1798,104 @@ object DlcUpdateService {
                         ) {
                             return@forEach
                         }
-                        val obj = readJson(path)
+                        val obj = readDc(path)
                         if (obj == null) {
                             return@forEach
                         }
-                        val identifier: kotlin.String? = DlcDcConfigIO.getStringIgnoreCase(obj, "identifier")
+                        val identifier: String? = DlcDcConfigIO.getStringIgnoreCase(obj, "identifier")
                         if (identifier == null || identifier.isBlank()) {
                             return@forEach
                         }
                         map.putIfAbsent(identifier, path)
                     }
-            }
         } catch (ignored: IOException) {
         }
         return map
     }
 
-    private fun loadPresetConfigPathById(dlcRoot: Path?): MutableMap<kotlin.String?, Path?> {
-        val map: MutableMap<kotlin.String?, Path?> = LinkedHashMap<kotlin.String?, Path?>()
-        if (dlcRoot == null) {
-            return map
+    private fun loadPresetConfigPathById(dlcRoot: Path?): Map<String, Path> = buildMap {
+        if (dlcRoot == null) return@buildMap
+        for (entry in DlcPresetLoader.loadAll(listOf(dlcRoot))) {
+            val path = entry.sourcePath ?: continue
+            entry.id?.takeIf(String::isNotBlank)?.let { putIfAbsent(it, path) }
+            entry.fileName?.takeIf(String::isNotBlank)?.let { putIfAbsent(it, path) }
         }
-        for (entry in DlcPresetLoader.loadAll(mutableListOf(dlcRoot))) {
-            if (entry.getSourcePath() == null) {
-                continue
-            }
-            if (entry.getId() != null && !entry.getId()!!.isBlank()) {
-                map.putIfAbsent(entry.getId(), entry.getSourcePath())
-            }
-            if (entry.getFileName() != null && !entry.getFileName()!!.isBlank()) {
-                map.putIfAbsent(entry.getFileName(), entry.getSourcePath())
-            }
-        }
-        return map
     }
 
-    private fun findPresetConfigPath(presetById: MutableMap<kotlin.String?, Path?>?, key: kotlin.String?): Path? {
-        if (presetById == null || presetById.isEmpty() || key == null || key.isBlank()) {
-            return null
-        }
-        val exact = presetById.get(key)
-        if (exact != null) {
-            return exact
-        }
-        for (entry in presetById.entries) {
-            val candidate = entry.key
-            if (candidate != null && candidate.equals(key, ignoreCase = true)) {
-                return entry.value
-            }
-        }
-        return null
+    private fun findPresetConfigPath(presetById: Map<String, Path>, key: String?): Path? {
+        if (key.isNullOrBlank()) return null
+        return presetById[key] ?: presetById.entries.firstOrNull { it.key.equals(key, ignoreCase = true) }?.value
     }
 
-    private fun updateRemoteFileName(configPath: Path?, fileName: kotlin.String?) {
+    private fun updateRemoteFileName(configPath: Path?, fileName: String?) {
         if (configPath == null || fileName == null || fileName.isBlank()) {
             return
         }
-        val obj = readJson(configPath)
+        val obj = readDc(configPath)
         if (obj == null) {
             return
         }
-        obj.addProperty("source", fileName)
-        writeJson(configPath, obj)
+        obj.put("source", fileName)
+        writeDc(configPath, obj)
         val dlcRoot: Path? = dlcRoot
         if (dlcRoot != null) {
             DlcRemoteLoader.loadSingle(configPath, dlcRoot)
         }
     }
 
-    private fun updateRequiredFileName(configPath: Path?, fileName: kotlin.String?) {
+    private fun updateRequiredFileName(configPath: Path?, fileName: String?) {
         if (configPath == null || fileName == null || fileName.isBlank()) {
             return
         }
-        val obj = readJson(configPath)
+        val obj = readDc(configPath)
         if (obj == null) {
             return
         }
-        obj.addProperty("source", fileName)
-        writeJson(configPath, obj)
+        obj.put("source", fileName)
+        writeDc(configPath, obj)
         val dlcRoot: Path? = dlcRoot
         if (dlcRoot != null) {
             DlcRequiredLoader.loadSingle(configPath, dlcRoot)
         }
     }
 
-    private fun rewriteInfoFileWithNewFileName(infoPath: Path?, fileName: kotlin.String?, context: UpdateContext?) {
-        if (infoPath == null || fileName == null || fileName.isBlank() || !Files.exists(infoPath)) {
+    private fun rewriteInfoFileWithNewFileName(infoPath: Path?, fileName: String?, context: UpdateContext?) {
+        if (infoPath == null || fileName == null || fileName.isBlank() || !infoPath.exists()) {
             return
         }
-        val info = readJson(infoPath)
+        val info = readDc(infoPath)
         if (info == null) {
             return
         }
-        upsertCaseInsensitive(info, "source", safeCopy(JsonPrimitive(fileName)))
-        val infoDir = infoPath.getParent()
+        upsertCaseInsensitive(info, "source", DcString.of(fileName))
+        val infoDir = infoPath.parent
         if (infoDir == null) {
             backupPath(DlcPathUtil.toGameRelativePath(infoPath), infoPath, context)
-            writeJson(infoPath, info)
+            writeDc(infoPath, info)
             return
         }
         val targetPath: Path? = DlcDcFormatUtil.resolveConfigPath(infoDir, fileName)
         if (targetPath == null) {
             backupPath(DlcPathUtil.toGameRelativePath(infoPath), infoPath, context)
-            writeJson(infoPath, info)
+            writeDc(infoPath, info)
             return
         }
         backupPath(DlcPathUtil.toGameRelativePath(infoPath), infoPath, context)
-        if (targetPath.normalize() != infoPath.normalize() && Files.exists(targetPath)) {
+        if (targetPath.normalize() != infoPath.normalize() && targetPath.exists()) {
             backupPath(DlcPathUtil.toGameRelativePath(targetPath), targetPath, context)
             check(deleteWithHelperFallback(targetPath)) { latestFailureMessage("Failed to replace info file: " + targetPath)!! }
         }
         if (targetPath.normalize() != infoPath.normalize()) {
             check(deleteWithHelperFallback(infoPath)) { latestFailureMessage("Failed to remove old info file: " + infoPath)!! }
         }
-        writeJson(targetPath, info)
+        writeDc(targetPath, info)
     }
 
-    private fun readJson(path: Path?): JsonObject? {
+    private fun readDc(path: Path?): DcObject? {
         return DlcDcConfigIO.read(path, layoutForPath(path))
     }
 
-    private fun writeJson(path: Path?, obj: JsonObject?) {
+    private fun writeDc(path: Path?, obj: DcObject?) {
         if (path == null || obj == null) {
             return
         }
@@ -2303,8 +1903,8 @@ object DlcUpdateService {
         if (DlcDcConfigIO.write(path, obj, layoutForPath(path))) {
             return
         }
-        val target: Path = DlcDcConfigIO.toDcPath(path) ?: path
-        val serialized: kotlin.String = serializeJsonForPath(target, obj)
+        val target: Path = DlcDcFormatUtil.toDcPath(path) ?: path
+        val serialized: String = serializeDcForPath(target, obj)
         check(!DlcUpdateJournal.isActive()) { "Pending update file operation failed: $target" }
         val result = DlcFileOpsHelperClient.scheduleWriteText(target, serialized)
         if (result.ok) {
@@ -2332,166 +1932,81 @@ object DlcUpdateService {
         return DlcDcConfigIO.Layout.GENERIC
     }
 
-    @Throws(IOException::class, InterruptedException::class)
-    private fun downloadRemoteEntry(entry: DlcRemoteEntry?, ignoreExistingFileName: Boolean = false): DownloadedFile? {
-        if (entry == null) {
-            return null
-        }
-        return downloadWithRetry(entry, DlcDownloadCandidate.resolver(entry), ignoreExistingFileName)
-    }
-
-    @Throws(IOException::class, InterruptedException::class)
-    private fun downloadRequiredEntry(
-        entry: DlcRequiredEntry?,
-        ignoreExistingFileName: Boolean = false
-    ): DownloadedFile? {
-        if (entry == null) {
-            return null
-        }
-        return downloadWithRetry(entry, DlcDownloadCandidate.resolver(entry), ignoreExistingFileName)
-    }
-
-    @Throws(IOException::class, InterruptedException::class)
-    private fun downloadWithRetry(
-        entry: Any?,
+    private fun UpdateContext.downloadWithRetry(
         resolver: DlcDownloadCandidate.Resolver,
-        ignoreExistingFileName: Boolean
+        destination: (String) -> Path?,
+        onDownloaded: (Path) -> Unit = {},
     ): DownloadedFile {
-        val maxRetry = max(1, DlcConfig.getMaxRetryCount())
+        val attempts = DlcConfig.getMaxRetryCount().coerceAtLeast(1)
         var lastError: IOException? = null
-        var candidates: MutableList<DlcDownloadCandidate>?
-        while (!(resolver.next().also { candidates = it }).isEmpty()) {
-            for (candidate in candidates!!) {
-                for (attempt in 1..maxRetry) {
+        while (true) {
+            val candidates = resolver.next()
+            if (candidates.isEmpty()) break
+            for (candidate in candidates) {
+                repeat(attempts) {
                     try {
-                        return downloadCandidate(entry, candidate, ignoreExistingFileName)
-                    } catch (ex: IOException) {
-                        lastError = ex
+                        val file = downloadCandidate(candidate, destination)
+                        onDownloaded(file.path)
+                        val created = DlcPathUtil.toGameRelativePath(file.path)
+                        if (created.isNotBlank() && created !in meta.createdPaths) meta.createdPaths.add(created)
+                        return file
+                    } catch (error: IOException) {
+                        lastError = error
                     }
                 }
             }
         }
-        if (lastError == null) {
-            lastError = resolver.lastError()
-        }
-        if (lastError != null) {
-            throw lastError
-        }
-        throw IOException("missing download url")
+        throw lastError ?: resolver.lastError() ?: IOException("missing download url")
     }
 
-    @Throws(IOException::class)
-    private fun downloadCandidate(
-        entry: Any?,
+    private fun UpdateContext.downloadCandidate(
         candidate: DlcDownloadCandidate,
-        ignoreExistingFileName: Boolean
+        destination: (String) -> Path?,
     ): DownloadedFile {
-        var fileName: kotlin.String? = null
-        var fileNameExplicit = false
-        if (entry is DlcRemoteEntry) {
-            fileName = entry.getFileNameHint()
-            fileNameExplicit = entry.isFileNameExplicit()
-        } else if (entry is DlcRequiredEntry) {
-            fileName = entry.getRequiredFileName()
-            fileNameExplicit = fileName != null && !fileName.isBlank()
-        }
-        if (ignoreExistingFileName) {
-            fileNameExplicit = false
-            fileName = null
-        }
-        if (!fileNameExplicit) {
-            if (candidate.fileNameOverride != null && !candidate.fileNameOverride.isBlank()) {
-                fileName = candidate.fileNameOverride
-            }
-            if (!DlcDownloadUtil.isLikelyFileName(fileName)) {
-                val urlName = DlcDownloadUtil.extractFileNameFromUrl(candidate.url)
-                if (DlcDownloadUtil.isLikelyFileName(urlName)) {
-                    fileName = urlName
-                }
-            }
-            if (!DlcDownloadUtil.isLikelyFileName(fileName)) {
-                val headerName: kotlin.String? = fetchHeaderFileName(candidate.url)
-                if (DlcDownloadUtil.isLikelyFileName(headerName)) {
-                    fileName = headerName
-                }
-            }
-        }
-        if (!DlcDownloadUtil.isLikelyFileName(fileName)) {
-            throw IOException("invalid file name")
-        }
-        fileName = sanitizeFileName(fileName)
-        notifyApplyProgress("Downloading " + fileName + "...", 0f)
-        val target: Path?
-        if (entry is DlcRemoteEntry) {
-            target = entry.resolveTargetPath(fileName)
-        } else if (entry is DlcRequiredEntry) {
-            target = entry.resolveDownloadPath(fileName)
-        } else {
-            target = null
-        }
-        if (target == null) {
-            throw IOException("invalid target path")
-        }
-        Files.createDirectories(target.getParent())
-        val tempFile = target.resolveSibling(fileName + ".part")
+        val name = candidate.fileNameOverride?.takeIf(DlcDownloadUtil::isLikelyFileName)
+            ?: DlcDownloadUtil.extractFileNameFromUrl(candidate.url)?.takeIf(DlcDownloadUtil::isLikelyFileName)
+            ?: fetchHeaderFileName(candidate.url)?.takeIf(DlcDownloadUtil::isLikelyFileName)
+            ?: throw IOException("invalid file name")
+        val fileName = sanitizeFileName(name) ?: throw IOException("invalid target path")
+        progress?.onProgress("Downloading $fileName...", 0f)
+        val target = destination(fileName) ?: throw IOException("invalid target path")
+        val parent = target.parent ?: throw IOException("invalid target path")
+        parent.createDirectories()
+        val tempFile = target.resolveSibling("$fileName.part")
         deleteWithHelperFallback(tempFile)
-        downloadToFile(candidate.url, tempFile)
+        val displayName = tempFile.fileName.toString()
+        val downloaded = DlcDownloadService.download(
+            candidate.url, parent, displayName,
+            DlcDownloadService.ProgressListener { done, total ->
+                val fraction = if (total > 0) (done / total.toFloat()).coerceIn(0f, 1f) else -1f
+                progress?.onProgress("Downloading $displayName...", fraction)
+            },
+            null,
+        )
+        if (downloaded != tempFile && !moveWithHelperFallback(downloaded, tempFile, true)) {
+            throw IOException(latestFailureMessage("failed to finalize downloaded file"))
+        }
         if (!moveWithHelperFallback(tempFile, target, true)) {
             throw IOException(latestFailureMessage("failed to move downloaded file"))
         }
-        if (entry is DlcRequiredEntry) DlcResourceHistory.downloaded(entry.getDlcRoot()!!, entry.getHistoryKey(), entry.getIdentifier(), entry.getConfigPath(), target)
         return DownloadedFile(target, fileName)
     }
 
-    @Throws(IOException::class)
-    private fun downloadToFile(url: kotlin.String?, target: Path) {
-        val parent = target.getParent()
-        if (parent == null) {
-            throw IOException("invalid target path")
-        }
-        val displayName = if (target.getFileName() == null) "download" else target.getFileName().toString()
-        val downloaded = DlcDownloadService.download(
-            url,
-            parent,
-            displayName,
-            DlcDownloadService.ProgressListener { done: Long, total: Long ->
-                val progress = if (total > 0) max(0f, min(1f, done / total.toFloat())) else -1f
-                notifyApplyProgress("Downloading " + displayName + "...", progress)
-            },
-            null
-        )
-        if (downloaded != target) {
-            if (!moveWithHelperFallback(downloaded, target, true)) {
-                throw IOException(latestFailureMessage("failed to finalize downloaded file"))
-            }
-        }
-    }
-
-    private fun notifyApplyProgress(status: kotlin.String?, progress: Float) {
-        val listener: ApplyProgressListener? = CURRENT_PROGRESS_LISTENER.get()
-        if (listener != null) {
-            listener.onProgress(status, progress)
-        }
-    }
-
-    private fun fetchHeaderFileName(url: kotlin.String): kotlin.String? {
-        var connection: HttpURLConnection? = null
+    private fun fetchHeaderFileName(url: String): String? = try {
+        val connection = URI.create(url).toURL().openConnection() as HttpURLConnection
         try {
-            connection = URI.create(url).toURL().openConnection() as HttpURLConnection?
-            connection!!.setInstanceFollowRedirects(true)
-            connection.setRequestMethod("HEAD")
-            connection.setConnectTimeout(DlcConfig.getConnectTimeoutMs())
-            connection.setReadTimeout(DlcConfig.getTaskTimeoutMs())
+            connection.instanceFollowRedirects = true
+            connection.requestMethod = "HEAD"
+            connection.connectTimeout = DlcConfig.getConnectTimeoutMs()
+            connection.readTimeout = DlcConfig.getTaskTimeoutMs()
             connection.setRequestProperty("User-Agent", "DLC-Manager")
             connection.connect()
-            return DlcDownloadHeaderUtil.extractFileNameFromHeaders(connection)
-        } catch (ignored: Exception) {
-            return null
+            DlcDownloadHeaderUtil.extractFileNameFromHeaders(connection)
         } finally {
-            if (connection != null) {
-                connection.disconnect()
-            }
+            connection.disconnect()
         }
+    } catch (_: Exception) {
+        null
     }
 
     private fun applyRemoteTargets(entry: DlcRemoteEntry?, source: Path?, context: UpdateContext?): MutableList<Path?> {
@@ -2516,15 +2031,15 @@ object DlcUpdateService {
         entry: DlcRequiredEntry,
         oldFileName: String?,
         source: Path?,
-        fileName: kotlin.String?,
+        fileName: String?,
         targets: MutableList<AppliedTarget>?,
         context: UpdateContext?
     ) {
         if (source == null || fileName.isNullOrBlank() || targets.isNullOrEmpty()) return
-        entry.setResolvedFileName(fileName)
+        entry.resolvedFileName = fileName
         if (entry.shouldUnzip(fileName)) {
             val currentPaths = com.cozooo.dlc_manager.client.required.DlcRequiredInstaller.paths(entry).toSet()
-            for (previous in targets) if (previous.path != null && !currentPaths.contains(previous.path) && Files.isRegularFile(previous.path)) backupAndDelete(previous.path, context)
+            for (previous in targets) if (previous.path != null && !currentPaths.contains(previous.path) && previous.path.isRegularFile()) backupAndDelete(previous.path, context)
             com.cozooo.dlc_manager.client.required.DlcRequiredInstaller.install(entry) { target -> backupOrCreate(target, context) }
             return
         }
@@ -2532,26 +2047,26 @@ object DlcUpdateService {
             val appliedPath = applied.path ?: continue
             val target = if (applied.directory) appliedPath.resolve(fileName) else appliedPath
             val oldTarget = if (applied.directory && oldFileName != null) appliedPath.resolve(oldFileName) else appliedPath
-            if (oldTarget != target && Files.exists(oldTarget)) {
-                DlcResourceHistory.prepare(entry.getDlcRoot()!!, "required", entry.getHistoryKey(), entry.getIdentifier(), entry.getConfigPath(), source, oldTarget, true, entry.getMatchMode())
+            if (oldTarget != target && oldTarget.exists()) {
+                DlcResourceHistory.prepare(entry.dlcRoot!!, "required", entry.historyKey, entry.getIdentifier(), entry.configPath, source, oldTarget, true, entry.matchMode)
                 backupAndDelete(oldTarget, context)
             }
             backupOrCreate(target, context)
             val replace = !DlcFileMatch.matches(source, target, "hash")
-            DlcResourceHistory.prepare(entry.getDlcRoot()!!, "required", entry.getHistoryKey(), entry.getIdentifier(), entry.getConfigPath(), source, target, replace, entry.getMatchMode())
+            DlcResourceHistory.prepare(entry.dlcRoot!!, "required", entry.historyKey, entry.getIdentifier(), entry.configPath, source, target, replace, entry.matchMode)
             if (replace && !copyWithHelperFallback(source, target, true)) throw IOException(latestFailureMessage("required update installation failed"))
         }
-        DlcResourceHistory.complete(entry.getDlcRoot()!!, "required", entry.getHistoryKey())
+        DlcResourceHistory.complete(entry.dlcRoot!!, "required", entry.historyKey)
     }
 
     private fun backupOrCreate(target: Path?, context: UpdateContext?) {
         if (target == null || context == null) {
             return
         }
-        if (Files.exists(target)) {
+        if (target.exists()) {
             backupPath(DlcPathUtil.toGameRelativePath(target), target, context)
         } else {
-            context.meta!!.getCreatedPaths().add(DlcPathUtil.toGameRelativePath(target))
+            context.meta.createdPaths.add(DlcPathUtil.toGameRelativePath(target))
         }
     }
 
@@ -2564,8 +2079,8 @@ object DlcUpdateService {
         if (entry == null || source == null || applied == null) {
             return
         }
-        val type = if (entry.getType() == null) DlcType.UNKNOWN else entry.getType()
-        val key: kotlin.String? = DlcUpdateService.buildConfigKey(entry.getDlcRoot(), source, type)
+        val type = entry.type ?: DlcType.UNKNOWN
+        val key: String? = buildConfigKey(entry.dlcRoot, source, type)
         if (key == null || key.isBlank()) {
             return
         }
@@ -2573,28 +2088,24 @@ object DlcUpdateService {
         if (state == null) {
             state = DlcState()
         }
-        state.root = DlcPathUtil.toGameRelativePath(entry.getDlcRoot())
-        state.mode = entry.getMatchMode()
+        state.root = DlcPathUtil.toGameRelativePath(entry.dlcRoot)
+        state.mode = entry.matchMode
         state.enabled = true
-        state.appliedTargets = applied.stream()
-            .map<kotlin.String?> { obj: Path? -> DlcPathUtil.toGameRelativePath(obj) }
-            .filter { obj: kotlin.String? -> obj != null }
-            .map { obj: kotlin.String? -> obj!! }
-            .toList()
+        state.appliedTargets = applied.mapNotNull(DlcPathUtil::toGameRelativePath)
         DlcStateConfig.setState(key, state)
         DlcStateConfig.save()
     }
 
-    private fun buildConfigKey(dlcRoot: Path?, source: Path?, type: DlcType?): kotlin.String? {
+    private fun buildConfigKey(dlcRoot: Path?, source: Path?, type: DlcType?): String? {
         if (dlcRoot == null || source == null || type == null) {
             return null
         }
-        val rootId: kotlin.String = DlcPathUtil.toGameRelativePath(dlcRoot).replace('\\', '/')
+        val rootId: String = DlcPathUtil.toGameRelativePath(dlcRoot).replace('\\', '/')
         val relative = dlcRoot.relativize(source).toString().replace('\\', '/').removePrefix("downloaded/DLCs/")
         return type.name.lowercase() + ":" + rootId + "|" + relative
     }
 
-    private fun sanitizeFileName(name: kotlin.String?): kotlin.String? {
+    private fun sanitizeFileName(name: String?): String? {
         if (name == null) {
             return null
         }
@@ -2615,23 +2126,23 @@ object DlcUpdateService {
             return
         }
         val remoteDir: Path = context.stagingRoot.resolve("remote")
-        if (!hasRemoteAdd && Files.isDirectory(remoteDir)) {
+        if (!hasRemoteAdd && remoteDir.isDirectory()) {
             val target: Path = context.dlcRoot.resolve("remote")
-            if (Files.exists(target)) {
+            if (target.exists()) {
                 backupPath(DlcPathUtil.toGameRelativePath(target), target, context)
             } else {
-                context.meta!!.getCreatedPaths().add(DlcPathUtil.toGameRelativePath(target))
+                context.meta.createdPaths.add(DlcPathUtil.toGameRelativePath(target))
             }
             copyDirectory(remoteDir, target, true)
             context.addedRemote = true
         }
         val requiredDir: Path = context.stagingRoot.resolve("required")
-        if (!hasRequiredAdd && Files.isDirectory(requiredDir)) {
+        if (!hasRequiredAdd && requiredDir.isDirectory()) {
             val target: Path = context.dlcRoot.resolve("required")
-            if (Files.exists(target)) {
+            if (target.exists()) {
                 backupPath(DlcPathUtil.toGameRelativePath(target), target, context)
             } else {
-                context.meta!!.getCreatedPaths().add(DlcPathUtil.toGameRelativePath(target))
+                context.meta.createdPaths.add(DlcPathUtil.toGameRelativePath(target))
             }
             copyDirectory(requiredDir, target, true)
             addedRequiredFiles.add(target)
@@ -2639,7 +2150,7 @@ object DlcUpdateService {
         }
     }
 
-    private fun handleSpecialDelete(target: Path?, rawPath: kotlin.String?, context: UpdateContext) {
+    private fun handleSpecialDelete(target: Path?, rawPath: String?, context: UpdateContext) {
         if (context.dlcRoot == null || target == null) {
             return
         }
@@ -2663,9 +2174,9 @@ object DlcUpdateService {
             return
         }
         if (isUnderDir(normalized, dlcRoot.resolve("preset"))) {
-            if (Files.isDirectory(normalized)) {
+            if (normalized.isDirectory()) {
                 uninstallPresetConfigsInDir(normalized, dlcRoot)
-            } else if (normalized.getFileName() != null && DlcDcFormatUtil.isDcName(normalized.getFileName().toString())) {
+            } else if (normalized.fileName != null && DlcDcFormatUtil.isDcName(normalized.fileName.toString())) {
                 uninstallPresetConfig(normalized, dlcRoot)
             }
             return
@@ -2677,21 +2188,21 @@ object DlcUpdateService {
     }
 
     private fun uninstallRequiredConfig(configPath: Path?, dlcRoot: Path?, context: UpdateContext?) {
-        if (configPath == null || dlcRoot == null || !Files.exists(configPath)) return
+        if (configPath == null || dlcRoot == null || !configPath.exists()) return
         val entry = DlcRequiredLoader.loadSingle(configPath, dlcRoot) ?: return
         try {
-            val targets = DlcResourceHistory.installedPaths(dlcRoot, "required", entry.getHistoryKey()).toMutableList()
+            val targets = DlcResourceHistory.installedPaths(dlcRoot, "required", entry.historyKey).toMutableList()
             for (target in com.cozooo.dlc_manager.client.required.DlcRequiredInstaller.paths(entry)) if (!targets.contains(target)) targets.add(target)
-            for (target in targets) if (Files.exists(target)) backupPath(DlcPathUtil.toGameRelativePath(target), target, context)
-            if (!DlcResourceHistory.restore(dlcRoot, "required", entry.getHistoryKey(), true)) {
-                for (target in targets) if (Files.isRegularFile(target)) backupAndDelete(target, context)
+            for (target in targets) if (target.exists()) backupPath(DlcPathUtil.toGameRelativePath(target), target, context)
+            if (!DlcResourceHistory.restore(dlcRoot, "required", entry.historyKey, true)) {
+                for (target in targets) if (target.isRegularFile()) backupAndDelete(target, context)
             }
             deleteRequiredDownload(entry, dlcRoot, resolveRequiredFileName(entry, dlcRoot), context)
         } catch (exception: IOException) { throw java.io.UncheckedIOException("Required resource recovery failed", exception) }
     }
 
     private fun uninstallRemoteConfig(configPath: Path?, dlcRoot: Path?, context: UpdateContext?) {
-        if (configPath == null || dlcRoot == null || !Files.exists(configPath)) {
+        if (configPath == null || dlcRoot == null || !configPath.exists()) {
             return
         }
         val entry = DlcRemoteLoader.loadSingle(configPath, dlcRoot)
@@ -2709,20 +2220,20 @@ object DlcUpdateService {
     }
 
     private fun uninstallPresetConfig(configPath: Path?, dlcRoot: Path?) {
-        if (configPath == null || dlcRoot == null || !Files.exists(configPath)) {
+        if (configPath == null || dlcRoot == null || !configPath.exists()) {
             return
         }
-        if (configPath.getFileName() == null || !DlcDcFormatUtil.isDcName(configPath.getFileName().toString())) {
+        if (configPath.fileName == null || !DlcDcFormatUtil.isDcName(configPath.fileName.toString())) {
             return
         }
-        val presetId: kotlin.String? = resolvePresetId(configPath, dlcRoot)
+        val presetId: String? = resolvePresetId(configPath, dlcRoot)
         if (presetId == null || presetId.isBlank()) {
             return
         }
         if (!DlcPlatformServices.isDedicatedServer()) {
             DlcPresetRuntimeState.setPresetEnabled(presetId, false)
         }
-        val statuses: MutableMap<kotlin.String, DlcPresetStatus?> = LinkedHashMap<kotlin.String, DlcPresetStatus?>(
+        val statuses: MutableMap<String, DlcPresetStatus?> = LinkedHashMap<String, DlcPresetStatus?>(
             DlcPresetStateStore.loadPresetStatus()
         )
         if (statuses.remove(presetId) != null) {
@@ -2730,30 +2241,26 @@ object DlcUpdateService {
         }
     }
 
+    @OptIn(ExperimentalPathApi::class)
     private fun uninstallPresetConfigsInDir(dir: Path?, dlcRoot: Path?) {
-        if (dir == null || dlcRoot == null || !Files.isDirectory(dir)) {
+        if (dir == null || dlcRoot == null || !dir.isDirectory()) {
             return
         }
         try {
-            Files.walk(dir).use { stream ->
-                stream.filter { path: Path? ->
-                    path!!.getFileName() != null && DlcDcFormatUtil.isDcName(
-                        path.getFileName().toString()
-                    )
-                }
-                    .forEach { path: Path? -> uninstallPresetConfig(path, dlcRoot) }
-            }
+            dir.walk()
+                .filter { path -> path.fileName != null && DlcDcFormatUtil.isDcName(path.name) }
+                .forEach { path -> uninstallPresetConfig(path, dlcRoot) }
         } catch (ignored: IOException) {
         }
     }
 
-    private fun resolvePresetId(configPath: Path?, dlcRoot: Path?): kotlin.String? {
+    private fun resolvePresetId(configPath: Path?, dlcRoot: Path?): String? {
         if (configPath == null || dlcRoot == null) {
             return null
         }
         val presetRoot = dlcRoot.resolve("preset").normalize()
         val normalized = configPath.normalize()
-        val fallback: kotlin.String = DlcDcFormatUtil.stripConfigExtension(configPath.getFileName().toString())
+        val fallback: String = DlcDcFormatUtil.stripConfigExtension(configPath.fileName.toString())
         if (!normalized.startsWith(presetRoot)) {
             return fallback
         }
@@ -2769,11 +2276,11 @@ object DlcUpdateService {
         if (target == null || dlcRoot == null) {
             return
         }
-        val rootId: kotlin.String = DlcPathUtil.toGameRelativePath(dlcRoot).replace('\\', '/')
+        val rootId: String = DlcPathUtil.toGameRelativePath(dlcRoot).replace('\\', '/')
         val relative = dlcRoot.relativize(target).toString().replace('\\', '/').removePrefix("downloaded/DLCs/")
         val suffix = ":" + rootId + "|" + relative
         for (entry in DlcStateConfig.getAllStates().entries) {
-            val key: kotlin.String? = entry.key
+            val key: String? = entry.key
             if (key == null) {
                 continue
             }
@@ -2787,7 +2294,7 @@ object DlcUpdateService {
                     backupAndDelete(applied, context)
                 }
                 state.enabled = false
-                state.appliedTargets = emptyList<kotlin.String>()
+                state.appliedTargets = emptyList<String>()
                 DlcStateConfig.setState(key, state)
             }
         }
@@ -2797,15 +2304,15 @@ object DlcUpdateService {
     private fun deleteRequiredDownload(
         entry: DlcRequiredEntry?,
         dlcRoot: Path?,
-        requiredFileName: kotlin.String?,
+        requiredFileName: String?,
         context: UpdateContext?
     ) {
         if (entry == null || requiredFileName == null) return
         val downloaded = entry.resolveDownloadPath(requiredFileName)
-        if (downloaded != null && Files.exists(downloaded)) backupAndDelete(downloaded, context)
+        if (downloaded != null && downloaded.exists()) backupAndDelete(downloaded, context)
     }
 
-    private fun resolveRequiredFileName(entry: DlcRequiredEntry?, dlcRoot: Path?): kotlin.String? {
+    private fun resolveRequiredFileName(entry: DlcRequiredEntry?, dlcRoot: Path?): String? {
         return DlcRequiredService.resolveExistingFileName(entry)
     }
 
@@ -2813,18 +2320,18 @@ object DlcUpdateService {
         if (target == null) {
             return
         }
-        if (Files.exists(target) && context != null) {
+        if (target.exists() && context != null) {
             backupPath(DlcPathUtil.toGameRelativePath(target), target, context)
         }
         deleteRecursive(target)
     }
 
     private fun rollbackUpdate(context: UpdateContext?) {
-        if (context == null || context.backupRoot == null || context.meta == null) {
+        if (context == null || context.backupRoot == null) {
             return
         }
         try {
-            val changed = context.meta.getRestorePaths() + context.meta.getCreatedPaths()
+            val changed = context.meta.restorePaths + context.meta.createdPaths
             DlcUpdateHashIndex.invalidate(DlcPaths.gameDir(), context.dlcRoot!!, changed)
         } catch (exception: IOException) {
             recordFileOpFailure(context, "invalidate update hashes", context.dlcRoot)
@@ -2833,81 +2340,77 @@ object DlcUpdateService {
             try { DlcResourceHistory.rekey(context.dlcRoot!!, "dlc", newKey, oldKey) }
             catch (_: IOException) { recordFileOpFailure(context, "restore DLC history", context.dlcRoot) }
         }
-        for (created in context.meta.getCreatedPaths()) {
-            val target: Path? = DlcUpdateService.resolveGamePath(DlcPaths.gameDir(), created)
-            if (context.dlcRoot != null && target != null && Files.exists(target)) {
+        for (created in context.meta.createdPaths) {
+            val target: Path? = resolveGamePath(DlcPaths.gameDir(), created)
+            if (context.dlcRoot != null && target != null && target.exists()) {
                 val dlcRoot: Path = context.dlcRoot
                 val requiredRoot = dlcRoot.resolve("required")
                 val remoteRoot = dlcRoot.resolve("remote")
                 if (isUnderDir(target, requiredRoot)) {
-                    if (Files.isDirectory(target)) {
+                    if (target.isDirectory()) {
                         uninstallConfigsInDir(target, dlcRoot, true)
-                    } else if (target.getFileName() != null && DlcDcFormatUtil.isDcName(target.getFileName().toString())) {
+                    } else if (target.fileName != null && DlcDcFormatUtil.isDcName(target.fileName.toString())) {
                         uninstallRequiredConfig(target, dlcRoot, null)
                     }
                 } else if (isUnderDir(target, remoteRoot)) {
-                    if (Files.isDirectory(target)) {
+                    if (target.isDirectory()) {
                         uninstallConfigsInDir(target, dlcRoot, false)
-                    } else if (target.getFileName() != null && DlcDcFormatUtil.isDcName(target.getFileName().toString())) {
+                    } else if (target.fileName != null && DlcDcFormatUtil.isDcName(target.fileName.toString())) {
                         uninstallRemoteConfig(target, dlcRoot, null)
                     }
                 }
             }
             deleteRecursive(target)
         }
-        for (restore in context.meta.getRestorePaths()) {
+        for (restore in context.meta.restorePaths) {
             val backup: Path = context.backupRoot.resolve(restore)
-            val target: Path? = DlcUpdateService.resolveGamePath(DlcPaths.gameDir(), restore)
-            if (Files.exists(backup)) {
+            val target: Path? = resolveGamePath(DlcPaths.gameDir(), restore)
+            if (backup.exists()) {
                 deleteRecursive(target)
                 copyRecursive(backup, target)
             }
         }
     }
 
+    @OptIn(ExperimentalPathApi::class)
     private fun uninstallConfigsInDir(dir: Path?, dlcRoot: Path?, required: Boolean) {
-        if (dir == null || dlcRoot == null || !Files.isDirectory(dir)) {
+        if (dir == null || dlcRoot == null || !dir.isDirectory()) {
             return
         }
         try {
-            Files.walk(dir).use { stream ->
-                stream.filter { path: Path? ->
-                    path!!.getFileName() != null && DlcDcFormatUtil.isDcName(
-                        path.getFileName().toString()
-                    )
-                }
-                    .forEach { path: Path? ->
-                        if (required) {
-                            uninstallRequiredConfig(path, dlcRoot, null)
-                        } else {
-                            uninstallRemoteConfig(path, dlcRoot, null)
-                        }
+            dir.walk()
+                .filter { path -> path.fileName != null && DlcDcFormatUtil.isDcName(path.name) }
+                .forEach { path ->
+                    if (required) {
+                        uninstallRequiredConfig(path, dlcRoot, null)
+                    } else {
+                        uninstallRemoteConfig(path, dlcRoot, null)
                     }
-            }
+                }
         } catch (ignored: IOException) {
         }
     }
 
     private fun loadRollbackChain(
         dlcRoot: Path?,
-        currentBaseVersion: kotlin.String?,
-        currentDlcVersion: kotlin.String?
+        currentBaseVersion: String?,
+        currentDlcVersion: String?
     ): MutableList<DlcUpdateMeta?> {
         if (dlcRoot == null || currentDlcVersion == null) {
             return mutableListOf<DlcUpdateMeta?>()
         }
         val chain: MutableList<DlcUpdateMeta?> = ArrayList<DlcUpdateMeta?>()
-        var workingBase: kotlin.String = safeVersion(currentBaseVersion)
-        var workingDlc: kotlin.String = safeVersion(currentDlcVersion)
+        var workingBase: String = safeVersion(currentBaseVersion)
+        var workingDlc: String = safeVersion(currentDlcVersion)
         for (i in 0..31) {
             val meta = loadMetaForVersion(dlcRoot, workingBase, workingDlc)
             if (meta == null) {
                 break
             }
-            val sourceDlc: kotlin.String = sourceDlcVersion(meta)
-            val targetDlc: kotlin.String = targetDlcVersion(meta)
-            val sourceBase: kotlin.String = sourceBaseVersion(meta)
-            val targetBase: kotlin.String = targetBaseVersion(meta)
+            val sourceDlc: String = sourceDlcVersion(meta)
+            val targetDlc: String = targetDlcVersion(meta)
+            val sourceBase: String = sourceBaseVersion(meta)
+            val targetBase: String = targetBaseVersion(meta)
             if (sourceDlc.isBlank() || targetDlc.isBlank()) {
                 break
             }
@@ -2924,7 +2427,7 @@ object DlcUpdateService {
         return chain
     }
 
-    private fun backupPath(rawRelative: kotlin.String?, target: Path?, context: UpdateContext?) {
+    private fun backupPath(rawRelative: String?, target: Path?, context: UpdateContext?) {
         if (context == null || target == null || rawRelative == null || rawRelative.isBlank()) {
             return
         }
@@ -2933,15 +2436,15 @@ object DlcUpdateService {
         } catch (exception: IOException) {
             throw IllegalStateException("Failed to invalidate update hashes", exception)
         }
-        val normalized: kotlin.String = normalizePath(rawRelative, target)
-        if (!context.meta!!.getRestorePaths().contains(normalized)) {
-            context.meta.getRestorePaths().add(normalized)
+        val normalized: String = normalizePath(rawRelative, target)
+        if (!context.meta.restorePaths.contains(normalized)) {
+            context.meta.restorePaths.add(normalized)
         }
         val backupTarget: Path = context.backupRoot!!.resolve(normalized)
         copyRecursive(target, backupTarget)
     }
 
-    private fun normalizePath(raw: kotlin.String?, target: Path?): kotlin.String {
+    private fun normalizePath(raw: String?, target: Path?): String {
         if (raw == null || raw.isBlank()) {
             return if (target == null) "" else target.toString()
         }
@@ -2952,7 +2455,7 @@ object DlcUpdateService {
         return normalized
     }
 
-    private fun resolveGamePath(gameDir: Path, rawPath: kotlin.String?): Path? {
+    private fun resolveGamePath(gameDir: Path, rawPath: String?): Path? {
         if (rawPath == null || rawPath.isBlank()) {
             return null
         }
@@ -2971,7 +2474,7 @@ object DlcUpdateService {
         return path
     }
 
-    private fun resolveStagingPath(stagingRoot: Path?, rawPath: kotlin.String?): Path? {
+    private fun resolveStagingPath(stagingRoot: Path?, rawPath: String?): Path? {
         if (stagingRoot == null || rawPath == null || rawPath.isBlank()) {
             return null
         }
@@ -3009,7 +2512,7 @@ object DlcUpdateService {
         return normalized == legacy || normalized == canonical
     }
 
-    private fun isNoticeConfig(fileName: kotlin.String?): Boolean {
+    private fun isNoticeConfig(fileName: String?): Boolean {
         if (fileName == null || fileName.isBlank()) {
             return false
         }
@@ -3041,22 +2544,22 @@ object DlcUpdateService {
     }
 
     private fun preparePresetUpdateSession(ops: DlcUpdateManifest.UpdateOps?, dlcRoot: Path?): PresetUpdateSession {
-        if (DlcPlatformServices.isDedicatedServer() || !DlcConfig.isPresetFuncOn() || ops == null || ops.getPreset()
+        if (DlcPlatformServices.isDedicatedServer() || !DlcConfig.isPresetFuncOn() || ops == null || ops.preset
                 .isEmpty()
         ) {
             return PresetUpdateSession.Companion.empty()
         }
-        val presetById: MutableMap<kotlin.String?, Path?> = loadPresetConfigPathById(dlcRoot)
+        val presetById = loadPresetConfigPathById(dlcRoot)
         if (presetById.isEmpty()) {
             return PresetUpdateSession.Companion.empty()
         }
-        val temporarilyDisabled: MutableSet<kotlin.String?> = LinkedHashSet<kotlin.String?>()
-        for (rawId in ops.getPreset().keys) {
+        val temporarilyDisabled: MutableSet<String?> = LinkedHashSet<String?>()
+        for (rawId in ops.preset.keys) {
             val presetPath: Path? = findPresetConfigPath(presetById, rawId)
             if (presetPath == null) {
                 continue
             }
-            val presetId: kotlin.String? = resolvePresetId(presetPath, dlcRoot)
+            val presetId: String? = resolvePresetId(presetPath, dlcRoot)
             if (presetId == null || presetId.isBlank()) {
                 continue
             }
@@ -3142,7 +2645,7 @@ object DlcUpdateService {
         }
         if (pending) {
             val result = DlcApplier.apply(items, DlcApplyMode.RESTART_ONLY)
-            val failureMessage: kotlin.String = extractApplyFailureMessage(result)
+            val failureMessage: String = extractApplyFailureMessage(result)
             if (!failureMessage.isBlank()) {
                 throw IOException(failureMessage)
             }
@@ -3178,11 +2681,11 @@ object DlcUpdateService {
         return items
     }
 
-    private fun extractApplyFailureMessage(result: ApplyResult?): kotlin.String {
+    private fun extractApplyFailureMessage(result: ApplyResult?): String {
         if (result == null || result.messages.isEmpty()) {
             return ""
         }
-        val failures: MutableList<kotlin.String?> = ArrayList<kotlin.String?>()
+        val failures: MutableList<String?> = ArrayList<String?>()
         for (message in result.messages) {
             if (message.startsWith("Failed to ")) {
                 failures.add(message)
@@ -3195,31 +2698,30 @@ object DlcUpdateService {
         DlcNoticeStateStore.clearNeverShow(dlcRoot)
     }
 
+    @OptIn(ExperimentalPathApi::class)
     @JvmStatic
     fun deleteRecursive(path: Path?) {
         DlcUpdateJournal.beforeWrite(path)
-        if (path == null || !Files.exists(path)) {
+        if (path == null || !path.exists()) {
             return
         }
         try {
-            Files.walkFileTree(path, object : SimpleFileVisitor<Path?>() {
-                @Throws(IOException::class)
-                override fun visitFile(file: Path?, attrs: BasicFileAttributes?): FileVisitResult {
+            path.visitFileTree {
+                onVisitFile { file, _ ->
                     forceDelete(file)
-                    return FileVisitResult.CONTINUE
+                    FileVisitResult.CONTINUE
                 }
 
-                override fun visitFileFailed(file: Path?, exc: IOException?): FileVisitResult {
+                onVisitFileFailed { file, _ ->
                     forceDelete(file)
-                    return FileVisitResult.CONTINUE
+                    FileVisitResult.CONTINUE
                 }
 
-                @Throws(IOException::class)
-                override fun postVisitDirectory(dir: Path?, exc: IOException?): FileVisitResult {
+                onPostVisitDirectory { dir, _ ->
                     forceDelete(dir)
-                    return FileVisitResult.CONTINUE
+                    FileVisitResult.CONTINUE
                 }
-            })
+            }
         } catch (ignored: IOException) {
         }
     }
@@ -3257,7 +2759,7 @@ object DlcUpdateService {
             return false
         }
         try {
-            return Files.deleteIfExists(path) || !Files.exists(path)
+            return path.deleteIfExists() || !path.exists()
         } catch (ignored: IOException) {
             if (DlcUpdateJournal.isActive()) {
                 recordFileOpFailure(CURRENT_UPDATE_CONTEXT.get(), "Pending update file operation failed", path, "delete")
@@ -3279,14 +2781,8 @@ object DlcUpdateService {
             return false
         }
         try {
-            if (target.getParent() != null) {
-                Files.createDirectories(target.getParent())
-            }
-            if (replaceExisting) {
-                Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING)
-            } else {
-                Files.copy(source, target)
-            }
+            target.parent?.createDirectories()
+            source.copyTo(target, overwrite = replaceExisting)
             return true
         } catch (ignored: IOException) {
             if (DlcUpdateJournal.isActive()) {
@@ -3310,14 +2806,8 @@ object DlcUpdateService {
             return false
         }
         try {
-            if (target.getParent() != null) {
-                Files.createDirectories(target.getParent())
-            }
-            if (replaceExisting) {
-                Files.move(source, target, StandardCopyOption.REPLACE_EXISTING)
-            } else {
-                Files.move(source, target)
-            }
+            target.parent?.createDirectories()
+            source.moveTo(target, overwrite = replaceExisting)
             return true
         } catch (ignored: IOException) {
             if (DlcUpdateJournal.isActive()) {
@@ -3334,49 +2824,39 @@ object DlcUpdateService {
         }
     }
 
+    @OptIn(ExperimentalPathApi::class)
     private fun copyRecursive(source: Path?, target: Path?) {
         DlcUpdateJournal.beforeWrite(target)
         if (source == null || target == null) {
             return
         }
         try {
-            if (Files.isDirectory(source)) {
-                Files.walkFileTree(source, object : SimpleFileVisitor<Path>() {
-                    @Throws(IOException::class)
-                    override fun preVisitDirectory(dir: Path?, attrs: BasicFileAttributes?): FileVisitResult {
-                        if (dir == null) {
-                            return FileVisitResult.CONTINUE
-                        }
+            if (source.isDirectory()) {
+                source.visitFileTree {
+                    onPreVisitDirectory { dir, _ ->
                         val relative = source.relativize(dir)
                         try {
-                            Files.createDirectories(target.resolve(relative))
+                            target.resolve(relative).createDirectories()
                         } catch (ignored: IOException) {
                         }
-                        return FileVisitResult.CONTINUE
+                        FileVisitResult.CONTINUE
                     }
 
-                    @Throws(IOException::class)
-                    override fun visitFile(file: Path?, attrs: BasicFileAttributes?): FileVisitResult {
-                        if (file == null) {
-                            return FileVisitResult.CONTINUE
-                        }
+                    onVisitFile { file, _ ->
                         val relative = source.relativize(file)
                         try {
-                            Files.createDirectories(target.resolve(relative).getParent())
-                            copyWithHelperFallback(file, target.resolve(relative), true)
+                            val dest = target.resolve(relative)
+                            dest.ensureParentDirectories()
+                            copyWithHelperFallback(file, dest, true)
                         } catch (ignored: IOException) {
                         }
-                        return FileVisitResult.CONTINUE
+                        FileVisitResult.CONTINUE
                     }
 
-                    override fun visitFileFailed(file: Path?, exc: IOException?): FileVisitResult {
-                        return FileVisitResult.CONTINUE
-                    }
-                })
-            } else {
-                if (target.getParent() != null) {
-                    Files.createDirectories(target.getParent())
+                    onVisitFileFailed { _, _ -> FileVisitResult.CONTINUE }
                 }
+            } else {
+                target.parent?.createDirectories()
                 copyWithHelperFallback(source, target, true)
             }
         } catch (ignored: IOException) {
@@ -3387,7 +2867,7 @@ object DlcUpdateService {
         if (source == null || target == null) {
             return
         }
-        if (!Files.exists(target)) {
+        if (!target.exists()) {
             copyRecursive(source, target)
             return
         }
@@ -3395,116 +2875,88 @@ object DlcUpdateService {
         copyRecursive(source, target)
     }
 
+    @OptIn(ExperimentalPathApi::class)
     private fun deleteExtras(source: Path?, target: Path?) {
-        if (source == null || target == null || !Files.exists(target)) {
+        if (source == null || target == null || !target.exists()) {
             return
         }
         try {
-            Files.walkFileTree(target, object : SimpleFileVisitor<Path>() {
-                override fun visitFile(file: Path?, attrs: BasicFileAttributes?): FileVisitResult {
-                    if (file == null) {
-                        return FileVisitResult.CONTINUE
-                    }
+            target.visitFileTree {
+                onVisitFile { file, _ ->
                     val relative = target.relativize(file)
-                    if (!Files.exists(source.resolve(relative))) {
+                    if (!source.resolve(relative).exists()) {
                         forceDelete(file)
                     }
-                    return FileVisitResult.CONTINUE
+                    FileVisitResult.CONTINUE
                 }
 
-                override fun postVisitDirectory(dir: Path?, exc: IOException?): FileVisitResult {
-                    if (dir == null) {
-                        return FileVisitResult.CONTINUE
-                    }
+                onPostVisitDirectory { dir, _ ->
                     if (dir == target) {
-                        return FileVisitResult.CONTINUE
+                        return@onPostVisitDirectory FileVisitResult.CONTINUE
                     }
                     val relative = target.relativize(dir)
-                    if (!Files.exists(source.resolve(relative))) {
+                    if (!source.resolve(relative).exists()) {
                         forceDelete(dir)
                     }
-                    return FileVisitResult.CONTINUE
+                    FileVisitResult.CONTINUE
                 }
-            })
+            }
         } catch (ignored: IOException) {
         }
     }
 
+    @OptIn(ExperimentalPathApi::class)
     private fun copyDirectory(source: Path?, target: Path?, override: Boolean) {
         DlcUpdateJournal.beforeWrite(target)
         if (source == null || target == null) {
             return
         }
         try {
-            Files.walkFileTree(source, object : SimpleFileVisitor<Path>() {
-                @Throws(IOException::class)
-                override fun preVisitDirectory(dir: Path?, attrs: BasicFileAttributes?): FileVisitResult {
-                    if (dir == null) {
-                        return FileVisitResult.CONTINUE
-                    }
+            source.visitFileTree {
+                onPreVisitDirectory { dir, _ ->
                     val relative = source.relativize(dir)
                     try {
-                        Files.createDirectories(target.resolve(relative))
+                        target.resolve(relative).createDirectories()
                     } catch (ignored: IOException) {
                     }
-                    return FileVisitResult.CONTINUE
+                    FileVisitResult.CONTINUE
                 }
 
-                @Throws(IOException::class)
-                override fun visitFile(file: Path?, attrs: BasicFileAttributes?): FileVisitResult {
-                    if (file == null) {
-                        return FileVisitResult.CONTINUE
-                    }
+                onVisitFile { file, _ ->
                     val relative = source.relativize(file)
                     val dest = target.resolve(relative)
-                    if (!override && Files.exists(dest)) {
-                        return FileVisitResult.CONTINUE
+                    if (!override && dest.exists()) {
+                        return@onVisitFile FileVisitResult.CONTINUE
                     }
                     try {
-                        Files.createDirectories(dest.getParent())
+                        dest.ensureParentDirectories()
                         copyWithHelperFallback(file, dest, true)
                     } catch (ignored: IOException) {
                     }
-                    return FileVisitResult.CONTINUE
+                    FileVisitResult.CONTINUE
                 }
 
-                override fun visitFileFailed(file: Path?, exc: IOException?): FileVisitResult {
-                    return FileVisitResult.CONTINUE
-                }
-            })
+                onVisitFileFailed { _, _ -> FileVisitResult.CONTINUE }
+            }
         } catch (ignored: IOException) {
         }
     }
 
-    private fun readString(path: Path): kotlin.String? {
+    private fun readString(path: Path): String? {
         try {
-            return Files.readString(path, StandardCharsets.UTF_8)
+            return path.readText()
         } catch (ignored: IOException) {
             return null
         }
     }
 
-    private fun readJsonString(obj: JsonObject?, key: kotlin.String?): kotlin.String {
-        if (obj == null || key == null || key.isBlank() || !obj.has(key) || obj.get(key).isJsonNull()) {
-            return ""
-        }
-        try {
-            val value = obj.get(key).getAsString()
-            return if (value == null) "" else value
-        } catch (ignored: Exception) {
-            return ""
-        }
-    }
-
-    private fun writeString(path: Path, content: kotlin.String?) {
+    private fun writeString(path: Path, content: String?) {
         DlcUpdateJournal.beforeWrite(path)
         try {
-            if (path.getParent() != null) {
-                Files.createDirectories(path.getParent())
-            }
-            Files.writeString(path, if (content == null) "" else content, StandardCharsets.UTF_8)
+            path.parent?.createDirectories()
+            path.writeText(content.orEmpty())
         } catch (ignored: IOException) {
-            val result = DlcFileOpsHelperClient.scheduleWriteText(path, if (content == null) "" else content)
+            val result = DlcFileOpsHelperClient.scheduleWriteText(path, content.orEmpty())
             if (result.ok) {
                 markHelperScheduled()
                 return
@@ -3513,68 +2965,51 @@ object DlcUpdateService {
         }
     }
 
-    private fun replaceOccurrences(
-        content: kotlin.String?,
-        find: kotlin.String?,
-        replace: kotlin.String,
-        which: DlcUpdateManifest.WhichSpec?
-    ): kotlin.String? {
-        if (content == null || find == null || find.isEmpty()) {
-            return content
-        }
-        if (which == null || which.isAll()) {
-            return content.replace(find, replace)
-        }
-        val positions: MutableList<Int?> = ArrayList<Int?>()
-        var index = 0
-        while ((content.indexOf(find, index).also { index = it }) != -1) {
-            positions.add(index)
-            index += find.length
-        }
-        if (positions.isEmpty()) {
-            return content
-        }
-        if (which.isLast()) {
-            val pos: Int = positions.get(positions.size - 1)!!
-            return content.substring(0, pos) + replace + content.substring(pos + find.length)
-        }
-        val targetIndexes: MutableSet<Int?> = LinkedHashSet<Int?>()
-        for (idx in which.getIndexes()) {
-            if (idx <= 0) {
-                continue
+    private fun replaceOccurrences(content: String, find: String, replace: String, which: WhichSpec): String {
+        if (find.isEmpty()) return content
+        when (which) {
+            WhichSpec.All -> return content.replace(find, replace)
+            WhichSpec.Last -> {
+                var last = -1
+                var pos = content.indexOf(find)
+                while (pos >= 0) {
+                    last = pos
+                    pos = content.indexOf(find, pos + find.length)
+                }
+                return if (last < 0) content else content.replaceRange(last, last + find.length, replace)
             }
-            val target = idx - 1
-            if (target >= 0 && target < positions.size) {
-                targetIndexes.add(target)
+            is WhichSpec.Selected -> {
+                val targets = which.indexes.filterTo(mutableSetOf()) { it > 0 }
+                if (targets.isEmpty()) return content
+                var offset = 0
+                var occurrence = 0
+                var copied = 0
+                val result = buildString {
+                    while (targets.isNotEmpty()) {
+                        val pos = content.indexOf(find, offset)
+                        if (pos < 0) break
+                        offset = pos + find.length
+                        if (targets.remove(++occurrence)) {
+                            append(content, copied, pos).append(replace)
+                            copied = offset
+                        }
+                    }
+                    if (copied > 0) append(content, copied, content.length)
+                }
+                return if (copied == 0) content else result
             }
         }
-        if (targetIndexes.isEmpty()) {
-            return content
-        }
-        val builder = StringBuilder()
-        var last = 0
-        for (i in positions.indices) {
-            val pos: Int = positions.get(i)!!
-            if (!targetIndexes.contains(i)) {
-                continue
-            }
-            builder.append(content, last, pos)
-            builder.append(replace)
-            last = pos + find.length
-        }
-        builder.append(content.substring(last))
-        return builder.toString()
     }
 
-    private fun safeVersion(value: kotlin.String?): kotlin.String {
+    private fun safeVersion(value: String?): String {
         return if (value == null || value.isBlank()) "1.0.0" else value.trim { it <= ' ' }
     }
 
     @JvmStatic
     fun isRollbackMarkerActive(
-        rollbackFrom: kotlin.String?,
-        currentBase: kotlin.String?,
-        currentDlc: kotlin.String?
+        rollbackFrom: String?,
+        currentBase: String?,
+        currentDlc: String?
     ): Boolean {
         val marker = parseVersionState(rollbackFrom, currentBase)
         if (marker == null) {
@@ -3586,36 +3021,36 @@ object DlcUpdateService {
         return safeVersion(marker.dlc) != safeVersion(currentDlc)
     }
 
-    private fun sourceBaseVersion(meta: DlcUpdateMeta?): kotlin.String {
-        return safeVersion(if (meta == null) null else meta.getBaseOld())
+    private fun sourceBaseVersion(meta: DlcUpdateMeta?): String {
+        return safeVersion(if (meta == null) null else meta.baseOld)
     }
 
-    private fun targetBaseVersion(meta: DlcUpdateMeta?): kotlin.String {
+    private fun targetBaseVersion(meta: DlcUpdateMeta?): String {
         if (meta == null) {
             return safeVersion(null)
         }
-        val target: kotlin.String? = optionalVersion(meta.getBaseNew())
+        val target: String? = optionalVersion(meta.baseNew)
         return if (target == null) sourceBaseVersion(meta) else safeVersion(target)
     }
 
-    private fun sourceDlcVersion(meta: DlcUpdateMeta?): kotlin.String {
-        return safeVersion(if (meta == null) null else meta.getDlcOld())
+    private fun sourceDlcVersion(meta: DlcUpdateMeta?): String {
+        return safeVersion(if (meta == null) null else meta.dlcOld)
     }
 
-    private fun targetDlcVersion(meta: DlcUpdateMeta?): kotlin.String {
+    private fun targetDlcVersion(meta: DlcUpdateMeta?): String {
         if (meta == null) {
             return safeVersion(null)
         }
-        val target: kotlin.String? = optionalVersion(meta.getDlcNew())
+        val target: String? = optionalVersion(meta.dlcNew)
         return if (target == null) sourceDlcVersion(meta) else safeVersion(target)
     }
 
-    private fun metaPairKey(baseVersion: kotlin.String?, dlcVersion: kotlin.String?): kotlin.String {
+    private fun metaPairKey(baseVersion: String?, dlcVersion: String?): String {
         return safeVersion(baseVersion) + "+" + safeVersion(dlcVersion)
     }
 
     @JvmStatic
-    fun resolveMetaRootByPair(dlcRoot: Path?, baseVersion: kotlin.String?, dlcVersion: kotlin.String?): Path? {
+    fun resolveMetaRootByPair(dlcRoot: Path?, baseVersion: String?, dlcVersion: String?): Path? {
         return DlcTmpPaths.resolve(dlcRoot, metaPairKey(baseVersion, dlcVersion))
     }
 
@@ -3636,14 +3071,14 @@ object DlcUpdateService {
 
     private fun loadMetaForVersion(
         dlcRoot: Path?,
-        baseVersion: kotlin.String?,
-        dlcVersion: kotlin.String?
+        baseVersion: String?,
+        dlcVersion: String?
     ): DlcUpdateMeta? {
         if (dlcRoot == null || dlcVersion == null || dlcVersion.isBlank()) {
             return null
         }
-        val expectedBase: kotlin.String = safeVersion(baseVersion)
-        val expectedDlc: kotlin.String = safeVersion(dlcVersion)
+        val expectedBase: String = safeVersion(baseVersion)
+        val expectedDlc: String = safeVersion(dlcVersion)
         val pairRoot: Path? = resolveMetaRootByPair(dlcRoot, expectedBase, expectedDlc)
         var meta = loadMetaFromRoot(pairRoot)
         if (meta != null && expectedBase == targetBaseVersion(meta) && expectedDlc == targetDlcVersion(meta)) {
@@ -3667,15 +3102,15 @@ object DlcUpdateService {
         }
 
         val tmpRoot: Path? = DlcTmpPaths.root(dlcRoot)
-        if (tmpRoot == null || !Files.isDirectory(tmpRoot)) {
+        if (tmpRoot == null || !tmpRoot.isDirectory()) {
             return meta
         }
         var dlcMatch = meta
         var dlcMatchTs = parseTimestamp(meta)
         try {
-            Files.list(tmpRoot).use { stream ->
-                for (child in Iterable { stream.iterator() }) {
-                    if (child == null || !Files.isDirectory(child)) {
+            tmpRoot.useDirectoryEntries { entries ->
+                for (child in entries) {
+                    if (!child.isDirectory()) {
                         continue
                     }
                     val candidate = loadMetaFromRoot(child)
@@ -3701,26 +3136,18 @@ object DlcUpdateService {
         return dlcMatch
     }
 
-    private fun parseTimestamp(meta: DlcUpdateMeta?): Long {
-        if (meta == null || meta.getTimestamp() == null || meta.getTimestamp()!!.isBlank()) {
-            return Long.MIN_VALUE
-        }
-        try {
-            return meta.getTimestamp()!!.trim { it <= ' ' }.toLong()
-        } catch (ignored: NumberFormatException) {
-            return Long.MIN_VALUE
-        }
+    private fun parseTimestamp(meta: DlcUpdateMeta?): Long =
+        meta?.timestamp?.trim { it <= ' ' }?.toLongOrNull() ?: Long.MIN_VALUE
+
+    private fun sourceBaseVersion(info: DlcUpdateManifest.VersionInfo?): String {
+        return if (info == null) safeVersion(null) else safeVersion(info.base)
     }
 
-    private fun sourceBaseVersion(info: DlcUpdateManifest.VersionInfo?): kotlin.String {
-        return if (info == null) safeVersion(null) else safeVersion(info.getBase())
-    }
-
-    private fun versionPlatform(info: DlcUpdateManifest.VersionInfo?): kotlin.String {
+    private fun versionPlatform(info: DlcUpdateManifest.VersionInfo?): String {
         if (info == null) {
             return PLATFORM_UNIVERSAL
         }
-        val raw = info.getPlatform()
+        val raw = info.platform
         if (raw.isBlank()) {
             return PLATFORM_UNIVERSAL
         }
@@ -3735,15 +3162,8 @@ object DlcUpdateService {
         return isPlatformCompatible(versionPlatform(info))
     }
 
-    private fun isPackageCompatible(pkg: DlcUpdatePackage?): Boolean {
-        if (pkg == null || pkg.getManifest().getVersion() == null) {
-            return false
-        }
-        return isPlatformCompatible(pkg.getManifest().getVersion())
-    }
-
-    private fun isPlatformCompatible(platform: kotlin.String?): Boolean {
-        val normalized: kotlin.String =
+    private fun isPlatformCompatible(platform: String?): Boolean {
+        val normalized: String =
             if (platform == null || platform.isBlank()) PLATFORM_UNIVERSAL else platform.trim { it <= ' ' }.lowercase()
         if (PLATFORM_UNIVERSAL == normalized) {
             return true
@@ -3755,39 +3175,39 @@ object DlcUpdateService {
         return PLATFORM_CLIENT == normalized
     }
 
-    private fun targetBaseVersion(info: DlcUpdateManifest.VersionInfo?): kotlin.String {
+    private fun targetBaseVersion(info: DlcUpdateManifest.VersionInfo?): String {
         if (info == null) {
             return safeVersion(null)
         }
-        val target: kotlin.String? = optionalVersion(info.getBaseNew())
+        val target: String? = optionalVersion(info.baseNew)
         return if (target == null) sourceBaseVersion(info) else target
     }
 
-    private fun sourceDlcVersion(info: DlcUpdateManifest.VersionInfo?): kotlin.String {
-        return if (info == null) safeVersion(null) else safeVersion(info.getDlcOld())
+    private fun sourceDlcVersion(info: DlcUpdateManifest.VersionInfo?): String {
+        return if (info == null) safeVersion(null) else safeVersion(info.dlcOld)
     }
 
-    private fun targetDlcVersion(info: DlcUpdateManifest.VersionInfo?): kotlin.String {
+    private fun targetDlcVersion(info: DlcUpdateManifest.VersionInfo?): String {
         if (info == null) {
             return safeVersion(null)
         }
-        val target: kotlin.String? = optionalVersion(info.getDlcNew())
+        val target: String? = optionalVersion(info.dlcNew)
         return if (target == null) sourceDlcVersion(info) else target
     }
 
     private fun hasPersistedDlc(version: DlcUpdateVersion?): Boolean {
-        return !version?.getDlc().isNullOrBlank()
+        return !version?.dlc.isNullOrBlank()
     }
 
     private fun hasExplicitDlc(info: DlcUpdateManifest.VersionInfo?): Boolean {
-        return info != null && (!info.getDlcOld().isNullOrBlank() || !info.getDlcNew().isNullOrBlank())
+        return info != null && (!info.dlcOld.isNullOrBlank() || !info.dlcNew.isNullOrBlank())
     }
 
     private fun hasExplicitDlc(meta: DlcUpdateMeta?): Boolean {
-        return meta != null && (!meta.getDlcOld().isNullOrBlank() || !meta.getDlcNew().isNullOrBlank())
+        return meta != null && (!meta.dlcOld.isNullOrBlank() || !meta.dlcNew.isNullOrBlank())
     }
 
-    private fun composeVersionMarker(base: kotlin.String?, dlc: kotlin.String?, includeDlc: Boolean): kotlin.String {
+    private fun composeVersionMarker(base: String?, dlc: String?, includeDlc: Boolean): String {
         val baseMarker = safeVersion(base)
         return if (includeDlc) baseMarker + "+" + safeVersion(dlc) else baseMarker
     }
@@ -3799,11 +3219,7 @@ object DlcUpdateService {
         return sourceBaseVersion(info) != targetBaseVersion(info) || sourceDlcVersion(info) != targetDlcVersion(info)
     }
 
-    private fun stateKey(base: kotlin.String?, dlc: kotlin.String?): kotlin.String {
-        return safeVersion(base) + "|" + safeVersion(dlc)
-    }
-
-    private fun optionalVersion(value: kotlin.String?): kotlin.String? {
+    private fun optionalVersion(value: String?): String? {
         if (value == null) {
             return null
         }
@@ -3812,15 +3228,15 @@ object DlcUpdateService {
     }
 
     private fun formatCompactTransition(
-        oldBase: kotlin.String?,
-        oldDlc: kotlin.String?,
-        newBase: kotlin.String?,
-        newDlc: kotlin.String?
-    ): kotlin.String {
-        val sourceBase: kotlin.String = safeVersion(oldBase)
-        val sourceDlc: kotlin.String = safeVersion(oldDlc)
-        val targetBase: kotlin.String = safeVersion(newBase)
-        val targetDlc: kotlin.String = safeVersion(newDlc)
+        oldBase: String?,
+        oldDlc: String?,
+        newBase: String?,
+        newDlc: String?
+    ): String {
+        val sourceBase: String = safeVersion(oldBase)
+        val sourceDlc: String = safeVersion(oldDlc)
+        val targetBase: String = safeVersion(newBase)
+        val targetDlc: String = safeVersion(newDlc)
         val baseChanged = sourceBase != targetBase
         val dlcChanged = sourceDlc != targetDlc
         if (baseChanged && dlcChanged) {
@@ -3835,7 +3251,7 @@ object DlcUpdateService {
         return sourceBase + "+" + sourceDlc + " -> " + targetBase + "+" + targetDlc
     }
 
-    private fun parseVersionState(raw: kotlin.String?, defaultBase: kotlin.String?): VersionState? {
+    private fun parseVersionState(raw: String?, defaultBase: String?): VersionState? {
         if (raw == null || raw.isBlank()) {
             return null
         }
@@ -3850,9 +3266,9 @@ object DlcUpdateService {
     }
 
     private fun rollbackMarkerMatchesSource(
-        rollbackFrom: kotlin.String?,
-        sourceBase: kotlin.String?,
-        sourceDlc: kotlin.String?
+        rollbackFrom: String?,
+        sourceBase: String?,
+        sourceDlc: String?
     ): Boolean {
         val marker = parseVersionState(rollbackFrom, sourceBase)
         if (marker == null) {
@@ -3864,7 +3280,7 @@ object DlcUpdateService {
         return safeVersion(marker.dlc) == safeVersion(sourceDlc)
     }
 
-    private fun stateMatchesTarget(base: kotlin.String?, dlc: kotlin.String?, target: VersionState?): Boolean {
+    private fun stateMatchesTarget(base: String?, dlc: String?, target: VersionState?): Boolean {
         if (target == null) {
             return false
         }
@@ -3878,21 +3294,21 @@ object DlcUpdateService {
     }
 
     private fun stateEquals(
-        leftBase: kotlin.String?,
-        leftDlc: kotlin.String?,
-        rightBase: kotlin.String?,
-        rightDlc: kotlin.String?
+        leftBase: String?,
+        leftDlc: String?,
+        rightBase: String?,
+        rightDlc: String?
     ): Boolean {
         return safeVersion(leftBase) == safeVersion(rightBase)
                 && safeVersion(leftDlc) == safeVersion(rightDlc)
     }
 
-    private fun compareVersion(a: kotlin.String?, b: kotlin.String?): Int {
+    private fun compareVersion(a: String?, b: String?): Int {
         return DlcVersionUtil.compare(a, b)
     }
 
     @JvmStatic
-    fun compareVersions(a: kotlin.String?, b: kotlin.String?): Int {
+    fun compareVersions(a: String?, b: String?): Int {
         return compareVersion(a, b)
     }
 
@@ -3901,7 +3317,7 @@ object DlcUpdateService {
                 .isEmpty()
         ) null else DlcConfig.getDlcRoots().get(0)
 
-    private fun resolveStoredPath(rawPath: kotlin.String?): Path {
+    private fun resolveStoredPath(rawPath: String?): Path {
         if (rawPath == null || rawPath.isBlank()) {
             return Path.of("")
         }
@@ -3912,27 +3328,27 @@ object DlcUpdateService {
         return DlcPaths.gameDir().resolve(path).normalize()
     }
 
-    private fun recordFileOpFailure(context: UpdateContext?, operation: kotlin.String?, path: Path?) {
+    private fun recordFileOpFailure(context: UpdateContext?, operation: String?, path: Path?) {
         if (context == null || path == null) {
             return
         }
-        val relative: kotlin.String = DlcPathUtil.toGameRelativePath(path)
+        val relative: String = DlcPathUtil.toGameRelativePath(path)
         val label = if (relative.isBlank()) path.toString() else relative
         recordFileOpFailure(context, "Failed to " + operation + ": " + label, path, operation)
     }
 
     private fun recordFileOpFailure(
         context: UpdateContext?,
-        message: kotlin.String?,
+        message: String?,
         path: Path?,
-        operation: kotlin.String?
+        operation: String?
     ) {
         if (context == null) {
             return
         }
         var finalMessage = message
         if (finalMessage == null || finalMessage.isBlank()) {
-            val relative: kotlin.String = if (path == null) "" else DlcPathUtil.toGameRelativePath(path)
+            val relative: String = if (path == null) "" else DlcPathUtil.toGameRelativePath(path)
             val label = if (relative.isBlank())
                 (if (path == null) "" else path.toString())
             else
@@ -3951,7 +3367,7 @@ object DlcUpdateService {
         }
     }
 
-    private fun latestFailureMessage(fallback: kotlin.String?): kotlin.String? {
+    private fun latestFailureMessage(fallback: String?): String? {
         val context: UpdateContext? = CURRENT_UPDATE_CONTEXT.get()
         if (context == null || context.failureMessages.isEmpty()) {
             return fallback
@@ -3959,11 +3375,11 @@ object DlcUpdateService {
         return context.failureMessages.get(context.failureMessages.size - 1)
     }
 
-    private fun serializeJsonForPath(path: Path?, obj: JsonObject?): kotlin.String {
+    private fun serializeDcForPath(path: Path?, obj: DcObject?): String {
         if (obj == null) {
             return ""
         }
-        var source: JsonObject? = obj
+        var source: DcObject? = obj
         if (layoutForPath(path) == DlcDcConfigIO.Layout.DLC_STRUCTURED && isInfoPathForWrite(path)) {
             source = stripDownloadKeysForInfo(obj)
         }
@@ -3982,15 +3398,15 @@ object DlcUpdateService {
     }
 
     private fun isNoticeConfigPathForWrite(path: Path?): Boolean {
-        if (path == null || path.getFileName() == null) {
+        if (path == null || path.fileName == null) {
             return false
         }
-        val base: kotlin.String = DlcDcFormatUtil.stripConfigExtension(path.getFileName().toString())
+        val base: String = DlcDcFormatUtil.stripConfigExtension(path.fileName.toString())
         return "notice".equals(base, ignoreCase = true)
     }
 
-    private fun stripDownloadKeysForInfo(input: JsonObject?): JsonObject {
-        val out = JsonObject()
+    private fun stripDownloadKeysForInfo(input: DcObject?): DcObject {
+        val out = DcObject()
         if (input == null) {
             return out
         }
@@ -4008,16 +3424,10 @@ object DlcUpdateService {
             ) {
                 continue
             }
-            out.add(key, entry.value)
+            out.put(key, entry.value?.deepCopy() ?: DcValue.nullValue())
         }
         return out
     }
-
-    private class PathNode(
-        val base: kotlin.String,
-        val dlc: kotlin.String,
-        val path: MutableList<DlcUpdatePackage?>
-    )
 
     private enum class FieldUpdateMode {
         NORMAL,
@@ -4025,23 +3435,23 @@ object DlcUpdateService {
     }
 
     @JvmRecord
-    private data class DownloadedFile(val path: Path?, val fileName: kotlin.String?)
+    private data class DownloadedFile(val path: Path, val fileName: String)
 
     @JvmRecord
     private data class AppliedTarget(val path: Path?, val directory: Boolean)
 
     @JvmRecord
-    private data class PresetUpdateSession(val temporarilyDisabledPresetIds: MutableSet<kotlin.String?>?) {
+    private data class PresetUpdateSession(val temporarilyDisabledPresetIds: MutableSet<String?>?) {
         companion object {
             fun empty(): PresetUpdateSession {
-                return PresetUpdateSession(mutableSetOf<kotlin.String?>())
+                return PresetUpdateSession(mutableSetOf<String?>())
             }
         }
     }
 
-    private class VersionState(base: kotlin.String?, dlc: kotlin.String?, val explicitBase: Boolean) {
-        val base: kotlin.String
-        val dlc: kotlin.String
+    private class VersionState(base: String?, dlc: String?, val explicitBase: Boolean) {
+        val base: String
+        val dlc: String
 
         init {
             this.base = safeVersion(base)
@@ -4049,27 +3459,21 @@ object DlcUpdateService {
         }
     }
 
-    private class UpdatePromptSpan {
-        var fromBase: kotlin.String? = null
-        var fromDlc: kotlin.String? = null
-        var toBase: kotlin.String? = null
-        var toDlc: kotlin.String? = null
-    }
-
     private class UpdateContext(
         val dlcRoot: Path?,
         val stagingRoot: Path?,
         val backupRoot: Path?,
-        val meta: DlcUpdateMeta?
+        val meta: DlcUpdateMeta,
+        val progress: ApplyProgressListener? = null,
     ) {
         var addedRequired = false
         var addedRemote = false
         var helperScheduled = false
-        val failureMessages: MutableList<kotlin.String?> = ArrayList<kotlin.String?>()
+        val failureMessages: MutableList<String?> = ArrayList<String?>()
         val resourceRekeys = LinkedHashMap<String, String>()
     }
 
-    private class JsonObjectHolder(val obj: JsonObject?) {
+    private class DcObjectHolder(val obj: DcObject?) {
         fun save(path: Path?) {
             if (path == null || obj == null) {
                 return
@@ -4079,39 +3483,32 @@ object DlcUpdateService {
         }
 
         companion object {
-            fun load(path: Path?): JsonObjectHolder? {
-                if (path == null || !Files.exists(path)) {
+            fun load(path: Path?): DcObjectHolder? {
+                if (path == null || !path.exists()) {
                     return null
                 }
                 val obj = DlcDcConfigIO.read(path, layoutForPath(path))
                 if (obj == null) {
                     return null
                 }
-                return JsonObjectHolder(obj)
+                return DcObjectHolder(obj)
             }
         }
     }
 
     class UpdateCheckResult internal constructor(
         val current: DlcUpdateVersion?,
-        updates: MutableList<DlcUpdatePackage?>?
+        updates: MutableList<DlcUpdatePackage?>?,
     ) {
-        val updates: MutableList<DlcUpdatePackage?>
-
-        init {
-            this.updates = if (updates == null) mutableListOf<DlcUpdatePackage?>() else updates
-        }
-
-        fun hasUpdates(): Boolean {
-            return !updates.isEmpty()
-        }
+        val updates = updates ?: mutableListOf()
+        fun hasUpdates() = updates.isNotEmpty()
     }
 
     class UpdateApplyResult private constructor(
         val isSuccess: Boolean,
         val isMissing: Boolean,
-        val message: kotlin.String?,
-        missingPaths: MutableList<kotlin.String?>?,
+        val message: String?,
+        missingPaths: MutableList<String?>?,
         val addedRequired: Boolean,
         val addedRemote: Boolean,
         val isHelperScheduled: Boolean,
@@ -4119,14 +3516,14 @@ object DlcUpdateService {
     ) {
         var isPendingUpdate = false
             private set
-        var compatibilityParameters: kotlin.collections.List<String> = emptyList()
+        var compatibilityParameters: List<String> = emptyList()
             private set
         val isCompatibilityRequired: Boolean get() = compatibilityParameters.isNotEmpty()
 
-        val missingPaths: MutableList<kotlin.String?>
+        val missingPaths: MutableList<String?>
 
         init {
-            this.missingPaths = if (missingPaths == null) mutableListOf<kotlin.String?>() else missingPaths
+            this.missingPaths = if (missingPaths == null) mutableListOf<String?>() else missingPaths
         }
 
         fun hasRequiredAdd(): Boolean {
@@ -4139,7 +3536,7 @@ object DlcUpdateService {
 
         companion object {
             fun success(
-                message: kotlin.String?,
+                message: String?,
                 addedRequired: Boolean,
                 addedRemote: Boolean,
                 helperScheduled: Boolean,
@@ -4149,7 +3546,7 @@ object DlcUpdateService {
                     true,
                     false,
                     message,
-                    mutableListOf<kotlin.String?>(),
+                    mutableListOf<String?>(),
                     addedRequired,
                     addedRemote,
                     helperScheduled,
@@ -4157,12 +3554,12 @@ object DlcUpdateService {
                 )
             }
 
-            fun failed(message: kotlin.String?): UpdateApplyResult {
+            fun failed(message: String?): UpdateApplyResult {
                 return UpdateApplyResult(
                     false,
                     false,
                     message,
-                    mutableListOf<kotlin.String?>(),
+                    mutableListOf<String?>(),
                     false,
                     false,
                     false,
@@ -4170,13 +3567,13 @@ object DlcUpdateService {
                 )
             }
 
-            fun missing(missingPaths: MutableList<kotlin.String?>?): UpdateApplyResult {
+            fun missing(missingPaths: MutableList<String?>?): UpdateApplyResult {
                 return UpdateApplyResult(false, true, "missing", missingPaths, false, false, false, false)
             }
 
             fun pending(managerUpdated: Boolean): UpdateApplyResult = success("pending", false, false, false, managerUpdated).also { it.isPendingUpdate = true }
 
-            fun compatibility(unknown: kotlin.collections.List<String>): UpdateApplyResult = failed("Unknown update parameters: " + unknown.joinToString(", ")).also {
+            fun compatibility(unknown: List<String>): UpdateApplyResult = failed("Unknown update parameters: " + unknown.joinToString(", ")).also {
                 it.compatibilityParameters = unknown.toList()
             }
 
@@ -4185,7 +3582,7 @@ object DlcUpdateService {
                     true,
                     false,
                     "empty",
-                    mutableListOf<kotlin.String?>(),
+                    mutableListOf<String?>(),
                     false,
                     false,
                     false,
@@ -4196,20 +3593,20 @@ object DlcUpdateService {
     }
 
     fun interface ApplyProgressListener {
-        fun onProgress(status: kotlin.String?, progress: Float)
+        fun onProgress(status: String?, progress: Float)
     }
 
     class UpdateRollbackResult private constructor(
         val isSuccess: Boolean,
-        val version: kotlin.String?,
-        val message: kotlin.String?
+        val version: String?,
+        val message: String?
     ) {
         companion object {
-            fun success(version: kotlin.String?): UpdateRollbackResult {
+            fun success(version: String?): UpdateRollbackResult {
                 return UpdateRollbackResult(true, version, "ok")
             }
 
-            fun failed(message: kotlin.String?): UpdateRollbackResult {
+            fun failed(message: String?): UpdateRollbackResult {
                 return UpdateRollbackResult(false, null, message)
             }
         }

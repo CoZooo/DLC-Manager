@@ -4,24 +4,31 @@ import com.cozooo.dlc_manager.client.core.DlcZipUtil
 import com.cozooo.dlc_manager.core.DlcFileMatch
 import com.cozooo.dlc_manager.core.DlcPaths
 import com.cozooo.dlc_manager.core.DlcResourceHistory
+import com.cozooo.dlc_manager.core.ensureParentDirectories
 import java.io.IOException
-import java.nio.file.*
+import java.nio.file.InvalidPathException
+import java.nio.file.Path
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
+import kotlin.io.path.exists
+import kotlin.io.path.fileSize
+import kotlin.io.path.isDirectory
+import kotlin.io.path.isRegularFile
+import kotlin.io.path.isSymbolicLink
 
 object DlcRequiredInstaller {
     fun interface BeforeWrite { @Throws(IOException::class) fun accept(path: Path) }
     private data class Member(val name: String, val entry: ZipEntry)
 
-    @JvmStatic @Throws(IOException::class)
+    @Throws(IOException::class)
     fun isInstalled(entry: DlcRequiredEntry): Boolean {
         val name = DlcRequiredService.resolveExistingFileName(entry) ?: return false
         val source = entry.resolveRequiredPath(name) ?: return false
-        if (!Files.isRegularFile(source)) return false
+        if (!source.isRegularFile()) return false
         if (!entry.shouldUnzip(name)) {
             for (target in entry.resolveInstallationTargets(name)) {
                 safe(target)
-                if (!Files.isRegularFile(target) || !DlcFileMatch.matches(source, target, entry.getMatchMode())) return false
+                if (!target.isRegularFile() || !DlcFileMatch.matches(source, target, entry.matchMode)) return false
             }
             return true
         }
@@ -29,16 +36,16 @@ object DlcRequiredInstaller {
             val members = members(zip)
             for (base in entry.resolveInstallationTargets(name)) {
                 safe(base)
-                if (!Files.isDirectory(base)) return false
+                if (!base.isDirectory()) return false
                 for (member in members) {
                     val target = base.resolve(member.name).normalize()
                     safe(target)
                     if (member.entry.isDirectory) {
-                        if (!Files.isDirectory(target)) return false
+                        if (!target.isDirectory()) return false
                     } else {
-                        if (!Files.isRegularFile(target)) return false
-                        if (entry.getMatchMode() != "name") {
-                            if (member.entry.size >= 0 && Files.size(target) != member.entry.size) return false
+                        if (!target.isRegularFile()) return false
+                        if (entry.matchMode != "name") {
+                            if (member.entry.size >= 0 && target.fileSize() != member.entry.size) return false
                             zip.getInputStream(member.entry).use { input ->
                                 if (DlcFileMatch.hash(input) != DlcFileMatch.hash(target)) return false
                             }
@@ -50,12 +57,12 @@ object DlcRequiredInstaller {
         }
     }
 
-    @JvmStatic @Throws(IOException::class)
+    @Throws(IOException::class)
     fun paths(entry: DlcRequiredEntry): List<Path> {
         val name = DlcRequiredService.resolveExistingFileName(entry) ?: return emptyList()
         if (!entry.shouldUnzip(name)) return entry.resolveInstallationTargets(name)
         val source = entry.resolveRequiredPath(name) ?: return emptyList()
-        if (!Files.isRegularFile(source)) return emptyList()
+        if (!source.isRegularFile()) return emptyList()
         val result = mutableListOf<Path>()
         ZipFile(source.toFile()).use { zip ->
             val members = members(zip)
@@ -67,26 +74,26 @@ object DlcRequiredInstaller {
         return result
     }
 
-    @JvmStatic @Throws(IOException::class)
+    @Throws(IOException::class)
     fun install(entry: DlcRequiredEntry, beforeWrite: BeforeWrite): Boolean {
         val name = DlcRequiredService.resolveExistingFileName(entry) ?: throw IOException("missing file name")
-        entry.setResolvedFileName(name)
+        entry.resolvedFileName = name
         val source = entry.resolveRequiredPath(name) ?: throw IOException("missing required source")
-        if (!Files.isRegularFile(source)) throw IOException("missing required source")
+        if (!source.isRegularFile()) throw IOException("missing required source")
         val targets = entry.resolveInstallationTargets(name)
         var changed = targets.isEmpty()
         if (entry.shouldUnzip(name) && targets.isNotEmpty()) {
             val members = ZipFile(source.toFile()).use { members(it) }
-            val staging = DlcZipUtil.createUniqueDir(entry.getDlcRoot()!!.resolve("tmp/_staging"), "required")
+            val staging = DlcZipUtil.createUniqueDir(entry.dlcRoot!!.resolve("tmp/_staging"), "required")
             try {
                 DlcZipUtil.extractZip(source, staging)
                 val relative = leaves(members).map { Path.of(it.name) }.ifEmpty { listOf(Path.of("")) }
                 for (target in targets) {
                     safe(target)
-                    if (Files.exists(target) && !Files.isDirectory(target)) throw IOException("Required unzip target is not a directory: $target")
+                    if (target.exists() && !target.isDirectory()) throw IOException("Required unzip target is not a directory: $target")
                     for (path in relative) preflight(staging.resolve(path), target.resolve(path), source)
                 }
-                DlcResourceHistory.downloaded(entry.getDlcRoot()!!, entry.getHistoryKey(), entry.getIdentifier(), entry.getConfigPath(), source)
+                DlcResourceHistory.downloaded(entry.dlcRoot!!, entry.historyKey, entry.getIdentifier(), entry.configPath, source)
                 for (target in targets) for (path in relative) {
                     changed = apply(entry, source, staging.resolve(path), target.resolve(path), beforeWrite) || changed
                 }
@@ -95,20 +102,20 @@ object DlcRequiredInstaller {
             for (target in targets) preflight(source, target, source)
             for (target in targets) changed = apply(entry, source, source, target, beforeWrite) || changed
         }
-        if (targets.isEmpty()) DlcResourceHistory.downloaded(entry.getDlcRoot()!!, entry.getHistoryKey(), entry.getIdentifier(), entry.getConfigPath(), source)
-        DlcResourceHistory.complete(entry.getDlcRoot()!!, "required", entry.getHistoryKey())
+        if (targets.isEmpty()) DlcResourceHistory.downloaded(entry.dlcRoot!!, entry.historyKey, entry.getIdentifier(), entry.configPath, source)
+        DlcResourceHistory.complete(entry.dlcRoot!!, "required", entry.historyKey)
         return changed
     }
 
     private fun apply(entry: DlcRequiredEntry, archive: Path, source: Path, target: Path, beforeWrite: BeforeWrite): Boolean {
-        if (Files.isDirectory(source) && Files.isDirectory(target)) return false
-        val mode = if (Files.isDirectory(source)) "hash" else entry.getMatchMode()
-        val replace = if (Files.isDirectory(source)) !Files.isDirectory(target)
-            else !Files.isRegularFile(target) || !DlcFileMatch.matches(source, target, mode)
+        if (source.isDirectory() && target.isDirectory()) return false
+        val mode = if (source.isDirectory()) "hash" else entry.matchMode
+        val replace = if (source.isDirectory()) !target.isDirectory()
+            else !target.isRegularFile() || !DlcFileMatch.matches(source, target, mode)
         if (replace) beforeWrite.accept(target)
-        DlcResourceHistory.prepare(entry.getDlcRoot()!!, "required", entry.getHistoryKey(), entry.getIdentifier(), entry.getConfigPath(), archive, source, target, replace, mode)
+        DlcResourceHistory.prepare(entry.dlcRoot!!, "required", entry.historyKey, entry.getIdentifier(), entry.configPath, archive, source, target, replace, mode)
         if (replace) {
-            Files.createDirectories(target.parent)
+            target.ensureParentDirectories()
             DlcResourceHistory.replace(source, target)
         }
         return replace
@@ -119,10 +126,10 @@ object DlcRequiredInstaller {
         if (archive.toAbsolutePath().normalize().startsWith(target.toAbsolutePath().normalize())) throw IOException("Required installation would overwrite its source")
         var parent = target.parent
         while (parent != null) {
-            if (Files.exists(parent) && !Files.isDirectory(parent)) throw IOException("Required target parent is not a directory: $parent")
+            if (parent.exists() && !parent.isDirectory()) throw IOException("Required target parent is not a directory: $parent")
             parent = parent.parent
         }
-        if (!Files.exists(source)) throw IOException("Missing extracted resource: $source")
+        if (!source.exists()) throw IOException("Missing extracted resource: $source")
     }
 
     private fun safe(path: Path) {
@@ -131,7 +138,7 @@ object DlcRequiredInstaller {
         while (anchor != null && !target.startsWith(anchor)) anchor = anchor.parent
         var part: Path? = target
         while (part != null && part != anchor) {
-            if (Files.isSymbolicLink(part)) throw IOException("Cannot install required resource through a symbolic link: $part")
+            if (part.isSymbolicLink()) throw IOException("Cannot install required resource through a symbolic link: $part")
             part = part.parent
         }
     }

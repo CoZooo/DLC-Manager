@@ -1,10 +1,12 @@
 package com.cozooo.dlc_manager.client.pack
 
 import java.io.IOException
-import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Locale
-import java.util.stream.Stream
+import kotlin.io.path.ExperimentalPathApi
+import kotlin.io.path.isDirectory
+import kotlin.io.path.isRegularFile
+import kotlin.io.path.walk
 
 class DlcPackInstallPlan private constructor(
     @JvmField val files: List<FileEntry>,
@@ -47,24 +49,23 @@ class DlcPackInstallPlan private constructor(
             return build(pack, null, null)
         }
 
+        @OptIn(ExperimentalPathApi::class)
         @JvmStatic
         fun build(pack: DlcPackPackage?, instanceRoot: Path?, dlcRoot: Path?): DlcPackInstallPlan {
             if (pack == null) return DlcPackInstallPlan(emptyList(), emptyList())
             val layered = LinkedHashMap<String, FileEntry>()
             val forbidden = ArrayList<String>()
             for (installRoot in pack.installRoots()) {
-                if (!Files.isDirectory(installRoot)) continue
+                if (!installRoot.isDirectory()) continue
                 try {
-                    Files.walk(installRoot).use { stream: Stream<Path> ->
-                        stream.filter { Files.isRegularFile(it) }.forEach { source ->
-                            val relative = normalizeRelative(installRoot.relativize(source)) ?: return@forEach
-                            if (isMetadataFile(relative) || isIgnoredModpackJarPath(relative)) return@forEach
-                            if (isForbiddenPath(relative, instanceRoot, dlcRoot)) {
-                                forbidden.add(relative)
-                                return@forEach
-                            }
-                            layered[relative] = FileEntry(source, relative)
+                    installRoot.walk().filter { it.isRegularFile() }.forEach { source ->
+                        val relative = normalizeRelative(installRoot.relativize(source)) ?: return@forEach
+                        if (isMetadataFile(relative) || isIgnoredModpackJarPath(relative)) return@forEach
+                        if (isForbiddenPath(relative, instanceRoot, dlcRoot)) {
+                            forbidden.add(relative)
+                            return@forEach
                         }
+                        layered[relative] = FileEntry(source, relative)
                     }
                 } catch (_: IOException) {
                 }

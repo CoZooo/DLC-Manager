@@ -1,30 +1,32 @@
 package com.cozooo.dlc_manager.client.remote
 
+import com.cozooo.dclanguage.DcArray
+import com.cozooo.dclanguage.DcObject
+import com.cozooo.dclanguage.DcString
+import com.cozooo.dclanguage.DcValue
 import com.cozooo.dlc_manager.client.download.DlcDownloadCandidate
 import com.cozooo.dlc_manager.client.download.DlcDownloadUtil
 import com.cozooo.dlc_manager.core.DlcDcConfigIO
 import com.cozooo.dlc_manager.core.DlcDcFormatUtil
 import com.cozooo.dlc_manager.core.DlcTooltipLoader
 import com.cozooo.dlc_manager.core.DlcType
-import com.google.gson.Gson
-import com.google.gson.GsonBuilder
-import com.google.gson.JsonArray
-import com.google.gson.JsonElement
-import com.google.gson.JsonObject
-import com.google.gson.JsonPrimitive
-import com.google.gson.JsonSyntaxException
-import com.google.gson.stream.JsonReader
+import com.cozooo.dlc_manager.core.ensureParentDirectories
 import java.io.IOException
 import java.nio.file.FileVisitResult
-import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.SimpleFileVisitor
-import java.nio.file.StandardCopyOption
-import java.nio.file.attribute.BasicFileAttributes
+import kotlin.io.path.ExperimentalPathApi
+import kotlin.io.path.createDirectories
+import kotlin.io.path.deleteIfExists
+import kotlin.io.path.exists
+import kotlin.io.path.isDirectory
+import kotlin.io.path.isRegularFile
+import kotlin.io.path.moveTo
+import kotlin.io.path.name
+import kotlin.io.path.visitFileTree
+import kotlin.io.path.walk
 
 object DlcRemoteLoader {
-    private val GSON: Gson = GsonBuilder().create()
-
+    @OptIn(ExperimentalPathApi::class)
     @JvmStatic
     fun load(dlcRoot: Path?): List<DlcRemoteEntry> {
         if (dlcRoot == null) {
@@ -32,25 +34,24 @@ object DlcRemoteLoader {
         }
         val remoteRoot = ensureRemoteRoot(dlcRoot)
         val redirectRoot = remoteRoot.resolve("redirect")
-        if (!Files.isDirectory(remoteRoot)) {
+        if (!remoteRoot.isDirectory()) {
             return emptyList()
         }
         val entries = ArrayList<DlcRemoteEntry>()
         val selectedFiles = LinkedHashMap<String, Path>()
         try {
-            Files.walk(remoteRoot).use { stream ->
-                stream.filter(Files::isRegularFile)
-                    .filter { path -> isRemoteConfigName(path.fileName.toString()) }
-                    .filter { path -> !path.normalize().startsWith(redirectRoot) }
-                    .forEach { path ->
-                        val rel = remoteRoot.relativize(path).toString().replace('\\', '/')
-                        val key = DlcDcFormatUtil.stripConfigExtension(rel)
-                        val current = selectedFiles[key]
-                        if (current == null || configPriority(path) > configPriority(current)) {
-                            selectedFiles[key] = path
-                        }
+            remoteRoot.walk()
+                .filter { it.isRegularFile() }
+                .filter { path -> isRemoteConfigName(path.name) }
+                .filter { path -> !path.normalize().startsWith(redirectRoot) }
+                .forEach { path ->
+                    val rel = remoteRoot.relativize(path).toString().replace('\\', '/')
+                    val key = DlcDcFormatUtil.stripConfigExtension(rel)
+                    val current = selectedFiles[key]
+                    if (current == null || configPriority(path) > configPriority(current)) {
+                        selectedFiles[key] = path
                     }
-            }
+                }
         } catch (_: IOException) {
         }
         for (candidate in selectedFiles.values) {
@@ -70,13 +71,13 @@ object DlcRemoteLoader {
         }
         val remoteRoot = ensureRemoteRoot(dlcRoot)
         val legacyRoot = dlcRoot.resolve("info").resolve("remote")
-        if (!Files.isDirectory(remoteRoot)) {
+        if (!remoteRoot.isDirectory()) {
             return null
         }
         var resolved = configPath
-        if (!Files.exists(resolved)) {
+        if (!resolved.exists()) {
             val alt = resolveConfigPathWithDc(resolved)
-            if (alt != null && Files.exists(alt)) {
+            if (alt != null && alt.exists()) {
                 resolved = alt
             }
             try {
@@ -87,12 +88,12 @@ object DlcRemoteLoader {
                 }
             } catch (_: Exception) {
             }
-            if (!Files.exists(resolved)) {
+            if (!resolved.exists()) {
                 return null
             }
         }
         val dcAlt = DlcDcFormatUtil.toDcPath(resolved)
-        if (dcAlt != null && Files.exists(dcAlt)) {
+        if (dcAlt != null && dcAlt.exists()) {
             resolved = dcAlt
         }
         return readEntry(resolved, dlcRoot, remoteRoot)
@@ -104,7 +105,7 @@ object DlcRemoteLoader {
         }
         val index = HashMap<String, DlcRemoteEntry>()
         for (entry in entries) {
-            val identifier = entry.getDlcIdentifier()
+            val identifier = entry.dlcIdentifier
             if (identifier.isNullOrBlank()) {
                 continue
             }
@@ -114,7 +115,7 @@ object DlcRemoteLoader {
             val linked = ArrayList(entry.getRemoteDependencies())
             val seen = HashSet<String>()
             for (dep in linked) {
-                val identifier = dep?.getDlcIdentifier()
+                val identifier = dep?.dlcIdentifier
                 if (identifier != null) {
                     seen.add(identifier)
                 }
@@ -146,8 +147,8 @@ object DlcRemoteLoader {
         val normalized = normalizeRemoteObject(obj, fileName, dlcRoot, baseDir) ?: return null
         val entry = normalized.entry
         var finalPath = path
-        if (entry.getFileNameHint().isNullOrBlank()) {
-            entry.setFileNameHint(fileName)
+        if (entry.fileNameHint.isNullOrBlank()) {
+            entry.fileNameHint = fileName
         }
         val isDc = DlcDcFormatUtil.isDcName(path.fileName.toString())
         if (isDc) {
@@ -160,35 +161,20 @@ object DlcRemoteLoader {
             if (migratedToDc) {
                 finalPath = dcPath
                 try {
-                    Files.deleteIfExists(path)
+                    path.deleteIfExists()
                 } catch (_: IOException) {
                 }
             }
         }
-        entry.setConfigPath(finalPath)
+        entry.configPath = finalPath
         return entry
     }
 
-    @Suppress("DEPRECATION")
-    private fun readConfigObject(path: Path?): JsonObject? {
+    private fun readConfigObject(path: Path?): DcObject? {
         if (path == null || path.fileName == null) {
             return null
         }
-        val name = path.fileName.toString()
-        if (DlcDcFormatUtil.isDcName(name)) {
-            return DlcDcFormatUtil.read(path)
-        }
-        return try {
-            Files.newBufferedReader(path).use { reader ->
-                val jsonReader = JsonReader(reader)
-                jsonReader.isLenient = true
-                GSON.fromJson(jsonReader, JsonObject::class.java)
-            }
-        } catch (_: IOException) {
-            null
-        } catch (_: JsonSyntaxException) {
-            null
-        }
+        return if (DlcDcFormatUtil.isDcName(path.name)) DlcDcFormatUtil.read(path) else null
     }
 
     private fun isRemoteConfigName(fileName: String): Boolean = DlcDcFormatUtil.isDcName(fileName) && !DlcDcFormatUtil.FOLDER_METADATA_FILE_NAME.equals(fileName, true)
@@ -214,14 +200,14 @@ object DlcRemoteLoader {
         val name = path.fileName.toString()
         if (DlcDcFormatUtil.isDcName(name)) {
             val dc = DlcDcFormatUtil.toDcPath(path)
-            if (dc != null && Files.exists(dc)) {
+            if (dc != null && dc.exists()) {
                 return dc
             }
             return path
         }
         val dir = path.parent ?: return null
         val dc = dir.resolve(name + DlcDcFormatUtil.DC_EXTENSION)
-        if (Files.exists(dc)) {
+        if (dc.exists()) {
             return dc
         }
         return dc
@@ -230,52 +216,48 @@ object DlcRemoteLoader {
     private fun ensureRemoteRoot(dlcRoot: Path): Path {
         val remoteRoot = dlcRoot.resolve("remote")
         val legacyRoot = dlcRoot.resolve("info").resolve("remote")
-        if (!Files.exists(remoteRoot) && Files.isDirectory(legacyRoot)) {
+        if (!remoteRoot.exists() && legacyRoot.isDirectory()) {
             moveLegacyRemote(legacyRoot, remoteRoot)
-        } else if (Files.isDirectory(legacyRoot)) {
+        } else if (legacyRoot.isDirectory()) {
             moveLegacyRemote(legacyRoot, remoteRoot)
         }
         return remoteRoot
     }
 
+    @OptIn(ExperimentalPathApi::class)
     private fun moveLegacyRemote(legacyRoot: Path, remoteRoot: Path) {
         try {
-            Files.createDirectories(remoteRoot)
+            remoteRoot.createDirectories()
         } catch (_: IOException) {
             return
         }
         try {
-            Files.walkFileTree(
-                legacyRoot,
-                object : SimpleFileVisitor<Path>() {
-                    @Throws(IOException::class)
-                    override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
-                        val relative = legacyRoot.relativize(file)
-                        val target = remoteRoot.resolve(relative)
-                        if (!Files.exists(target)) {
-                            Files.createDirectories(target.parent)
-                            Files.move(file, target, StandardCopyOption.REPLACE_EXISTING)
-                        } else {
-                            Files.deleteIfExists(file)
-                        }
-                        return FileVisitResult.CONTINUE
+            legacyRoot.visitFileTree {
+                onVisitFile { file, _ ->
+                    val relative = legacyRoot.relativize(file)
+                    val target = remoteRoot.resolve(relative)
+                    if (!target.exists()) {
+                        target.ensureParentDirectories()
+                        file.moveTo(target, overwrite = true)
+                    } else {
+                        file.deleteIfExists()
                     }
+                    FileVisitResult.CONTINUE
+                }
 
-                    @Throws(IOException::class)
-                    override fun postVisitDirectory(dir: Path, exc: IOException?): FileVisitResult {
-                        if (dir != legacyRoot) {
-                            Files.deleteIfExists(dir)
-                        }
-                        return FileVisitResult.CONTINUE
+                onPostVisitDirectory { dir, _ ->
+                    if (dir != legacyRoot) {
+                        dir.deleteIfExists()
                     }
-                },
-            )
-            Files.deleteIfExists(legacyRoot)
+                    FileVisitResult.CONTINUE
+                }
+            }
+            legacyRoot.deleteIfExists()
         } catch (_: IOException) {
         }
     }
 
-    private fun normalizeRemoteObject(obj: JsonObject?, fallbackName: String?, dlcRoot: Path, baseDir: Path): NormalizedRemote? {
+    private fun normalizeRemoteObject(obj: DcObject?, fallbackName: String?, dlcRoot: Path, baseDir: Path): NormalizedRemote? {
         if (obj == null) {
             return null
         }
@@ -312,14 +294,14 @@ object DlcRemoteLoader {
             }
         }
         var displayObj = sanitizeLocalized(DlcDcConfigIO.getObjectIgnoreCase(obj, "DisplayName"))
-        if (displayObj.entrySet().isEmpty()) {
-            displayObj = JsonObject()
-            displayObj.addProperty("en_us", nameFallback ?: "")
+        if (displayObj.isEmpty) {
+            displayObj = DcObject()
+            displayObj.put("en_us", nameFallback ?: "")
         }
         if (identifier.isNullOrBlank()) {
             identifier = nameFallback ?: ""
         }
-        val tipObj = DlcDcConfigIO.getObjectIgnoreCase(obj, "tip") ?: JsonObject()
+        val tipObj = DlcDcConfigIO.getObjectIgnoreCase(obj, "tip")?.deepCopy() ?: DcObject()
         val typeRaw = getString(obj, "type")
         var type = DlcTooltipLoader.parseTypeString(typeRaw)
         if (type == null) {
@@ -335,39 +317,39 @@ object DlcRemoteLoader {
         val deps = normalizeDependencies(DlcDcConfigIO.getIgnoreCase(obj, "dependencies"), dlcRoot, baseDir)
         val conflicts = normalizeConflicts(DlcDcConfigIO.getIgnoreCase(obj, "conflicts"))
 
-        val ordered = JsonObject()
-        ordered.addProperty("curseforge_projectid", curseProjectId ?: "")
-        ordered.addProperty("curseforge_fileid", curseFileId ?: "")
-        ordered.addProperty("modrinth_projectid", projectId ?: "")
-        ordered.addProperty("modrinth_versionid", versionId ?: "")
+        val ordered = DcObject()
+        ordered.put("curseforge_projectid", curseProjectId ?: "")
+        ordered.put("curseforge_fileid", curseFileId ?: "")
+        ordered.put("modrinth_projectid", projectId ?: "")
+        ordered.put("modrinth_versionid", versionId ?: "")
         if (directUrls.size > 1) {
-            val urls = JsonArray()
+            val urls = DcArray()
             for (url in directUrls) {
                 urls.add(url)
             }
-            ordered.add("directUrl", urls)
+            ordered.put("directUrl", urls)
         } else {
-            ordered.addProperty("directUrl", directUrl ?: "")
+            ordered.put("directUrl", directUrl ?: "")
         }
-        ordered.addProperty("priority", if (priority.isBlank()) "curseforge" else priority)
-        ordered.addProperty("identifier", identifier)
-        ordered.addProperty("type", DlcTooltipLoader.toTypeString(type))
+        ordered.put("priority", if (priority.isBlank()) "curseforge" else priority)
+        ordered.put("identifier", identifier)
+        ordered.put("type", DlcTooltipLoader.toTypeString(type))
         if (!appliedTarget.isNullOrBlank()) {
-            ordered.addProperty("target", appliedTarget)
+            ordered.put("target", appliedTarget)
         }
         if (!redirectUrl.isNullOrBlank()) {
-            ordered.addProperty("RedirectUrl", redirectUrl)
+            ordered.put("RedirectUrl", redirectUrl)
         }
         if (!fileName.isNullOrBlank()) {
-            ordered.addProperty("source", fileName)
+            ordered.put("source", fileName)
         }
-        ordered.addProperty("hidden", hidden)
-        ordered.addProperty("AllowEnableByAll", allowEnableByAll)
-        ordered.add("dependencies", deps.element)
-        ordered.add("conflicts", conflicts.element)
-        ordered.add("DisplayName", displayObj)
-        ordered.addProperty("alarm", alarm)
-        ordered.add("tip", tipObj)
+        ordered.put("hidden", hidden)
+        ordered.put("AllowEnableByAll", allowEnableByAll)
+        ordered.put("dependencies", deps.element)
+        ordered.put("conflicts", conflicts.element)
+        ordered.put("DisplayName", displayObj)
+        ordered.put("alarm", alarm)
+        ordered.put("tip", tipObj)
 
         for ((key, value) in obj.entrySet()) {
             if (key == null || ordered.has(key)) {
@@ -379,16 +361,16 @@ object DlcRemoteLoader {
             ) {
                 continue
             }
-            ordered.add(key, value)
+            ordered.put(key, value?.deepCopy() ?: DcValue.nullValue())
         }
 
         val entry = DlcRemoteEntry(null, dlcRoot, baseDir, nameFallback)
         val directElement = ordered.get("directUrl")
-        if (directElement != null && directElement.isJsonArray) {
+        if (directElement is DcArray) {
             val urls = ArrayList<String>()
-            for (el in directElement.asJsonArray) {
-                if (el != null && el.isJsonPrimitive) {
-                    val url = el.asString
+            for (el in directElement) {
+                if (el != null && el.isScalar) {
+                    val url = el.asString()
                     if (!url.isNullOrBlank()) {
                         urls.add(url)
                     }
@@ -396,58 +378,58 @@ object DlcRemoteLoader {
             }
             entry.setDirectUrls(urls)
         } else {
-            entry.setDirectUrl(directElement?.asString)
+            entry.directUrl = ordered.getString("directUrl")
         }
-        entry.setModrinthProjectId(ordered.get("modrinth_projectid").asString)
-        entry.setModrinthVersionId(ordered.get("modrinth_versionid").asString)
-        entry.setCurseforgeProjectId(ordered.get("curseforge_projectid").asString)
-        entry.setCurseforgeFileId(ordered.get("curseforge_fileid").asString)
-        entry.setDownloadPriority(ordered.get("priority").asString)
-        entry.setDlcIdentifier(ordered.get("identifier").asString)
+        entry.modrinthProjectId = ordered.getString("modrinth_projectid")
+        entry.modrinthVersionId = ordered.getString("modrinth_versionid")
+        entry.curseforgeProjectId = ordered.getString("curseforge_projectid")
+        entry.curseforgeFileId = ordered.getString("curseforge_fileid")
+        entry.setDownloadPriority(ordered.getString("priority"))
+        entry.dlcIdentifier = ordered.getString("identifier")
         var resolvedFileName = fileName
         if (resolvedFileName.isNullOrBlank()) {
             resolvedFileName = nameFallback
         }
-        entry.setFileNameHint(resolvedFileName)
-        entry.setFileNameExplicit(fileNameExplicit)
-        entry.setType(type)
-        entry.setConfigType("config".equals(typeRaw?.trim(), ignoreCase = true))
-        entry.setAppliedTargetRaw(appliedTarget)
+        entry.fileNameHint = resolvedFileName
+        entry.isFileNameExplicit = fileNameExplicit
+        entry.type = type
+        entry.isConfigType = "config".equals(typeRaw?.trim(), ignoreCase = true)
+        entry.appliedTargetRaw = appliedTarget
         entry.setMatchMode(getString(obj, "mode"))
-        entry.setRedirectUrl(redirectUrl)
-        entry.setHidden(hidden)
-        entry.setAllowEnableByAll(allowEnableByAll)
+        entry.redirectUrl = redirectUrl
+        entry.isHidden = hidden
+        entry.isAllowEnableByAll = allowEnableByAll
         entry.setDependencyNames(deps.names)
         entry.setConflictNames(conflicts.names)
         entry.setRemoteDependencies(deps.entries)
         entry.setDisplayNames(readLocalized(displayObj))
         entry.setTips(readLocalized(tipObj))
         entry.setAlarmTips(if (alarm) readLocalized(DlcDcConfigIO.getObjectIgnoreCase(obj, "Alarm")) else emptyMap())
-        entry.setAlarm(alarm)
+        entry.isAlarm = alarm
         return NormalizedRemote(entry, ordered)
     }
 
-    private fun normalizeDependencies(element: JsonElement?, dlcRoot: Path, baseDir: Path): DependencyResult {
+    private fun normalizeDependencies(element: DcValue?, dlcRoot: Path, baseDir: Path): DependencyResult {
         val result = DependencyResult()
-        if (element == null || element.isJsonNull) {
-            result.element = JsonPrimitive("")
+        if (element == null || element.isNull) {
+            result.element = DcString.of("")
             return result
         }
-        if (element.isJsonPrimitive) {
-            val raw = element.asString
-            result.element = JsonPrimitive(raw)
+        if (element.isScalar) {
+            val raw = element.asString()
+            result.element = DcString.of(raw)
             result.names.addAll(splitNames(raw))
             return result
         }
-        if (element.isJsonArray) {
-            val array = JsonArray()
-            for (child in element.asJsonArray) {
-                if (child == null || child.isJsonNull) {
+        if (element is DcArray) {
+            val array = DcArray()
+            for (child in element) {
+                if (child == null || child.isNull) {
                     continue
                 }
-                if (child.isJsonPrimitive) {
-                    val raw = child.asString
-                    array.add(JsonPrimitive(raw))
+                if (child.isScalar) {
+                    val raw = child.asString()
+                    array.add(DcString.of(raw))
                     result.names.addAll(splitNames(raw))
                     continue
                 }
@@ -459,106 +441,104 @@ object DlcRemoteLoader {
             result.element = array
             return result
         }
-        if (element.isJsonObject) {
-            val obj = element.asJsonObject
-            if (isIdentifierOnlyObject(obj)) {
-                val identifier = resolveIdentifier(obj, null)
-                val ordered = JsonObject()
-                ordered.addProperty("identifier", identifier ?: "")
+        if (element is DcObject) {
+            if (isIdentifierOnlyObject(element)) {
+                val identifier = resolveIdentifier(element, null)
+                val ordered = DcObject()
+                ordered.put("identifier", identifier ?: "")
                 result.element = ordered
                 if (!identifier.isNullOrBlank()) {
                     result.names.add(identifier)
                 }
                 return result
             }
-            if (isRemoteConfigObject(obj)) {
-                val normalized = normalizeRemoteObject(obj, null, dlcRoot, baseDir)
+            if (isRemoteConfigObject(element)) {
+                val normalized = normalizeRemoteObject(element, null, dlcRoot, baseDir)
                 if (normalized != null) {
                     result.element = normalized.ordered
                     result.entries.add(normalized.entry)
-                    val identifier = normalized.entry.getDlcIdentifier()
+                    val identifier = normalized.entry.dlcIdentifier
                     if (!identifier.isNullOrBlank()) {
                         result.names.add(identifier)
                     }
                 } else {
-                    result.element = JsonPrimitive("")
+                    result.element = DcString.of("")
                 }
                 return result
             }
-            val ordered = JsonObject()
-            for ((key, value) in obj.entrySet()) {
-                if (value == null || value.isJsonNull) {
+            val ordered = DcObject()
+            for ((key, value) in element.entrySet()) {
+                if (value == null || value.isNull) {
                     continue
                 }
-                if (value.isJsonPrimitive) {
-                    if (value.asJsonPrimitive.isString) {
-                        val raw = value.asString
+                if (value.isScalar) {
+                    if (value is DcString) {
+                        val raw = value.asString()
                         if (raw.isBlank()) {
                             continue
                         }
-                        val childOrdered = JsonObject()
-                        childOrdered.addProperty("identifier", raw)
-                        ordered.add(key, childOrdered)
+                        val childOrdered = DcObject()
+                        childOrdered.put("identifier", raw)
+                        ordered.put(key, childOrdered)
                         result.names.add(raw)
                     } else {
-                        ordered.add(key, value)
+                        ordered.put(key, value.deepCopy())
                     }
                     continue
                 }
-                if (value.isJsonObject) {
-                    val childObj = value.asJsonObject
-                    if (isIdentifierOnlyObject(childObj)) {
-                        val identifier = resolveIdentifier(childObj, key)
-                        val childOrdered = JsonObject()
-                        childOrdered.addProperty("identifier", identifier ?: "")
-                        ordered.add(key, childOrdered)
+                if (value is DcObject) {
+                    if (isIdentifierOnlyObject(value)) {
+                        val identifier = resolveIdentifier(value, key)
+                        val childOrdered = DcObject()
+                        childOrdered.put("identifier", identifier ?: "")
+                        ordered.put(key, childOrdered)
                         if (!identifier.isNullOrBlank()) {
                             result.names.add(identifier)
                         }
                         continue
                     }
-                    val normalized = normalizeRemoteObject(childObj, key, dlcRoot, baseDir)
+                    val normalized = normalizeRemoteObject(value, key, dlcRoot, baseDir)
                     if (normalized != null) {
-                        ordered.add(key, normalized.ordered)
+                        ordered.put(key, normalized.ordered)
                         result.entries.add(normalized.entry)
-                        val identifier = normalized.entry.getDlcIdentifier()
+                        val identifier = normalized.entry.dlcIdentifier
                         if (!identifier.isNullOrBlank()) {
                             result.names.add(identifier)
                         }
                     } else {
-                        ordered.add(key, value)
+                        ordered.put(key, value.deepCopy())
                     }
-                } else if (value.isJsonArray) {
+                } else if (value is DcArray) {
                     val childResult = normalizeDependencies(value, dlcRoot, baseDir)
-                    ordered.add(key, childResult.element)
+                    ordered.put(key, childResult.element)
                     result.names.addAll(childResult.names)
                     result.entries.addAll(childResult.entries)
                 } else {
-                    ordered.add(key, value)
+                    ordered.put(key, value.deepCopy())
                 }
             }
             result.element = ordered
             return result
         }
-        result.element = JsonPrimitive("")
+        result.element = DcString.of("")
         return result
     }
 
-    private fun normalizeConflicts(element: JsonElement?): DependencyResult {
+    private fun normalizeConflicts(element: DcValue?): DependencyResult {
         val result = DependencyResult()
-        if (element == null || element.isJsonNull) {
-            result.element = JsonPrimitive("")
+        if (element == null || element.isNull) {
+            result.element = DcString.of("")
             return result
         }
-        if (element.isJsonPrimitive) {
-            val raw = element.asString
-            result.element = JsonPrimitive(raw)
+        if (element.isScalar) {
+            val raw = element.asString()
+            result.element = DcString.of(raw)
             result.names.addAll(splitNames(raw))
             return result
         }
-        if (element.isJsonArray) {
-            val array = JsonArray()
-            for (child in element.asJsonArray) {
+        if (element is DcArray) {
+            val array = DcArray()
+            for (child in element) {
                 val childResult = normalizeConflicts(child)
                 array.add(childResult.element)
                 result.names.addAll(childResult.names)
@@ -566,39 +546,38 @@ object DlcRemoteLoader {
             result.element = array
             return result
         }
-        if (element.isJsonObject) {
-            val obj = element.asJsonObject
-            if (isIdentifierOnlyObject(obj)) {
-                val name = resolveIdentifier(obj, null)
-                result.element = JsonPrimitive(name ?: "")
+        if (element is DcObject) {
+            if (isIdentifierOnlyObject(element)) {
+                val name = resolveIdentifier(element, null)
+                result.element = DcString.of(name ?: "")
                 result.names.addAll(splitNames(name))
                 return result
             }
-            val ordered = JsonObject()
-            for ((key, value) in obj.entrySet()) {
-                if (value == null || value.isJsonNull) {
+            val ordered = DcObject()
+            for ((key, value) in element.entrySet()) {
+                if (value == null || value.isNull) {
                     continue
                 }
-                if (value.isJsonPrimitive) {
-                    val raw = value.asString
+                if (value.isScalar) {
+                    val raw = value.asString()
                     if (raw.isBlank()) {
                         continue
                     }
-                    ordered.addProperty(key, raw)
+                    ordered.put(key, raw)
                     result.names.addAll(splitNames(raw))
                     continue
                 }
-                if (value.isJsonArray) {
+                if (value is DcArray) {
                     val childResult = normalizeConflicts(value)
-                    ordered.add(key, childResult.element)
+                    ordered.put(key, childResult.element)
                     result.names.addAll(childResult.names)
                     continue
                 }
-                if (value.isJsonObject) {
-                    val identifier = resolveIdentifier(value.asJsonObject, key)
+                if (value is DcObject) {
+                    val identifier = resolveIdentifier(value, key)
                     val name = if (identifier.isNullOrBlank()) key else identifier
                     if (!name.isNullOrBlank()) {
-                        ordered.addProperty(key, name)
+                        ordered.put(key, name)
                         result.names.add(name)
                     }
                 }
@@ -606,7 +585,7 @@ object DlcRemoteLoader {
             result.element = ordered
             return result
         }
-        result.element = JsonPrimitive("")
+        result.element = DcString.of("")
         return result
     }
 
@@ -624,23 +603,23 @@ object DlcRemoteLoader {
         return names
     }
 
-    private fun getDirectUrls(obj: JsonObject?): List<String> {
+    private fun getDirectUrls(obj: DcObject?): List<String> {
         if (obj == null) {
             return emptyList()
         }
         val element = DlcDcConfigIO.getIgnoreCase(obj, "directUrl") ?: return emptyList()
         val urls = ArrayList<String>()
-        if (element.isJsonPrimitive) {
-            val url = element.asString
+        if (element.isScalar) {
+            val url = element.asString()
             if (!url.isNullOrBlank()) {
                 urls.add(url.trim())
             }
             return urls
         }
-        if (element.isJsonArray) {
-            for (item in element.asJsonArray) {
-                if (item != null && item.isJsonPrimitive) {
-                    val url = item.asString
+        if (element is DcArray) {
+            for (item in element) {
+                if (item != null && item.isScalar) {
+                    val url = item.asString()
                     if (!url.isNullOrBlank()) {
                         urls.add(url.trim())
                     }
@@ -665,7 +644,7 @@ object DlcRemoteLoader {
         return cleaned
     }
 
-    private fun isIdentifierOnlyObject(obj: JsonObject?): Boolean {
+    private fun isIdentifierOnlyObject(obj: DcObject?): Boolean {
         if (obj == null) {
             return false
         }
@@ -687,7 +666,7 @@ object DlcRemoteLoader {
         return true
     }
 
-    private fun resolveIdentifier(obj: JsonObject?, fallback: String?): String? {
+    private fun resolveIdentifier(obj: DcObject?, fallback: String?): String? {
         if (obj == null) {
             return fallback
         }
@@ -704,7 +683,7 @@ object DlcRemoteLoader {
         return identifier
     }
 
-    private fun isRemoteConfigObject(obj: JsonObject?): Boolean {
+    private fun isRemoteConfigObject(obj: DcObject?): Boolean {
         if (obj == null) {
             return false
         }
@@ -726,43 +705,43 @@ object DlcRemoteLoader {
             || DlcDcConfigIO.hasIgnoreCase(obj, "alarm")
     }
 
-    private fun needsKeyMigration(obj: JsonObject?): Boolean {
+    private fun needsKeyMigration(obj: DcObject?): Boolean {
         if (obj == null) {
             return false
         }
         return !DlcDcConfigIO.hasIgnoreCase(obj, "source") || !DlcDcConfigIO.hasIgnoreCase(obj, "identifier")
     }
 
-    private fun getString(obj: JsonObject?, key: String): String? = DlcDcConfigIO.getStringIgnoreCase(obj, key)
+    private fun getString(obj: DcObject?, key: String): String? = DlcDcConfigIO.getStringIgnoreCase(obj, key)
 
-    private fun getBoolean(obj: JsonObject?, key: String, fallback: Boolean): Boolean = DlcDcConfigIO.getBooleanIgnoreCase(obj, key, fallback)
+    private fun getBoolean(obj: DcObject?, key: String, fallback: Boolean): Boolean = DlcDcConfigIO.getBooleanIgnoreCase(obj, key, fallback)
 
-    private fun sanitizeLocalized(obj: JsonObject?): JsonObject {
-        val result = JsonObject()
+    private fun sanitizeLocalized(obj: DcObject?): DcObject {
+        val result = DcObject()
         if (obj == null) {
             return result
         }
         for ((key, value) in obj.entrySet()) {
-            if (value.isJsonPrimitive) {
+            if (value.isScalar) {
                 val lang = DlcDcConfigIO.normalizeLangKey(key)
                 if (lang != null) {
-                    result.addProperty(lang, value.asString)
+                    result.put(lang, value.asString())
                 }
             }
         }
         return result
     }
 
-    private fun readLocalized(obj: JsonObject?): Map<String, String> {
+    private fun readLocalized(obj: DcObject?): Map<String, String> {
         val values = HashMap<String, String>()
         if (obj == null) {
             return values
         }
         for ((key, value) in obj.entrySet()) {
-            if (value.isJsonPrimitive) {
+            if (value.isScalar) {
                 val lang = DlcDcConfigIO.normalizeLangKey(key)
                 if (lang != null) {
-                    values[lang] = value.asString
+                    values[lang] = value.asString()
                 }
             }
         }
@@ -770,13 +749,13 @@ object DlcRemoteLoader {
     }
 
     private class DependencyResult {
-        var element: JsonElement = JsonPrimitive("")
+        var element: DcValue = DcString.of("")
         val names: MutableList<String> = ArrayList()
         val entries: MutableList<DlcRemoteEntry> = ArrayList()
     }
 
     private class NormalizedRemote(
         val entry: DlcRemoteEntry,
-        val ordered: JsonObject,
+        val ordered: DcObject,
     )
 }

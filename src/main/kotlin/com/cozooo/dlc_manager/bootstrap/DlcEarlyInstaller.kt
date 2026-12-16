@@ -8,10 +8,14 @@ import com.cozooo.dlc_manager.core.DlcConfig
 import com.cozooo.dlc_manager.core.DlcDcFormatUtil
 import com.cozooo.dlc_manager.platform.DlcPlatformServices
 import java.io.IOException
-import java.nio.file.Files
 import java.nio.file.Path
 import java.util.function.BooleanSupplier
 import java.util.function.Consumer
+import kotlin.io.path.exists
+import kotlin.io.path.isDirectory
+import kotlin.io.path.isRegularFile
+import kotlin.io.path.name
+import kotlin.io.path.useDirectoryEntries
 
 object DlcEarlyInstaller {
     data class Result(val checkedCount: Int, val downloadedCount: Int, val installedCount: Int)
@@ -75,10 +79,10 @@ object DlcEarlyInstaller {
                     checkCancelled(owner, cancelled)
                 } catch (ex: IOException) {
                     if (cancellationRequested(owner, cancelled)) throw InterruptedException(DlcBootstrapI18n.text("interrupted")).also { it.initCause(ex) }
-                    throw IOException(DlcBootstrapI18n.text("resource_failed", entry.resolveDisplayName(), entry.getIdentifier(), entry.getConfigPath()), ex)
+                    throw IOException(DlcBootstrapI18n.text("resource_failed", entry.resolveDisplayName(), entry.getIdentifier(), entry.configPath), ex)
                 } catch (ex: RuntimeException) {
                     if (cancellationRequested(owner, cancelled)) throw InterruptedException(DlcBootstrapI18n.text("interrupted")).also { it.initCause(ex) }
-                    throw IOException(DlcBootstrapI18n.text("resource_failed", entry.resolveDisplayName(), entry.getIdentifier(), entry.getConfigPath()), ex)
+                    throw IOException(DlcBootstrapI18n.text("resource_failed", entry.resolveDisplayName(), entry.getIdentifier(), entry.configPath), ex)
                 }
             }
             advance(reporter, Stage.VERIFYING, owner, cancelled)
@@ -208,7 +212,7 @@ object DlcEarlyInstaller {
         for (entry in entries) {
             val fileName = DlcRequiredService.resolveExistingFileName(entry)
             val source = entry.resolveRequiredPath(fileName)
-            if (source == null || !Files.isRegularFile(source)) throw IOException(DlcBootstrapI18n.text("not_regular", source))
+            if (source == null || !source.isRegularFile()) throw IOException(DlcBootstrapI18n.text("not_regular", source))
 
         }
     }
@@ -216,11 +220,11 @@ object DlcEarlyInstaller {
     private fun validateConfigs(roots: List<Path>) {
         for (root in roots) {
             val required = root.resolve("required")
-            if (!Files.exists(required)) continue
-            if (!Files.isDirectory(required)) throw IOException(DlcBootstrapI18n.text("not_directory", required))
-            Files.newDirectoryStream(required).use { paths ->
+            if (!required.exists()) continue
+            if (!required.isDirectory()) throw IOException(DlcBootstrapI18n.text("not_directory", required))
+            required.useDirectoryEntries { paths ->
                 for (path in paths) {
-                    val name = path.fileName.toString()
+                    val name = path.name
                     if (!DlcDcFormatUtil.isDcName(name) || DlcDcFormatUtil.stripConfigExtension(name).equals("notice", ignoreCase = true)) continue
                     if (DlcRequiredLoader.loadSingle(path, root) == null) throw IOException(DlcBootstrapI18n.text("invalid_config", path))
                 }

@@ -13,7 +13,8 @@ public final class DlcSyncArchive {
         if (!Files.isDirectory(path)) return Files.size(path);
         long size = 0;
         try (var paths = Files.walk(path)) {
-            for (Path child : paths.toList()) {
+            for (var iterator = paths.iterator(); iterator.hasNext();) {
+                Path child = iterator.next();
                 check(() -> false);
                 if (Files.isSymbolicLink(child)) throw new DlcSyncFailure("symbolic_resource");
                 if (Files.isRegularFile(child)) size = Math.addExact(size, Files.size(child));
@@ -21,11 +22,20 @@ public final class DlcSyncArchive {
         }
         return size;
     }
+    private static java.util.List<Path> sortedPaths(java.util.stream.Stream<Path> paths, BooleanSupplier canceled) throws IOException {
+        var result = new java.util.ArrayList<Path>();
+        for (var iterator = paths.iterator(); iterator.hasNext();) {
+            check(canceled);
+            result.add(iterator.next());
+        }
+        result.sort(null);
+        return result;
+    }
     public static java.util.List<DlcSyncModel.File> inventory(Path root, BooleanSupplier canceled) throws IOException {
         java.util.List<DlcSyncModel.File> result = new java.util.ArrayList<>();
         if (!Files.isDirectory(root)) return result;
         try (var paths = Files.walk(root)) {
-            for (Path path : paths.sorted().toList()) {
+            for (Path path : sortedPaths(paths, canceled)) {
                 check(canceled);
                 if (Files.isSymbolicLink(path)) throw new DlcSyncFailure("symbolic_resource");
                 if (Files.isRegularFile(path)) result.add(new DlcSyncModel.File(root.relativize(path).toString().replace('\\', '/'), Files.size(path), DlcFileMatch.hash(path)));
@@ -55,10 +65,10 @@ public final class DlcSyncArchive {
         try (ZipOutputStream output = new ZipOutputStream(Files.newOutputStream(archive)); var paths = Files.walk(source)) {
             output.setLevel(0);
             byte[] buffer = new byte[65536];
-            for (Path child : paths.sorted().toList()) {
+            for (Path child : sortedPaths(paths, canceled)) {
                 check(canceled);
-                if (child.equals(source)) continue;
                 if (Files.isSymbolicLink(child)) throw new DlcSyncFailure("symbolic_resource");
+                if (child.equals(source)) continue;
                 String relative = source.relativize(child).toString().replace('\\', '/');
                 if (Files.isRegularFile(child) && omitted.contains(relative)) continue;
                 output.putNextEntry(new ZipEntry(relative + (Files.isDirectory(child) ? "/" : "")));

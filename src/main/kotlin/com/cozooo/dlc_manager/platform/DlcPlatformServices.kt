@@ -1,7 +1,8 @@
 package com.cozooo.dlc_manager.platform
 
-import java.nio.file.Files
 import java.nio.file.Path
+import kotlin.io.path.exists
+import kotlin.io.path.readLines
 
 object DlcPlatformServices {
     interface Provider {
@@ -105,11 +106,11 @@ object DlcPlatformServices {
         }
         return try {
             val options = gameDir.resolve("options.txt")
-            if (!Files.exists(options)) {
+            if (!options.exists()) {
                 return null
             }
-            for (line in Files.readAllLines(options)) {
-                if (line != null && line.startsWith("lang:")) {
+            for (line in options.readLines()) {
+                if (line.startsWith("lang:")) {
                     val value = line.substring("lang:".length).trim()
                     return value.ifEmpty { null }
                 }

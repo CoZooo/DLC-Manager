@@ -1,9 +1,16 @@
 package com.cozooo.dlc_manager.client.download
 
 import com.cozooo.dlc_manager.core.DlcConfig
-import com.google.gson.Gson
-import com.google.gson.JsonArray
-import com.google.gson.JsonObject
+import com.cozooo.dlc_manager.core.arrOrNull
+import com.cozooo.dlc_manager.core.bool
+import com.cozooo.dlc_manager.core.long
+import com.cozooo.dlc_manager.core.objOrNull
+import com.cozooo.dlc_manager.core.parseJsonArrayOrNull
+import com.cozooo.dlc_manager.core.parseJsonObjectOrNull
+import com.cozooo.dlc_manager.core.rawStringList
+import com.cozooo.dlc_manager.core.stringOrNull
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import java.io.IOException
 import java.net.URI
 import java.net.URLEncoder
@@ -16,7 +23,6 @@ import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 
 object DlcModrinthClient {
-    private val GSON = Gson()
     private val CLIENT: HttpClient = HttpClient.newBuilder()
         .connectTimeout(Duration.ofMillis(DlcConfig.getConnectTimeoutMs().toLong()))
         .build()
@@ -26,9 +32,7 @@ object DlcModrinthClient {
     @JvmStatic
     @Throws(IOException::class, InterruptedException::class)
     fun fetchVersion(versionId: String?): ModrinthVersion? {
-        if (versionId.isNullOrBlank()) {
-            return null
-        }
+        if (versionId.isNullOrBlank()) return null
         CACHE[versionId]?.let { return it }
         val request = HttpRequest.newBuilder()
             .uri(URI.create("https://api.modrinth.com/v2/version/$versionId"))
@@ -37,220 +41,68 @@ object DlcModrinthClient {
             .GET()
             .build()
         val response = CLIENT.send(request, HttpResponse.BodyHandlers.ofString())
-        if (response.statusCode() < 200 || response.statusCode() >= 300) {
-            return null
-        }
-        val obj = GSON.fromJson(response.body(), JsonObject::class.java) ?: return null
-        val version = ModrinthVersion()
-        val files = obj.getAsJsonArray("files")
-        if (files != null && files.size() > 0) {
-            val fileObj = files[0].asJsonObject
-            applyFile(version, fileObj)
-            for (element in files) {
-                val file = element.asJsonObject
-                if (file.has("primary") && file.get("primary").asBoolean) {
-                    applyFile(version, file)
-                    break
-                }
-            }
-        }
-        val deps = obj.getAsJsonArray("dependencies")
-        if (deps != null) {
-            for (element in deps) {
-                if (!element.isJsonObject) {
-                    continue
-                }
-                val depObj = element.asJsonObject
-                val depType = getString(depObj, "dependency_type")
-                if (!"required".equals(depType, ignoreCase = true)) {
-                    continue
-                }
-                val dep = ModrinthDependency()
-                dep.versionId = getString(depObj, "version_id")
-                dep.projectId = getString(depObj, "project_id")
-                version.requiredDependencies.add(dep)
-            }
-        }
+        if (response.statusCode() !in 200..299) return null
+        val obj = response.body().parseJsonObjectOrNull() ?: return null
+        val version = parseVersion(obj, includeMetadata = false)
         CACHE[versionId] = version
         return version
     }
 
     @JvmStatic
     @Throws(IOException::class, InterruptedException::class)
-    fun fetchVersionByIdOrVersion(projectIdOrSlug: String?, versionIdOrString: String?, mcVersion: String?, loader: String?): ModrinthVersion? {
-        if (versionIdOrString.isNullOrBlank()) {
-            return null
-        }
+    fun fetchVersionByIdOrVersion(
+        projectIdOrSlug: String?,
+        versionIdOrString: String?,
+        mcVersion: String?,
+        loader: String?,
+    ): ModrinthVersion? {
+        if (versionIdOrString.isNullOrBlank()) return null
         val trimmed = versionIdOrString.trim()
-        val direct = fetchVersion(trimmed)
-        if (direct != null) {
-            return direct
-        }
-        if (projectIdOrSlug.isNullOrBlank()) {
-            return null
-        }
-        val cacheKey = projectIdOrSlug + ":" + (mcVersion ?: "") +
-            ":" + (loader ?: "") + ":version:" + trimmed
+        fetchVersion(trimmed)?.let { return it }
+        if (projectIdOrSlug.isNullOrBlank()) return null
+        val cacheKey = "$projectIdOrSlug:${mcVersion.orEmpty()}:${loader.orEmpty()}:version:$trimmed"
         CACHE[cacheKey]?.let { return it }
-        val matched = fetchVersionByProjectVersion(projectIdOrSlug, trimmed, mcVersion, loader)
-        if (matched != null) {
-            CACHE[cacheKey] = matched
+        return fetchVersionByProjectVersion(projectIdOrSlug, trimmed, mcVersion, loader)?.also {
+            CACHE[cacheKey] = it
         }
-        return matched
     }
 
     @JvmStatic
     @Throws(IOException::class, InterruptedException::class)
     fun fetchVersions(projectIdOrSlug: String?, mcVersion: String?, loader: String?): List<ModrinthVersion> {
-        if (projectIdOrSlug.isNullOrBlank()) {
-            return emptyList()
-        }
+        if (projectIdOrSlug.isNullOrBlank()) return emptyList()
         val normalizedLoader = normalizeLoader(loader)
-        val cacheKey = "list:" + projectIdOrSlug + ":" + (mcVersion ?: "") + ":" + (loader ?: "")
+        val cacheKey = "list:$projectIdOrSlug:${mcVersion.orEmpty()}:${loader.orEmpty()}"
         VERSION_LIST_CACHE[cacheKey]?.let { return it }
-        var endpoint = "https://api.modrinth.com/v2/project/$projectIdOrSlug/version"
-        val params = ArrayList<String>()
-        if (!normalizedLoader.isNullOrBlank()) {
-            params.add("loaders=" + URLEncoder.encode("[\"$normalizedLoader\"]", StandardCharsets.UTF_8))
+        val data = fetchProjectVersionsArray(projectIdOrSlug, mcVersion, normalizedLoader) ?: return emptyList()
+        val snapshot = data.mapNotNull { element ->
+            val obj = element as? JsonObject ?: return@mapNotNull null
+            if (!matchesGameVersion(obj, mcVersion, normalizedLoader)) return@mapNotNull null
+            parseVersion(obj, includeMetadata = true)
         }
-        if (!mcVersion.isNullOrBlank()) {
-            params.add("game_versions=" + URLEncoder.encode("[\"$mcVersion\"]", StandardCharsets.UTF_8))
-        }
-        if (params.isNotEmpty()) {
-            endpoint += "?" + params.joinToString("&")
-        }
-        val request = HttpRequest.newBuilder()
-            .uri(URI.create(endpoint))
-            .header("User-Agent", "DLC-Manager")
-            .timeout(Duration.ofMillis(DlcConfig.getTaskTimeoutMs().toLong()))
-            .GET()
-            .build()
-        val response = CLIENT.send(request, HttpResponse.BodyHandlers.ofString())
-        if (response.statusCode() < 200 || response.statusCode() >= 300) {
-            return emptyList()
-        }
-        val data = GSON.fromJson(response.body(), JsonArray::class.java) ?: return emptyList()
-        val versions = ArrayList<ModrinthVersion>()
-        for (element in data) {
-            if (!element.isJsonObject) {
-                continue
-            }
-            val obj = element.asJsonObject
-            if (!matchesGameVersion(obj, mcVersion, normalizedLoader)) {
-                continue
-            }
-            val version = ModrinthVersion()
-            version.versionId = getString(obj, "id")
-            version.versionNumber = getString(obj, "version_number")
-            version.versionType = getString(obj, "version_type")
-            version.datePublished = parseInstant(getString(obj, "date_published"))
-            val files = obj.getAsJsonArray("files")
-            if (files != null && files.size() > 0) {
-                val fileObj = files[0].asJsonObject
-                applyFile(version, fileObj)
-                for (fileElement in files) {
-                    val file = fileElement.asJsonObject
-                    if (file.has("primary") && file.get("primary").asBoolean) {
-                        applyFile(version, file)
-                        break
-                    }
-                }
-            }
-            val deps = obj.getAsJsonArray("dependencies")
-            if (deps != null) {
-                for (depElement in deps) {
-                    if (!depElement.isJsonObject) {
-                        continue
-                    }
-                    val depObj = depElement.asJsonObject
-                    val depType = getString(depObj, "dependency_type")
-                    if (!"required".equals(depType, ignoreCase = true)) {
-                        continue
-                    }
-                    val dep = ModrinthDependency()
-                    dep.versionId = getString(depObj, "version_id")
-                    dep.projectId = getString(depObj, "project_id")
-                    version.requiredDependencies.add(dep)
-                }
-            }
-            versions.add(version)
-        }
-        val snapshot = java.util.List.copyOf(versions)
         VERSION_LIST_CACHE[cacheKey] = snapshot
         return snapshot
     }
 
     @Throws(IOException::class, InterruptedException::class)
-    private fun fetchVersionByProjectVersion(projectIdOrSlug: String, version: String, mcVersion: String?, loader: String?): ModrinthVersion? {
-        var endpoint = "https://api.modrinth.com/v2/project/$projectIdOrSlug/version"
+    private fun fetchVersionByProjectVersion(
+        projectIdOrSlug: String,
+        version: String,
+        mcVersion: String?,
+        loader: String?,
+    ): ModrinthVersion? {
         val normalizedLoader = normalizeLoader(loader)
-        val params = ArrayList<String>()
-        if (!normalizedLoader.isNullOrBlank()) {
-            params.add("loaders=" + URLEncoder.encode("[\"$normalizedLoader\"]", StandardCharsets.UTF_8))
-        }
-        if (!mcVersion.isNullOrBlank()) {
-            params.add("game_versions=" + URLEncoder.encode("[\"$mcVersion\"]", StandardCharsets.UTF_8))
-        }
-        if (params.isNotEmpty()) {
-            endpoint += "?" + params.joinToString("&")
-        }
-        val request = HttpRequest.newBuilder()
-            .uri(URI.create(endpoint))
-            .header("User-Agent", "DLC-Manager")
-            .timeout(Duration.ofMillis(DlcConfig.getTaskTimeoutMs().toLong()))
-            .GET()
-            .build()
-        val response = CLIENT.send(request, HttpResponse.BodyHandlers.ofString())
-        if (response.statusCode() < 200 || response.statusCode() >= 300) {
-            return null
-        }
-        val data = GSON.fromJson(response.body(), JsonArray::class.java) ?: return null
+        val data = fetchProjectVersionsArray(projectIdOrSlug, mcVersion, normalizedLoader) ?: return null
         val versionLower = version.trim().lowercase()
         var matched: ModrinthVersion? = null
         var matchedTime: Instant? = null
         for (element in data) {
-            if (!element.isJsonObject) {
-                continue
-            }
-            val obj = element.asJsonObject
-            val versionNumber = getString(obj, "version_number")
-            if (versionNumber == null || !versionNumber.lowercase().contains(versionLower)) {
-                continue
-            }
-            if (!matchesGameVersion(obj, mcVersion, normalizedLoader)) {
-                continue
-            }
-            val versionObj = ModrinthVersion()
-            val files = obj.getAsJsonArray("files")
-            if (files != null && files.size() > 0) {
-                val fileObj = files[0].asJsonObject
-                applyFile(versionObj, fileObj)
-                for (fileElement in files) {
-                    val file = fileElement.asJsonObject
-                    if (file.has("primary") && file.get("primary").asBoolean) {
-                        applyFile(versionObj, file)
-                        break
-                    }
-                }
-            }
-            val deps = obj.getAsJsonArray("dependencies")
-            if (deps != null) {
-                for (depElement in deps) {
-                    if (!depElement.isJsonObject) {
-                        continue
-                    }
-                    val depObj = depElement.asJsonObject
-                    val depType = getString(depObj, "dependency_type")
-                    if (!"required".equals(depType, ignoreCase = true)) {
-                        continue
-                    }
-                    val dep = ModrinthDependency()
-                    dep.versionId = getString(depObj, "version_id")
-                    dep.projectId = getString(depObj, "project_id")
-                    versionObj.requiredDependencies.add(dep)
-                }
-            }
-            val time = parseInstant(getString(obj, "date_published"))
+            val obj = element as? JsonObject ?: continue
+            val versionNumber = obj.stringOrNull("version_number") ?: continue
+            if (!versionNumber.lowercase().contains(versionLower)) continue
+            if (!matchesGameVersion(obj, mcVersion, normalizedLoader)) continue
+            val versionObj = parseVersion(obj, includeMetadata = false)
+            val time = parseInstant(obj.stringOrNull("date_published"))
             if (matched == null || isAfter(time, matchedTime)) {
                 matched = versionObj
                 matchedTime = time
@@ -259,51 +111,72 @@ object DlcModrinthClient {
         return matched
     }
 
-    private fun getString(obj: JsonObject?, key: String): String? {
-        return if (obj != null && obj.has(key) && obj.get(key).isJsonPrimitive) {
-            obj.get(key).asString
-        } else {
-            null
+    @Throws(IOException::class, InterruptedException::class)
+    private fun fetchProjectVersionsArray(
+        projectIdOrSlug: String,
+        mcVersion: String?,
+        normalizedLoader: String?,
+    ): JsonArray? {
+        val params = buildList {
+            if (!normalizedLoader.isNullOrBlank()) {
+                add("loaders=" + URLEncoder.encode("[\"$normalizedLoader\"]", StandardCharsets.UTF_8))
+            }
+            if (!mcVersion.isNullOrBlank()) {
+                add("game_versions=" + URLEncoder.encode("[\"$mcVersion\"]", StandardCharsets.UTF_8))
+            }
         }
+        val query = if (params.isEmpty()) "" else "?" + params.joinToString("&")
+        val endpoint = "https://api.modrinth.com/v2/project/$projectIdOrSlug/version$query"
+        val request = HttpRequest.newBuilder()
+            .uri(URI.create(endpoint))
+            .header("User-Agent", "DLC-Manager")
+            .timeout(Duration.ofMillis(DlcConfig.getTaskTimeoutMs().toLong()))
+            .GET()
+            .build()
+        val response = CLIENT.send(request, HttpResponse.BodyHandlers.ofString())
+        if (response.statusCode() !in 200..299) return null
+        return response.body().parseJsonArrayOrNull()
     }
 
-    private fun matchesGameVersion(obj: JsonObject?, mcVersion: String?, loader: String?): Boolean {
-        if (obj == null) {
-            return false
+    private fun parseVersion(obj: JsonObject, includeMetadata: Boolean): ModrinthVersion {
+        val version = ModrinthVersion()
+        if (includeMetadata) {
+            version.versionId = obj.stringOrNull("id")
+            version.versionNumber = obj.stringOrNull("version_number")
+            version.versionType = obj.stringOrNull("version_type")
+            version.datePublished = parseInstant(obj.stringOrNull("date_published"))
         }
+        val files = obj.arrOrNull("files")?.mapNotNull { it as? JsonObject }.orEmpty()
+        val chosen = files.firstOrNull { it.bool("primary") } ?: files.firstOrNull()
+        applyFile(version, chosen)
+        obj.arrOrNull("dependencies")?.forEach { element ->
+            val depObj = element as? JsonObject ?: return@forEach
+            if (!"required".equals(depObj.stringOrNull("dependency_type"), ignoreCase = true)) return@forEach
+            val dep = ModrinthDependency()
+            dep.versionId = depObj.stringOrNull("version_id")
+            dep.projectId = depObj.stringOrNull("project_id")
+            version.requiredDependencies.add(dep)
+        }
+        return version
+    }
+
+    private fun matchesGameVersion(obj: JsonObject, mcVersion: String?, loader: String?): Boolean {
         if (!mcVersion.isNullOrBlank()) {
-            val versions = obj.getAsJsonArray("game_versions")
-            if (versions == null || !containsIgnoreCase(versions, mcVersion)) {
+            if (obj.rawStringList("game_versions").none { it.equals(mcVersion, ignoreCase = true) }) {
                 return false
             }
         }
         if (!loader.isNullOrBlank()) {
-            val loaders = obj.getAsJsonArray("loaders")
-            if (loaders == null || !containsIgnoreCase(loaders, loader)) {
+            if (obj.rawStringList("loaders").none { it.equals(loader, ignoreCase = true) }) {
                 return false
             }
         }
         return true
     }
 
-    private fun containsIgnoreCase(array: JsonArray?, value: String?): Boolean {
-        if (array == null || value == null) {
-            return false
-        }
-        for (element in array) {
-            if (element.isJsonPrimitive && value.equals(element.asString, ignoreCase = true)) {
-                return true
-            }
-        }
-        return false
-    }
-
     private fun normalizeLoader(loader: String?): String? {
-        if (loader.isNullOrBlank()) {
-            return null
-        }
-        val trimmed = loader.trim().lowercase()
-        return when (trimmed) {
+        if (loader.isNullOrBlank()) return null
+        return when (val trimmed = loader.trim().lowercase()) {
             "forge" -> "forge"
             "neoforge", "neo_forge", "neo-forge" -> "neoforge"
             "fabric" -> "fabric"
@@ -311,38 +184,23 @@ object DlcModrinthClient {
         }
     }
 
-    private fun parseInstant(value: String?): Instant? {
-        if (value.isNullOrBlank()) {
-            return null
-        }
-        return try {
-            Instant.parse(value)
-        } catch (_: Exception) {
-            null
-        }
-    }
+    private fun parseInstant(value: String?): Instant? =
+        if (value.isNullOrBlank()) null else runCatching { Instant.parse(value) }.getOrNull()
 
     private fun isAfter(candidate: Instant?, current: Instant?): Boolean {
-        if (candidate == null) {
-            return false
-        }
-        if (current == null) {
-            return true
-        }
-        return candidate.isAfter(current)
+        if (candidate == null) return false
+        return current == null || candidate.isAfter(current)
     }
 
-    private fun applyFile(target: ModrinthVersion?, file: JsonObject?) {
-        if (target == null || file == null) {
-            return
-        }
-        target.fileName = getString(file, "filename")
-        target.url = getString(file, "url")
-        target.size = getLong(file, "size")
-        if (file.has("hashes") && file.get("hashes").isJsonObject) {
-            val hashes = file.getAsJsonObject("hashes")
-            target.sha1 = getString(hashes, "sha1")
-            target.sha512 = getString(hashes, "sha512")
+    private fun applyFile(target: ModrinthVersion, file: JsonObject?) {
+        if (file == null) return
+        target.fileName = file.stringOrNull("filename")
+        target.url = file.stringOrNull("url")
+        target.size = file.long("size", default = -1L)
+        val hashes = file.objOrNull("hashes")
+        if (hashes != null) {
+            target.sha1 = hashes.stringOrNull("sha1")
+            target.sha512 = hashes.stringOrNull("sha512")
         }
     }
 
@@ -356,22 +214,11 @@ object DlcModrinthClient {
         @JvmField var sha1: String? = null
         @JvmField var sha512: String? = null
         @JvmField var size: Long = 0L
-        @JvmField val requiredDependencies: MutableList<ModrinthDependency> = ArrayList()
+        @JvmField val requiredDependencies: MutableList<ModrinthDependency> = mutableListOf()
     }
 
     class ModrinthDependency {
         @JvmField var versionId: String? = null
         @JvmField var projectId: String? = null
-    }
-
-    private fun getLong(obj: JsonObject?, key: String): Long {
-        if (obj != null && obj.has(key) && obj.get(key).isJsonPrimitive) {
-            try {
-                return obj.get(key).asLong
-            } catch (_: Exception) {
-                return -1L
-            }
-        }
-        return -1L
     }
 }

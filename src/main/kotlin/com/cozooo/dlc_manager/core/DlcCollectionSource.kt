@@ -1,5 +1,8 @@
 package com.cozooo.dlc_manager.core
 
+import com.cozooo.dclanguage.DcArray
+import com.cozooo.dclanguage.DcObject
+import com.cozooo.dclanguage.DcValue
 import com.cozooo.dlc_manager.client.core.DlcZipUtil
 import com.cozooo.dlc_manager.client.download.DlcDownloadCandidate
 import com.cozooo.dlc_manager.client.required.DlcRequiredEntry
@@ -11,12 +14,17 @@ import com.cozooo.dlc_manager.client.pack.DlcPackMetadata
 import com.cozooo.dlc_manager.client.pack.DlcPackModrinthManifest
 import com.cozooo.dlc_manager.client.pack.DlcPackPackage
 import java.io.IOException
-import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
 import java.util.Locale
-import com.google.gson.JsonElement
-import com.google.gson.JsonObject
+import kotlin.io.path.createDirectories
+import kotlin.io.path.fileSize
+import kotlin.io.path.getLastModifiedTime
+import kotlin.io.path.isDirectory
+import kotlin.io.path.isRegularFile
+import kotlin.io.path.name
+import kotlin.io.path.useDirectoryEntries
+import kotlin.io.path.writeText
 
 object DlcCollectionSource {
     private val GAME_ROOT_DIRECTORIES = setOf(
@@ -48,7 +56,7 @@ object DlcCollectionSource {
 
     @JvmStatic
     @Throws(IOException::class)
-    fun entries(source: Path?, dlcRoot: Path?, gameRoot: Path?, allowDownloads: Boolean, collectionIdentifier: String?, remoteEntries: List<JsonObject>?): List<DlcPackInstallPlan.FileEntry> {
+    fun entries(source: Path?, dlcRoot: Path?, gameRoot: Path?, allowDownloads: Boolean, collectionIdentifier: String?, remoteEntries: List<DcObject>?): List<DlcPackInstallPlan.FileEntry> {
         if (source == null || dlcRoot == null || gameRoot == null) return emptyList()
         val packageRoot = materialize(source, dlcRoot)
         val info = inspect(packageRoot, dlcRoot, source)
@@ -56,9 +64,9 @@ object DlcCollectionSource {
         if (info.pack.format == DlcPackPackage.Format.STANDARD && remoteEntries.isNullOrEmpty()) return meaningful(plan.files)
         val completion = completionEntries(info, dlcRoot, collectionIdentifier, remoteEntries)
         val cached = completion.mapNotNull { entry ->
-            val name = entry.getRequiredFileName() ?: entry.getResolvedFileName() ?: DlcRequiredService.resolveExistingFileName(entry) ?: return@mapNotNull null
+            val name = entry.requiredFileName ?: entry.resolvedFileName ?: DlcRequiredService.resolveExistingFileName(entry) ?: return@mapNotNull null
             val path = entry.resolveRequiredPath(name) ?: return@mapNotNull null
-            if (!Files.isRegularFile(path)) return@mapNotNull null
+            if (!path.isRegularFile()) return@mapNotNull null
             entry.resolveInstallationTargets(name).map { target -> DlcPackInstallPlan.FileEntry(path, DlcPathUtil.toGameRelativePath(target)) }
         }.flatten()
         return meaningful(DlcPackInstallPlan.merge(plan, if (allowDownloads) cached else emptyList()).files)
@@ -72,14 +80,14 @@ object DlcCollectionSource {
 
     @JvmStatic
     @Throws(IOException::class)
-    fun completionEntries(source: Path?, dlcRoot: Path?, collectionIdentifier: String?, remoteEntries: List<JsonObject>?): List<DlcRequiredEntry> {
+    fun completionEntries(source: Path?, dlcRoot: Path?, collectionIdentifier: String?, remoteEntries: List<DcObject>?): List<DlcRequiredEntry> {
         if (source == null || dlcRoot == null) return emptyList()
         val packageRoot = materialize(source, dlcRoot)
         val info = inspect(packageRoot, dlcRoot, source)
         return completionEntries(info, dlcRoot, collectionIdentifier, remoteEntries)
     }
 
-    private fun completionEntries(info: CollectionInfo, dlcRoot: Path, collectionIdentifier: String?, remoteEntries: List<JsonObject>?): List<DlcRequiredEntry> {
+    private fun completionEntries(info: CollectionInfo, dlcRoot: Path, collectionIdentifier: String?, remoteEntries: List<DcObject>?): List<DlcRequiredEntry> {
         val requiredDir = dlcRoot.resolve("required")
         val prefix = collectionIdentifier?.takeIf { it.isNotBlank() } ?: "collection"
         val result = ArrayList<DlcRequiredEntry>()
@@ -89,10 +97,10 @@ object DlcCollectionSource {
                     for (requirement in DlcPackCFResolver.resolveManifestRequirements(info.pack)) {
                         val entry = DlcRequiredEntry(null, requiredDir)
                         entry.setIdentifier("$prefix:${requirement.relativePath}")
-                        entry.setRequiredFileName(requirement.fileName)
-                        entry.setCurseforgeProjectId(requirement.projectId)
-                        entry.setCurseforgeFileId(requirement.fileId)
-                        entry.setAppliedTargetRaw(requirement.relativePath)
+                        entry.requiredFileName = requirement.fileName
+                        entry.curseforgeProjectId = requirement.projectId
+                        entry.curseforgeFileId = requirement.fileId
+                        entry.appliedTargetRaw = requirement.relativePath
                         result.add(entry)
                     }
                 } catch (error: InterruptedException) {
@@ -104,9 +112,9 @@ object DlcCollectionSource {
                 for (file in DlcPackModrinthManifest.resolveManifestRequirements(info.pack)) {
                     val entry = DlcRequiredEntry(null, requiredDir)
                     entry.setIdentifier("$prefix:${file.path}")
-                    entry.setRequiredFileName(Path.of(file.path).fileName.toString())
+                    entry.requiredFileName = Path.of(file.path).fileName.toString()
                     entry.setDirectUrls(file.downloads)
-                    entry.setAppliedTargetRaw(file.path)
+                    entry.appliedTargetRaw = file.path
                     result.add(entry)
                 }
             }
@@ -116,14 +124,14 @@ object DlcCollectionSource {
             val identifier = stringValue(remote, "identifier") ?: continue
             val entry = DlcRequiredEntry(null, requiredDir)
             entry.setIdentifier("$prefix:remote:$identifier")
-            entry.setRequiredFileName(stringValue(remote, "source"))
-            entry.setModrinthProjectId(stringValue(remote, "modrinth_projectid"))
-            entry.setModrinthVersionId(stringValue(remote, "modrinth_versionid"))
-            entry.setCurseforgeProjectId(stringValue(remote, "curseforge_projectid"))
-            entry.setCurseforgeFileId(stringValue(remote, "curseforge_fileid"))
+            entry.requiredFileName = stringValue(remote, "source")
+            entry.modrinthProjectId = stringValue(remote, "modrinth_projectid")
+            entry.modrinthVersionId = stringValue(remote, "modrinth_versionid")
+            entry.curseforgeProjectId = stringValue(remote, "curseforge_projectid")
+            entry.curseforgeFileId = stringValue(remote, "curseforge_fileid")
             entry.setDirectUrls(stringList(remote.get("directUrl")))
             entry.setDownloadPriority(DlcDownloadCandidate.readPriority(remote))
-            entry.setAppliedTargetRaw(stringValue(remote, "target"))
+            entry.appliedTargetRaw = stringValue(remote, "target")
             result.add(entry)
         }
         return result
@@ -151,32 +159,32 @@ object DlcCollectionSource {
     @Throws(IOException::class)
     fun materialize(source: Path, dlcRoot: Path): Path {
         val normalized = source.toAbsolutePath().normalize()
-        if (Files.isDirectory(normalized)) return normalizeGameRoot(normalized)
-        if (Files.isRegularFile(normalized) && isManifestFile(normalized)) return normalized
-        if (!Files.isRegularFile(normalized) || !isArchive(normalized)) throw IOException("Collection source is not a directory, metadata file, or archive: $source")
+        if (normalized.isDirectory()) return normalizeGameRoot(normalized)
+        if (normalized.isRegularFile() && isManifestFile(normalized)) return normalized
+        if (!normalized.isRegularFile() || !isArchive(normalized)) throw IOException("Collection source is not a directory, metadata file, or archive: $source")
         val cache = dlcRoot.toAbsolutePath().normalize().resolve("tmp/collection").resolve(cacheKey(normalized))
         val content = cache.resolve("content")
         val marker = cache.resolve("complete")
-        if (!Files.isRegularFile(marker)) {
+        if (!marker.isRegularFile()) {
             DlcZipUtil.deleteRecursive(content)
-            Files.createDirectories(content)
+            content.createDirectories()
             DlcZipUtil.extractZip(normalized, content)
-            Files.writeString(marker, "1")
+            marker.writeText("1")
         }
         return normalizeGameRoot(content)
     }
 
     private fun inspect(root: Path, dlcRoot: Path, source: Path): CollectionInfo {
-        if (Files.isRegularFile(source) && isManifestFile(source)) return inspectMetadata(source, dlcRoot)
+        if (source.isRegularFile() && isManifestFile(source)) return inspectMetadata(source, dlcRoot)
         val normalized = normalizeGameRoot(root)
-        val cacheRoot = dlcRoot.toAbsolutePath().normalize().resolve("tmp/collection").resolve(if (Files.isRegularFile(source)) cacheKey(source) else "dir-" + cacheKeyForDirectory(source))
+        val cacheRoot = dlcRoot.toAbsolutePath().normalize().resolve("tmp/collection").resolve(if (source.isRegularFile()) cacheKey(source) else "dir-" + cacheKeyForDirectory(source))
         val index = normalized.resolve("modrinth.index.json")
-        if (Files.isRegularFile(index)) {
+        if (index.isRegularFile()) {
             val pack = DlcPackPackage(normalized, DlcPackPackage.Format.MODRINTH, normalized, normalized.resolve("overrides"), normalized, index, null, index, emptyList(), syntheticMetadata(), DlcPackModrinthManifest.read(index))
             return CollectionInfo(pack, cacheRoot)
         }
         val manifest = normalized.resolve("manifest.json")
-        if (Files.isRegularFile(manifest)) {
+        if (manifest.isRegularFile()) {
             val pack = DlcPackPackage(normalized, DlcPackPackage.Format.CURSEFORGE, normalized, normalized.resolve("overrides"), normalized, manifest, null, manifest, DlcPackManifest.read(manifest).files, syntheticMetadata())
             return CollectionInfo(pack, cacheRoot)
         }
@@ -197,15 +205,15 @@ object DlcCollectionSource {
     }
 
     private fun normalizeGameRoot(root: Path): Path {
-        val children = try { Files.list(root).use { stream -> stream.filter { !isJunkName(it.fileName.toString()) }.toList() } } catch (_: IOException) { return root }
-        val directories = children.filter(Files::isDirectory)
-        if (children.none(Files::isRegularFile) && directories.size == 1) {
+        val children = try { root.useDirectoryEntries { entries -> entries.filter { !isJunkName(it.name) }.toList() } } catch (_: IOException) { return root }
+        val directories = children.filter { it.isDirectory() }
+        if (children.none { it.isRegularFile() } && directories.size == 1) {
             val candidate = directories[0]
-            if (Files.isRegularFile(candidate.resolve("manifest.json")) || Files.isRegularFile(candidate.resolve("modrinth.index.json"))) {
+            if (candidate.resolve("manifest.json").isRegularFile() || candidate.resolve("modrinth.index.json").isRegularFile()) {
                 return candidate
             }
             val recognized = try {
-                Files.list(candidate).use { stream -> stream.filter(Files::isDirectory).map { it.fileName.toString().lowercase(Locale.ROOT) }.filter(GAME_ROOT_DIRECTORIES::contains).distinct().count() }
+                candidate.useDirectoryEntries { entries -> entries.filter { it.isDirectory() }.map { it.name.lowercase(Locale.ROOT) }.filter(GAME_ROOT_DIRECTORIES::contains).distinct().count() }
             } catch (_: IOException) { 0 }
             val namedGameRoot = GAME_ROOT_DIRECTORIES.contains(candidate.fileName.toString().lowercase(Locale.ROOT))
             if (!namedGameRoot && recognized >= 1) return candidate
@@ -237,20 +245,20 @@ object DlcCollectionSource {
         return name == "manifest.json" || name == "modrinth.index.json"
     }
 
-    private fun stringValue(obj: JsonObject, key: String): String? {
+    private fun stringValue(obj: DcObject, key: String): String? {
         val value = obj.get(key)
-        return if (value != null && value.isJsonPrimitive) value.asString.trim().takeIf { it.isNotBlank() } else null
+        return if (value != null && value.isScalar) value.asString().trim().takeIf { it.isNotBlank() } else null
     }
 
-    private fun stringList(element: JsonElement?): List<String> {
-        if (element == null || element.isJsonNull) return emptyList()
-        if (element.isJsonPrimitive) return listOfNotNull(element.asString.trim().takeIf { it.isNotBlank() })
-        if (!element.isJsonArray) return emptyList()
-        return element.asJsonArray.mapNotNull { value -> if (value.isJsonPrimitive) value.asString.trim().takeIf { it.isNotBlank() } else null }
+    private fun stringList(element: DcValue?): List<String> {
+        if (element == null || element.isNull) return emptyList()
+        if (element.isScalar) return listOfNotNull(element.asString().trim().takeIf { it.isNotBlank() })
+        if (element !is DcArray) return emptyList()
+        return element.mapNotNull { value -> if (value.isScalar) value.asString().trim().takeIf { it.isNotBlank() } else null }
     }
 
     private fun cacheKey(path: Path): String {
-        val value = path.toString() + "\u0000" + Files.getLastModifiedTime(path).toMillis() + "\u0000" + Files.size(path)
+        val value = path.toString() + "\u0000" + path.getLastModifiedTime().toMillis() + "\u0000" + path.fileSize()
         return MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
     }
 

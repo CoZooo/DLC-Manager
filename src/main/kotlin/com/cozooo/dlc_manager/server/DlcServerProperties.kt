@@ -2,9 +2,10 @@ package com.cozooo.dlc_manager.server
 
 import com.cozooo.dlc_manager.core.DlcPaths
 import java.io.IOException
-import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Properties
+import kotlin.io.path.bufferedReader
+import kotlin.io.path.exists
 
 object DlcServerProperties {
     @JvmStatic
@@ -16,9 +17,9 @@ object DlcServerProperties {
     fun readRconInfo(gameDir: Path): RconInfo {
         val props = Properties()
         val path = gameDir.resolve("server.properties")
-        if (Files.exists(path)) {
+        if (path.exists()) {
             try {
-                Files.newBufferedReader(path).use { reader -> props.load(reader) }
+                path.bufferedReader().use { reader -> props.load(reader) }
             } catch (_: IOException) {
             }
         }

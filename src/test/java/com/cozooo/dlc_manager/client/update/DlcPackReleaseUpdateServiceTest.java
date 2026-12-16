@@ -8,8 +8,23 @@ import java.lang.reflect.Method;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 class DlcPackReleaseUpdateServiceTest {
+    @Test
+    void readsPrefixedNestedReleasePagesAndLegacyResponses() throws Exception {
+        for (String page : List.of(
+            "\uFEFF)]}'\n{\"data\":{\"records\":[{\"tag_name\":\"1-2\"}]},\"items\":[]}",
+            "{'list':{'releases':[{'tag_name':'1-2'}]}}",
+            "[{\"tag_name\":\"1-2\"}]"
+        )) {
+            Iterable<?> releases = (Iterable<?>) invoke("parseReleaseArray", new Class<?>[] {String.class, String.class}, page, "test");
+            var iterator = releases.iterator();
+            assertEquals("{\"tag_name\":\"1-2\"}", iterator.next().toString());
+            assertFalse(iterator.hasNext());
+        }
+    }
+
     @Test
     void cnbUsesPublicReleasePageBeforeAuthenticatedApiFallback() throws Exception {
         Object repo = invoke("parseRepoCoordinates", new Class<?>[] {String.class}, "https://cnb.cool/team/sub/pack/-/releases");

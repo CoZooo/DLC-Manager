@@ -100,7 +100,7 @@ public final class DcLanguageServer {
         if (initialized) { error(id, -32600, "Initialize may only be sent once"); return; }
         JsonObject options = params.has("initializationOptions") && params.get("initializationOptions").isJsonObject() ? params.getAsJsonObject("initializationOptions") : new JsonObject();
         DcLanguageService registered = options.has("definition")
-            ? new DcLanguageService(DcSchemaCatalog.fromJson(options.getAsJsonObject("definition"))) : service;
+            ? new DcLanguageService(DcSchemaCatalog.fromJson(gson.toJson(options.getAsJsonObject("definition")))) : service;
         String requestedProfile = string(options, "profile");
         if (requestedProfile != null) registered.catalog().select("", null, requestedProfile);
         service = registered;
@@ -111,7 +111,7 @@ public final class DcLanguageServer {
         JsonObject completion = new JsonObject(); completion.addProperty("resolveProvider", false); completion.add("triggerCharacters", gson.toJsonTree(java.util.stream.Stream.concat(java.util.stream.Stream.of(TOKEN_CATEGORY_OPEN, TOKEN_CATEGORY_SEPARATOR, TOKEN_ASSIGNMENT), STRING_RULES.stream().filter(rule -> !rule.multiline()).map(rule -> rule.delimiter())).filter(value -> !value.isEmpty()).map(value -> new String(Character.toChars(value.codePointBefore(value.length())))).distinct().toList())); capabilities.add("completionProvider", completion);
         capabilities.addProperty("hoverProvider", true); capabilities.addProperty("documentFormattingProvider", true);
         JsonObject response = new JsonObject(); response.add("capabilities", capabilities);
-        JsonObject info = new JsonObject(); info.addProperty("name", "DC Language Server"); info.addProperty("version", "0.1.1"); response.add("serverInfo", info);
+        JsonObject info = new JsonObject(); info.addProperty("name", "DC Language Server"); info.addProperty("version", "0.2.0"); response.add("serverInfo", info);
         initialized = true;
         result(id, response);
     }

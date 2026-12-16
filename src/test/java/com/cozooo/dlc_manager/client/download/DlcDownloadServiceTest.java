@@ -23,6 +23,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -102,6 +103,58 @@ class DlcDownloadServiceTest {
         assertThrows(IOException.class, () -> DlcDownloadService.download("", tempDir, null, null, null));
         assertThrows(IOException.class, () -> DlcDownloadService.download(url("/file"), null, null, null, null));
         assertThrows(IOException.class, () -> DlcDownloadService.suggestFileName(""));
+    }
+
+    @Test
+    @Timeout(15)
+    void resumesOnlyTheMissingPartOfATruncatedRange() throws Exception {
+        int split = 1024 * 1024;
+        byte[] content = new byte[2 * split + 17];
+        new java.util.Random(42).nextBytes(content);
+        AtomicBoolean resumed = new AtomicBoolean();
+        AtomicInteger fullRequests = new AtomicInteger();
+        server.createContext("/partial", exchange -> {
+            try {
+                exchange.getResponseHeaders().set("Accept-Ranges", "bytes");
+                if ("HEAD".equals(exchange.getRequestMethod())) {
+                    exchange.getResponseHeaders().set("Content-Length", Integer.toString(content.length));
+                    exchange.sendResponseHeaders(200, -1);
+                    return;
+                }
+                String header = exchange.getRequestHeaders().getFirst("Range");
+                if (header == null) {
+                    fullRequests.incrementAndGet();
+                    exchange.sendResponseHeaders(500, -1);
+                    return;
+                }
+                String[] range = header.substring(6).split("-");
+                int start = Integer.parseInt(range[0]);
+                int end = Integer.parseInt(range[1]);
+                if (start == 0) end = Math.min(end, 8191);
+                if (start == 8192) resumed.set(true);
+                exchange.getResponseHeaders().set("Content-Range", "bytes " + start + "-" + end + "/" + content.length);
+                exchange.sendResponseHeaders(206, end - start + 1);
+                exchange.getResponseBody().write(content, start, end - start + 1);
+            } finally {
+                exchange.close();
+            }
+        });
+        int segments = DlcConfig.getMaxSegmentsPerFile();
+        long minimum = DlcConfig.getMinSegmentBytes();
+        int retries = DlcConfig.getMaxRetryCount();
+        try {
+            DlcConfig.setMaxSegmentsPerFile(2);
+            DlcConfig.setMinSegmentBytes(split);
+            DlcConfig.setMaxRetryCount(2);
+            Path result = DlcDownloadService.download(url("/partial"), tempDir, "resume.jar", null, null);
+            assertTrue(resumed.get());
+            assertEquals(0, fullRequests.get());
+            assertArrayEquals(content, Files.readAllBytes(result));
+        } finally {
+            DlcConfig.setMaxSegmentsPerFile(segments);
+            DlcConfig.setMinSegmentBytes(minimum);
+            DlcConfig.setMaxRetryCount(retries);
+        }
     }
 
     @Test

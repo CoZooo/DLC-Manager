@@ -3,12 +3,15 @@ package com.cozooo.dlc_manager.client.pack
 import com.cozooo.dlc_manager.client.core.DlcZipUtil
 import com.cozooo.dlc_manager.client.update.DlcUpdateVersion
 import com.cozooo.dlc_manager.core.DlcPathUtil
+import com.cozooo.dlc_manager.core.copyTreeTo
+import com.cozooo.dlc_manager.core.ensureParentDirectories
 import java.io.IOException
-import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption
-import java.util.Comparator
 import java.util.Locale
+import kotlin.io.path.copyTo
+import kotlin.io.path.exists
+import kotlin.io.path.isRegularFile
+import kotlin.io.path.moveTo
 
 class DlcPackUpdateCoordinator(
     private val instanceRoot: Path,
@@ -22,7 +25,7 @@ class DlcPackUpdateCoordinator(
 
     fun uninstallIncompatibleForCurrentVersion(): List<DlcPackInstaller.UninstallReport> {
         val version = DlcUpdateVersion.load(dlcRoot)
-        val check = check(version.getBase(), version.getDlc())
+        val check = check(version.base, version.dlc)
         if (!check.hasIncompatiblePacks()) {
             return emptyList()
         }
@@ -88,7 +91,7 @@ class DlcPackUpdateCoordinator(
         copyRecursive(status.packDir, packDirSnapshot)
         for (relative in meta.installedPaths) {
             val source = DlcPathUtil.resolveInside(instanceRoot, relative)
-            if (!Files.exists(source)) {
+            if (!source.exists()) {
                 continue
             }
             val target = DlcPathUtil.resolveInside(installedSnapshot, relative)
@@ -129,14 +132,14 @@ class DlcPackUpdateCoordinator(
         }
         for (relative in snapshot.meta.installedPaths) {
             val source = DlcPathUtil.resolveInside(snapshot.installedSnapshot, relative)
-            if (!Files.exists(source)) {
+            if (!source.exists()) {
                 continue
             }
             val target = DlcPathUtil.resolveInside(instanceRoot, relative)
-            if (Files.exists(target)) {
+            if (target.exists()) {
                 val displaced = DlcPathUtil.resolveInside(packDir, relative)
-                Files.createDirectories(displaced.parent)
-                Files.move(target, displaced, StandardCopyOption.REPLACE_EXISTING)
+                displaced.ensureParentDirectories()
+                target.moveTo(displaced, overwrite = true)
             }
             copyRecursive(source, target)
         }
@@ -144,7 +147,7 @@ class DlcPackUpdateCoordinator(
 
     private fun readArchivedMetadata(packDir: Path): DlcPackMetadata? {
         val metadataPath = packDir.resolve("metadata").resolve("pack.dc")
-        if (!Files.isRegularFile(metadataPath)) {
+        if (!metadataPath.isRegularFile()) {
             return null
         }
         val result = DlcPackMetadata.read(metadataPath)
@@ -174,33 +177,22 @@ class DlcPackUpdateCoordinator(
                         .toString(),
                 ) ?: continue
                 val displaced = DlcPathUtil.resolveInside(packDir, targetRelative)
-                Files.createDirectories(displaced.parent)
-                Files.move(target, displaced, StandardCopyOption.REPLACE_EXISTING)
+                displaced.ensureParentDirectories()
+                target.moveTo(displaced, overwrite = true)
             }
         }
     }
 
     private fun copyRecursive(source: Path?, target: Path?) {
-        if (source == null || target == null || !Files.exists(source)) {
+        if (source == null || target == null || !source.exists()) {
             return
         }
-        if (Files.isRegularFile(source)) {
-            Files.createDirectories(target.parent)
-            Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING)
+        if (source.isRegularFile()) {
+            target.ensureParentDirectories()
+            source.copyTo(target, overwrite = true)
             return
         }
-        Files.walk(source).use { stream ->
-            stream.sorted(Comparator.naturalOrder()).forEach { path ->
-                val relative = source.relativize(path)
-                val destination = target.resolve(relative).normalize()
-                if (Files.isDirectory(path)) {
-                    Files.createDirectories(destination)
-                } else if (Files.isRegularFile(path)) {
-                    Files.createDirectories(destination.parent)
-                    Files.copy(path, destination, StandardCopyOption.REPLACE_EXISTING)
-                }
-            }
-        }
+        source.copyTreeTo(target, replaceExisting = true)
     }
 
     private fun isPackRecordPath(relative: String): Boolean {

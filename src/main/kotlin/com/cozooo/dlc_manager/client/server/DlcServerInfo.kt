@@ -1,17 +1,17 @@
 package com.cozooo.dlc_manager.client.server
 
-class DlcServerInfo {
-    @JvmField var baseVersion: String? = null
-    @JvmField var dlcVersion: String? = null
-    @JvmField var mcVersion: String? = null
-    @JvmField var loaderName: String? = null
-    @JvmField var items: List<DlcServerItem> = emptyList()
-    @JvmField var presets: List<DlcServerPresetItem> = emptyList()
-    @JvmField var redirects: List<DlcServerRedirectItem> = emptyList()
-    @JvmField var remoteMissing: Int = 0
-    @JvmField var requiredMissing: Int = 0
-    @JvmField var hasRequired: Boolean = false
-    @JvmField var hasTaczMod: Boolean = false
-    @JvmField var modpackUrl: String? = null
-    @JvmField var updateGitRepo: String? = null
-}
+data class DlcServerInfo @JvmOverloads constructor(
+    @JvmField val baseVersion: String? = null,
+    @JvmField val dlcVersion: String? = null,
+    @JvmField val mcVersion: String? = null,
+    @JvmField val loaderName: String? = null,
+    @JvmField val items: List<DlcServerItem> = emptyList(),
+    @JvmField val presets: List<DlcServerPresetItem> = emptyList(),
+    @JvmField val redirects: List<DlcServerRedirectItem> = emptyList(),
+    @JvmField val remoteMissing: Int = 0,
+    @JvmField val requiredMissing: Int = 0,
+    @JvmField val hasRequired: Boolean = false,
+    @JvmField val hasTaczMod: Boolean = false,
+    @JvmField val modpackUrl: String? = null,
+    @JvmField val updateGitRepo: String? = null,
+)

@@ -1,10 +1,10 @@
 package com.cozooo.dlc_manager.client.notice;
 
+import com.cozooo.dclanguage.DcObject;
 import com.cozooo.dlc_manager.core.DlcConfig;
 import com.cozooo.dlc_manager.core.DlcDcConfigIO;
 import com.cozooo.dlc_manager.platform.PlatformServices;
 import com.cozooo.dlc_manager.test.TestPlatformProvider;
-import com.google.gson.JsonObject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -98,8 +98,8 @@ class DlcNoticeStateStoreTest {
     }
 
     private void writeVersion(String version) {
-        JsonObject obj = new JsonObject();
-        obj.addProperty("version", version);
+        DcObject obj = new DcObject();
+        obj.put("version", version);
         Path versionPath = tempDir.resolve("config").resolve("dlc_manager").resolve("version.dc");
         assertTrue(DlcDcConfigIO.write(versionPath, obj, DlcDcConfigIO.Layout.GENERIC));
     }

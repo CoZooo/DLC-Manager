@@ -1,11 +1,23 @@
 package com.cozooo.dlc_manager.client.pack
 
 import com.cozooo.dlc_manager.client.core.DlcZipUtil
+import com.cozooo.dlc_manager.client.remote.DlcRemoteLoader
+import com.cozooo.dlc_manager.core.DlcType
 import java.io.IOException
-import java.nio.file.Files
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Path
-import java.util.Locale
+import java.nio.file.StandardCopyOption
 import java.util.zip.ZipFile
+import kotlin.io.path.copyTo
+import kotlin.io.path.createDirectories
+import kotlin.io.path.createTempFile
+import kotlin.io.path.deleteIfExists
+import kotlin.io.path.isDirectory
+import kotlin.io.path.isRegularFile
+import kotlin.io.path.moveTo
+import kotlin.io.path.name
+import kotlin.io.path.outputStream
+import kotlin.io.path.useDirectoryEntries
 
 object DlcPackArchive {
     private val METADATA_PATHS = arrayOf(
@@ -28,26 +40,49 @@ object DlcPackArchive {
 
     @JvmStatic
     fun isArchiveFileName(name: String?): Boolean {
-        val normalized = name?.lowercase(Locale.ROOT) ?: return false
+        val normalized = name?.lowercase() ?: return false
         return normalized.endsWith(".zip") || normalized.endsWith(".mrpack")
+    }
+
+    @JvmStatic
+    @Throws(IOException::class)
+    fun importArchive(source: Path, directory: Path, canceled: () -> Boolean): Path? {
+        if (canceled()) return null
+        val name = source.fileName?.toString() ?: "pack.zip"
+        val target = directory.createDirectories().resolve(if (isArchiveFileName(name)) name else "$name.zip")
+        if (source.toAbsolutePath().normalize() == target.toAbsolutePath().normalize()) return target
+        val staged = createTempFile(directory, ".import-", ".part")
+        try {
+            source.copyTo(staged, overwrite = true)
+            if (canceled()) return null
+            return try {
+                staged.moveTo(target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } catch (_: AtomicMoveNotSupportedException) {
+                staged.moveTo(target, overwrite = true)
+            }
+        } finally {
+            staged.deleteIfExists()
+        }
     }
 
     @JvmStatic @Throws(IOException::class)
     fun findArchives(dlcRoot: Path): List<Path> {
-        val archives = LinkedHashSet<Path>()
-        val shadowed = HashSet<Path>()
-        for (entry in com.cozooo.dlc_manager.client.remote.DlcRemoteLoader.load(dlcRoot)) {
-            if (entry.getType() != com.cozooo.dlc_manager.core.DlcType.DLC_PACK) continue
-            val preferred = entry.getTargetPath()
-            if (preferred != null && Files.isRegularFile(preferred)) archives.add(preferred.toAbsolutePath().normalize())
-            val downloaded = entry.resolveTargetPath(entry.getFileNameHint())
-            if (downloaded != null && Files.isRegularFile(downloaded)) shadowed.add(dlcRoot.resolve("pack").resolve(downloaded.fileName).toAbsolutePath().normalize())
-        }
         val local = dlcRoot.resolve("pack")
-        if (Files.isDirectory(local)) {
-            Files.list(local).use { paths ->
-                paths.filter(Files::isRegularFile).filter { isArchiveFileName(it.fileName.toString()) }
-                    .map { it.toAbsolutePath().normalize() }.filter { it !in shadowed }.forEach { archives.add(it) }
+        val archives = mutableSetOf<Path>()
+        val shadowed = mutableSetOf<Path>()
+        for (entry in DlcRemoteLoader.load(dlcRoot)) {
+            if (entry.type != DlcType.DLC_PACK) continue
+            entry.getTargetPath()?.takeIf { it.isRegularFile() }?.let { archives.add(it.toAbsolutePath().normalize()) }
+            entry.resolveTargetPath(entry.fileNameHint)?.takeIf { it.isRegularFile() }?.let {
+                shadowed.add(local.resolve(it.fileName).toAbsolutePath().normalize())
+            }
+        }
+        if (local.isDirectory()) {
+            local.useDirectoryEntries { paths ->
+                paths.filter { isArchiveFileName(it.name) && it.isRegularFile() }
+                    .map { it.toAbsolutePath().normalize() }
+                    .filterNot { it in shadowed }
+                    .toCollection(archives)
             }
         }
         return archives.sorted()
@@ -56,7 +91,7 @@ object DlcPackArchive {
     @JvmStatic
     @Throws(IOException::class)
     fun extractToStaging(zipPath: Path?, dlcRoot: Path?): ExtractResult {
-        if (zipPath == null || !Files.isRegularFile(zipPath)) {
+        if (zipPath == null || !zipPath.isRegularFile()) {
             throw IOException("DLC Pack archive is not a file")
         }
         if (dlcRoot == null) {
@@ -80,8 +115,9 @@ object DlcPackArchive {
 
     @JvmStatic
     @Throws(IOException::class)
-    fun extractPreviewToStaging(zipPath: Path?, dlcRoot: Path?): ExtractResult {
-        if (zipPath == null || !Files.isRegularFile(zipPath) || dlcRoot == null) {
+    @JvmOverloads
+    fun extractPreviewToStaging(zipPath: Path?, dlcRoot: Path?, includeManifests: Boolean = false): ExtractResult {
+        if (zipPath == null || !zipPath.isRegularFile() || dlcRoot == null) {
             throw IOException("DLC Pack archive or root is not available")
         }
         val staging = DlcZipUtil.createUniqueDir(dlcRoot.resolve("tmp").resolve("_staging"), "preview")
@@ -89,15 +125,21 @@ object DlcPackArchive {
         val manifests = LinkedHashSet<String>()
         try {
             DlcZipUtil.extractZip(zipPath, staging) { name ->
-                val parts = name.split('/')
-                if (parts.size > 1 && parts[0] == "overrides") overrides.add("overrides")
-                if (parts.size > 2 && parts[1] == "overrides") overrides.add("${parts[0]}/overrides")
-                if (isManifestEntry(name)) manifests.add(name)
-                isPreviewEntry(name)
+                val start = name.indexOf('/') + 1
+                if (name.startsWith("overrides/")) overrides.add("overrides")
+                if (start > 0 && name.startsWith("overrides/", start)) overrides.add(name.take(start + "overrides".length))
+                when (name.substring(start)) {
+                    "manifest.json", "modrinth.index.json" -> {
+                        manifests.add(name)
+                        includeManifests
+                    }
+                    in PREVIEW_PATHS -> true
+                    else -> name in PREVIEW_PATHS
+                }
             }
             for (dir in overrides) {
                 val target = staging.resolve(dir).normalize()
-                if (target.startsWith(staging)) Files.createDirectories(target)
+                if (target.startsWith(staging)) target.createDirectories()
             }
             return ExtractResult(staging, manifests.toSet())
         } catch (error: Throwable) {
@@ -105,18 +147,6 @@ object DlcPackArchive {
             if (error is IOException) throw error
             throw IOException("Failed to inspect DLC Pack archive: $zipPath", error)
         }
-    }
-
-    private fun isManifestEntry(name: String): Boolean {
-        val slash = name.indexOf('/')
-        val manifest = if (slash > 0) name.substring(slash + 1) else name
-        return manifest == "manifest.json" || manifest == "modrinth.index.json"
-    }
-
-    private fun isPreviewEntry(name: String): Boolean {
-        if (name in PREVIEW_PATHS) return true
-        val slash = name.indexOf('/')
-        return slash > 0 && name.substring(slash + 1) in PREVIEW_PATHS
     }
 
     private fun readIdentifier(zipPath: Path): String? {
@@ -127,10 +157,10 @@ object DlcPackArchive {
                     if (entry.isDirectory) {
                         continue
                     }
-                    val metadata = Files.createTempFile("dlc-pack-", ".dc")
+                    val metadata = createTempFile("dlc-pack-", ".dc")
                     try {
                         zip.getInputStream(entry).use { input ->
-                            Files.newOutputStream(metadata).use { output -> input.copyTo(output) }
+                            metadata.outputStream().use { output -> input.copyTo(output) }
                         }
                         val parsed = DlcPackMetadata.read(metadata)
                         if (parsed.valid && parsed.metadata != null) {
@@ -138,7 +168,7 @@ object DlcPackArchive {
                         }
                     } finally {
                         try {
-                            Files.deleteIfExists(metadata)
+                            metadata.deleteIfExists()
                         } catch (_: IOException) {
                         }
                     }
@@ -150,22 +180,15 @@ object DlcPackArchive {
         }
     }
 
-    private fun metadataEntryCandidates(zip: ZipFile): List<String> {
-        val names = LinkedHashSet<String>()
-        for (path in METADATA_PATHS) {
-            names.add(path)
-        }
-        val firstLevelDirs = zip.entries().asSequence()
+    private fun metadataEntryCandidates(zip: ZipFile): Sequence<String> = sequence {
+        yieldAll(METADATA_PATHS.asList())
+        val directories = zip.entries().asSequence()
             .mapNotNull { firstSegment(it.name) }
             .distinct()
-            .sortedBy { it.lowercase(Locale.ROOT) }
-            .toList()
-        for (dir in firstLevelDirs) {
-            for (path in METADATA_PATHS) {
-                names.add("$dir/$path")
-            }
+            .sortedBy { it.lowercase() }
+        for (dir in directories) {
+            for (path in METADATA_PATHS) yield("$dir/$path")
         }
-        return names.toList()
     }
 
     private fun firstSegment(name: String?): String? {

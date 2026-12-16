@@ -17,6 +17,7 @@ abstract class DlcSettingsScreen(page: DlcUiPage, parent: Screen?, title: Compon
     private lateinit var list: Element
     private lateinit var noResults: Element
     private var emptyResults = false
+    private var searchEntries = emptyList<DlcUiAsyncSearch.Entry<String>>()
     private val optionRows = linkedMapOf<String, OptionRow>()
     private val categoryButtons = linkedMapOf<String, DlcUiButton>()
     private class OptionRow(val value: DlcConfigValue, val row: Element, val control: Element, val label: String, val comment: String?) {
@@ -28,7 +29,7 @@ abstract class DlcSettingsScreen(page: DlcUiPage, parent: Screen?, title: Compon
     init { captureValues() }
     protected fun captureValues() {
         original.clear(); drafts.clear(); errors.clear()
-        categories.values.flatten().forEach { original[it.name] = it.stringValue }
+        for (options in categories.values) for (value in options) original[value.name] = value.stringValue
         drafts.putAll(original)
     }
     override fun buildPage() {
@@ -45,7 +46,8 @@ abstract class DlcSettingsScreen(page: DlcUiPage, parent: Screen?, title: Compon
         input(workspace, tr("dlc_manager.ui.search_settings"), query, "search") { query = it; renderOptions() }
         list = node(workspace, "div", "settings-list")
         optionRows.clear()
-        categories.values.flatten().forEach { createOption(it) }
+        for (options in categories.values) options.forEach(::createOption)
+        searchEntries = optionRows.values.map { DlcUiAsyncSearch.Entry(it.value.name, it.label, it.value.name, it.comment) }
         noResults = text(list, tr("dlc_manager.ui.no_results"), "empty-state")
         emptyResults = true
         renderOptions()
@@ -62,10 +64,9 @@ abstract class DlcSettingsScreen(page: DlcUiPage, parent: Screen?, title: Compon
         renderOptions(++categoryTransitionRevision)
     }
     private fun renderOptions(transitionRevision: Long = -1L) {
-        val entries = optionRows.values.map { DlcUiAsyncSearch.Entry(it.value.name, it.label, it.value.name, it.comment) }
         list.setAttribute("aria-busy", "true")
         list.getStyle().setProperty("pointer-events", "none")
-        filterAsync(query, entries) { matches ->
+        filterAsync(query, if (query.isBlank()) emptyList() else searchEntries) { matches ->
             if (transitionRevision == categoryTransitionRevision && query.isBlank()) {
                 captureUiChange(list)
                 list.scrollTop = 0.0

@@ -8,7 +8,7 @@ plugins {
 }
 
 group = "com.cozooo"
-version = "0.1.1"
+version = "0.2.0"
 
 repositories {
     mavenCentral()
@@ -30,7 +30,6 @@ tasks.withType<JavaCompile>().configureEach {
 }
 
 dependencies {
-    api("com.google.code.gson:gson:2.10.1")
     testImplementation("org.junit.jupiter:junit-jupiter:5.10.3")
     testImplementation(kotlin("stdlib"))
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
@@ -49,8 +48,6 @@ tasks.withType<AbstractArchiveTask>().configureEach {
 
 tasks.withType<org.gradle.jvm.tasks.Jar>().configureEach {
     from("LICENSE") { into("META-INF") }
-    from("THIRD_PARTY_NOTICES.md") { into("META-INF/dclanguage") }
-    from("licenses") { into("META-INF/dclanguage/licenses") }
 }
 
 tasks.named<Jar>("sourcesJar") {

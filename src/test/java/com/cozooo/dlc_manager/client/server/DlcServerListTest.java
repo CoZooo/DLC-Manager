@@ -1,10 +1,10 @@
 package com.cozooo.dlc_manager.client.server;
 
+import com.cozooo.dclanguage.DcArray;
+import com.cozooo.dclanguage.DcObject;
 import com.cozooo.dlc_manager.core.DlcConfig;
 import com.cozooo.dlc_manager.core.DlcDcConfigIO;
 import com.cozooo.dlc_manager.platform.PlatformServices;
-import com.google.gson.JsonArray;
-import com.google.gson.JsonObject;
 import com.cozooo.dlc_manager.test.TestPlatformProvider;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -76,15 +76,15 @@ class DlcServerListTest {
     void migratesLegacyServerListIntoUserStore() throws Exception {
         Path legacy = tempDir.resolve("config").resolve("dlc_manager").resolve("servers.dc");
         Files.createDirectories(legacy.getParent());
-        JsonObject server = new JsonObject();
-        server.addProperty("name", "Old");
-        server.addProperty("host", "legacy");
-        server.addProperty("port", 25565);
-        JsonArray servers = new JsonArray();
+        DcObject server = new DcObject();
+        server.put("name", "Old");
+        server.put("host", "legacy");
+        server.put("port", 25565);
+        DcArray servers = new DcArray();
         servers.add(server);
-        JsonObject data = new JsonObject();
-        data.add("servers", servers);
-        data.addProperty("lastSelected", "legacy:25565");
+        DcObject data = new DcObject();
+        data.put("servers", servers);
+        data.put("lastSelected", "legacy:25565");
         assertTrue(DlcDcConfigIO.write(legacy, data, DlcDcConfigIO.Layout.GENERIC));
 
         DlcServerList.load();
@@ -125,10 +125,10 @@ class DlcServerListTest {
         DlcServerList.setEntries(List.of(entry));
         DlcServerList.save();
 
-        JsonObject root = DlcDcConfigIO.read(DlcServerList.storePath(), DlcDcConfigIO.Layout.GENERIC);
-        JsonArray packs = DlcDcConfigIO.getArrayIgnoreCase(root, "packs");
+        DcObject root = DlcDcConfigIO.read(DlcServerList.storePath(), DlcDcConfigIO.Layout.GENERIC);
+        DcArray packs = DlcDcConfigIO.getArrayIgnoreCase(root, "packs");
         assertEquals(1, packs.size());
-        String id = DlcDcConfigIO.getStringIgnoreCase(packs.get(0).getAsJsonObject(), "id");
+        String id = DlcDcConfigIO.getStringIgnoreCase(packs.get(0).asObject(), "id");
         assertEquals("pack:pack-a", id);
         assertFalse(id.contains("@"));
     }

@@ -1,16 +1,13 @@
 package com.cozooo.dclanguage;
 
-import com.google.gson.JsonElement;
 import static com.cozooo.dclanguage.generated.DcGeneratedSyntax.*;
 import static com.cozooo.dclanguage.DcSyntaxRuntime.*;
-import com.google.gson.JsonObject;
-import com.google.gson.JsonPrimitive;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.HashSet;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.stream.Collectors;
@@ -21,12 +18,15 @@ class DcWriterEngine {
     private final String newline;
     private final Map<List<String>, DcParser.Binding> values = new LinkedHashMap<>();
     private final List<Edit> edits = new ArrayList<>();
-    private final Map<List<String>, JsonElement> originals = new LinkedHashMap<>();
-    private final Map<List<String>, JsonElement> updated = new LinkedHashMap<>();
+    private final Map<List<String>, DcValue> originals = new LinkedHashMap<>();
+    private final Map<List<String>, DcValue> updated = new LinkedHashMap<>();
     private final Set<DcParser.Binding> deleted = new HashSet<>();
-    private final Map<List<String>, Map<String, JsonElement>> additions = new LinkedHashMap<>();
+    private final Map<List<String>, Map<String, DcValue>> additions = new LinkedHashMap<>();
     private final Set<List<String>> forcedSections = new HashSet<>();
-    private final Map<List<String>, JsonObject> sectionAdditions = new LinkedHashMap<>();
+    private final Map<List<String>, DcObject> sectionAdditions = new LinkedHashMap<>();
+    private final Map<List<String>, List<String>> activeRenames = new LinkedHashMap<>();
+    private final Map<List<String>, List<String>> renamedTo = new LinkedHashMap<>();
+    private final Map<List<String>, String> renamedBindings = new LinkedHashMap<>();
 
     protected DcWriterEngine(DcDocument document) {
         this.document = document;
@@ -39,48 +39,99 @@ class DcWriterEngine {
             if (binding.kind() == DcParser.Kind.SECTION) continue;
             values.put(binding.path(), binding);
             try {
-                JsonElement original = binding.kind() == DcParser.Kind.ENTRY ? new JsonObject()
+                DcValue original = binding.kind() == DcParser.Kind.ENTRY ? new DcObject()
                     : DcParser.parse("value " + TOKEN_ASSIGNMENT + " " + text.substring(binding.valueStart(), binding.valueEnd())).root().get("value");
                 originals.put(binding.path(), original);
                 updated.put(binding.path(), original.deepCopy());
             } catch (DcParseException exception) { throw new IllegalStateException("Cannot read recorded value", exception); }
         }
+        initRenames();
+    }
+
+    private void initRenames() {
+        for (var entry : document.renamedFrom.entrySet()) {
+            List<String> newPath = entry.getKey();
+            List<String> oldPath = entry.getValue();
+            if (newPath.isEmpty() || oldPath.isEmpty()) continue;
+            if (!parentPath(newPath).equals(parentPath(oldPath))) continue;
+            DcParser.Binding binding = values.get(oldPath);
+            if (binding == null || binding.keyStart() < 0 || binding.keyEnd() < binding.keyStart()) continue;
+            if (hasChildBindings(oldPath) || touchesForcedSection(newPath) || touchesForcedSection(oldPath)) continue;
+            if (DcDocument.valueAt(document.original, oldPath) == null) continue;
+            if (DcDocument.valueAt(document.root(), newPath) == null) continue;
+            if (DcDocument.valueAt(document.root(), oldPath) != null) continue;
+            if (renamedTo.containsKey(oldPath)) continue;
+            activeRenames.put(newPath, oldPath);
+            renamedTo.put(oldPath, newPath);
+        }
+    }
+
+    private boolean hasChildBindings(List<String> path) {
+        for (DcParser.Binding binding : document.source.bindings()) {
+            if (binding.path().size() > path.size() && startsWith(binding.path(), path)) return true;
+        }
+        return false;
+    }
+
+    private boolean touchesForcedSection(List<String> path) {
+        for (List<String> section : forcedSections) {
+            if (startsWith(section, path) || startsWith(path, section)) return true;
+        }
+        return false;
     }
 
     static String preserve(DcDocument document) {
-        if (document.sectionPaths.isEmpty() && DcValues.same(document.original, document.root())) return document.source.text();
+        if (document.sectionPaths.isEmpty() && document.renamedFrom.isEmpty() && DcValues.same(document.original, document.root())) {
+            return document.source.text();
+        }
         DcWriterEngine writer = new DcWriterEngine(document);
-        if (DcValues.same(document.original, document.root()) && writer.forcedSections.isEmpty()) return document.source.text();
+        if (writer.forcedSections.isEmpty() && writer.activeRenames.isEmpty() && DcValues.same(document.original, document.root())) {
+            return document.source.text();
+        }
         writer.compare(List.of(), document.original, document.root());
         return writer.apply();
     }
 
-    private void compare(List<String> path, JsonElement previous, JsonElement current) {
+    private void compare(List<String> path, DcValue previous, DcValue current) {
         if (forcedSections.contains(path)) {
             remove(path);
-            sectionAdditions.put(path, current.getAsJsonObject().deepCopy());
+            sectionAdditions.put(path, current.asObject().deepCopy());
             return;
         }
         boolean requestedBelow = forcedSections.stream().anyMatch(section -> startsWith(section, path));
-        if (DcValues.same(previous, current) && !requestedBelow) return;
+        boolean renamesBelow = activeRenames.keySet().stream().anyMatch(renamed -> startsWith(renamed, path))
+            || renamedTo.keySet().stream().anyMatch(renamed -> startsWith(renamed, path));
+        if (DcValues.same(previous, current) && !requestedBelow && !renamesBelow) return;
         if (previous == null) {
-            if (requestedBelow && current.isJsonObject()) {
-                for (var entry : current.getAsJsonObject().entrySet()) compare(DcParser.append(path, entry.getKey()), null, entry.getValue());
+            if (requestedBelow && current instanceof DcObject obj) {
+                for (var entry : obj.entrySet()) compare(DcParser.append(path, entry.getKey()), null, entry.getValue());
             } else add(path, current);
             return;
         }
         if (current == null) { remove(path); return; }
-        if (requestedBelow && !previous.isJsonObject() && current.isJsonObject()) {
+        if (requestedBelow && !previous.isObject() && current instanceof DcObject obj) {
             remove(path);
-            for (var entry : current.getAsJsonObject().entrySet()) compare(DcParser.append(path, entry.getKey()), null, entry.getValue());
+            for (var entry : obj.entrySet()) compare(DcParser.append(path, entry.getKey()), null, entry.getValue());
             return;
         }
-        if (previous.isJsonObject() && current.isJsonObject()) {
-            for (var entry : previous.getAsJsonObject().entrySet()) {
-                compare(DcParser.append(path, entry.getKey()), entry.getValue(), current.getAsJsonObject().get(entry.getKey()));
+        if (previous instanceof DcObject prevObj && current instanceof DcObject currObj) {
+            for (var entry : prevObj.entrySet()) {
+                List<String> childPath = DcParser.append(path, entry.getKey());
+                if (renamedTo.containsKey(childPath)) continue;
+                compare(childPath, entry.getValue(), currObj.get(entry.getKey()));
             }
-            for (var entry : current.getAsJsonObject().entrySet()) {
-                if (!previous.getAsJsonObject().has(entry.getKey())) compare(DcParser.append(path, entry.getKey()), null, entry.getValue());
+            for (var entry : currObj.entrySet()) {
+                List<String> childPath = DcParser.append(path, entry.getKey());
+                List<String> origin = activeRenames.get(childPath);
+                if (origin != null) {
+                    renamedBindings.put(origin, entry.getKey());
+                    if (!DcValues.same(originals.get(origin), entry.getValue())) {
+                        updated.put(origin, entry.getValue().deepCopy());
+                        removeBindings(origin, false);
+                    }
+                    continue;
+                }
+                if (!prevObj.has(entry.getKey())) compare(childPath, null, entry.getValue());
             }
             return;
         }
@@ -116,7 +167,7 @@ class DcWriterEngine {
         }
     }
 
-    private void add(List<String> path, JsonElement value) {
+    private void add(List<String> path, DcValue value) {
         List<String> owner = owner(path, false);
         if (owner != null) { updateOwned(owner, path, value); return; }
         List<String> parent = path.subList(0, path.size() - 1);
@@ -129,10 +180,10 @@ class DcWriterEngine {
             List<String> candidate = entry.getKey();
             if (candidate.size() >= path.size() || !startsWith(path, candidate) || deleted.contains(values.get(candidate))) continue;
             List<String> relative = path.subList(candidate.size(), path.size());
-            JsonElement value = entry.getValue();
-            if (!value.isJsonObject()) continue;
+            DcValue value = entry.getValue();
+            if (!(value instanceof DcObject objectValue)) continue;
             if (existing) {
-                if (DcDocument.valueAt(value.getAsJsonObject(), relative) == null) continue;
+                if (DcDocument.valueAt(objectValue, relative) == null) continue;
             } else {
                 List<String> parent = path.subList(0, path.size() - 1);
                 boolean hasSection = document.source.sections().keySet().stream()
@@ -144,34 +195,52 @@ class DcWriterEngine {
         return owner;
     }
 
-    private void updateOwned(List<String> owner, List<String> path, JsonElement value) {
-        JsonObject object = updated.get(owner).getAsJsonObject();
+    private void updateOwned(List<String> owner, List<String> path, DcValue value) {
+        DcObject object = updated.get(owner).asObject();
         for (int i = owner.size(); i < path.size() - 1; i++) {
             String name = path.get(i);
-            if (!object.has(name)) object.add(name, new JsonObject());
-            object = object.getAsJsonObject(name);
+            if (!object.has(name)) object.put(name, new DcObject());
+            object = object.getObject(name);
         }
         if (value == null) object.remove(last(path));
-        else object.add(last(path), value.deepCopy());
+        else object.put(last(path), value.deepCopy());
     }
 
     private void replaceValues() {
         for (var entry : updated.entrySet()) {
-            DcParser.Binding binding = values.get(entry.getKey());
-            if (deleted.contains(binding) || DcValues.same(originals.get(entry.getKey()), entry.getValue())) continue;
-            JsonElement current = entry.getValue();
+            List<String> path = entry.getKey();
+            DcParser.Binding binding = values.get(path);
+            if (deleted.contains(binding)) continue;
+            String renamedKey = renamedBindings.get(path);
+            boolean valueChanged = !DcValues.same(originals.get(path), entry.getValue());
+            if (renamedKey == null && !valueChanged) continue;
+            DcValue current = entry.getValue();
             if (binding.kind() == DcParser.Kind.VALUE) {
-                String raw = text.substring(binding.valueStart(), binding.valueEnd());
-                String value = formatValue(current, raw);
-                String comments = retainedComments(raw, binding.indent());
                 int start = binding.start() == 0 && text.startsWith("\uFEFF") ? 1 : binding.start();
-                edits.add(new Edit(start, binding.valueEnd(), comments + text.substring(start, binding.valueStart()) + value));
+                if (!valueChanged) {
+                    edits.add(new Edit(binding.keyStart(), binding.keyEnd(), formatKey(renamedKey)));
+                } else {
+                    String raw = text.substring(binding.valueStart(), binding.valueEnd());
+                    String value = formatValue(current, raw);
+                    String comments = retainedComments(raw, binding.indent());
+                    String head = renamedKey == null
+                        ? text.substring(start, binding.valueStart())
+                        : text.substring(start, binding.keyStart())
+                            + formatKey(renamedKey)
+                            + text.substring(binding.keyEnd(), binding.valueStart());
+                    edits.add(new Edit(start, binding.valueEnd(), comments + head + value));
+                }
             } else {
-                String replacement = binding.indent() + formatKey(last(binding.path())) + " " + TOKEN_ASSIGNMENT + " " + formatValue(current, "");
-                int end = binding.commentStart() < 0 ? contentEnd(binding.end()) : binding.commentStart();
-                if (binding.commentStart() >= 0) replacement += " ";
-                int start = binding.start() == 0 && text.startsWith("\uFEFF") ? 1 : binding.start();
-                edits.add(new Edit(start, end, replacement));
+                String keyText = formatKey(renamedKey != null ? renamedKey : last(binding.path()));
+                if (!valueChanged && current instanceof DcObject obj && obj.isEmpty()) {
+                    edits.add(new Edit(binding.keyStart(), binding.keyEnd(), keyText));
+                } else {
+                    String replacement = binding.indent() + keyText + " " + TOKEN_ASSIGNMENT + " " + formatValue(current, "");
+                    int end = binding.commentStart() < 0 ? contentEnd(binding.end()) : binding.commentStart();
+                    if (binding.commentStart() >= 0) replacement += " ";
+                    int start = binding.start() == 0 && text.startsWith("\uFEFF") ? 1 : binding.start();
+                    edits.add(new Edit(start, end, replacement));
+                }
             }
         }
     }
@@ -271,13 +340,13 @@ class DcWriterEngine {
         return comments.toString();
     }
 
-    static String normalize(JsonObject root) {
+    static String normalize(DcObject root) {
         StringBuilder out = new StringBuilder();
         writeObject(out, root, List.of());
         return out.toString();
     }
 
-    private static void writeObject(StringBuilder out, JsonObject object, List<String> path) {
+    private static void writeObject(StringBuilder out, DcObject object, List<String> path) {
         boolean qualified = policy("allowDottedCategories");
         String indent = sectionIndent(path);
         if (!path.isEmpty()) {
@@ -286,53 +355,57 @@ class DcWriterEngine {
             out.append(indent).append(TOKEN_CATEGORY_OPEN).append(header).append(TOKEN_CATEGORY_CLOSE).append('\n');
         }
         for (var entry : object.entrySet()) {
-            if (!entry.getValue().isJsonObject()) {
+            if (!entry.getValue().isObject()) {
                 out.append(indent).append(formatKey(entry.getKey())).append(" ").append(TOKEN_ASSIGNMENT).append(" ")
                     .append(formatValue(entry.getValue(), "")).append('\n');
             }
         }
         for (var entry : object.entrySet()) {
-            if (entry.getValue().isJsonObject()) writeObject(out, entry.getValue().getAsJsonObject(), DcParser.append(path, entry.getKey()));
+            if (entry.getValue() instanceof DcObject child) writeObject(out, child, DcParser.append(path, entry.getKey()));
         }
     }
 
-    static String formatValue(JsonElement value, String original) {
-        if (value == null || value.isJsonNull()) { requireType("null"); return NULL_LITERAL; }
-        if (value.isJsonPrimitive()) {
-            JsonPrimitive primitive = value.getAsJsonPrimitive();
-            if (primitive.isBoolean()) { requireType("boolean"); return primitive.getAsBoolean() ? TRUE_LITERAL : FALSE_LITERAL; }
-            if (primitive.isNumber()) {
-                requireType("number");
-                String number = primitive.toString();
-                if (!number.matches(NUMBER_PATTERN)) throw new IllegalStateException("Number does not match the generated number rule");
-                return number;
-            }
-            requireType("string");
-            return DcSyntaxRuntime.quote(primitive.getAsString(), original);
+    static String formatValue(DcValue value, String original) {
+        if (value == null || value.isNull()) { requireType("null"); return NULL_LITERAL; }
+        if (value instanceof DcBoolean bool) { requireType("boolean"); return bool.value() ? TRUE_LITERAL : FALSE_LITERAL; }
+        if (value instanceof DcNumber num) {
+            requireType("number");
+            String number = num.raw();
+            if (!number.matches(NUMBER_PATTERN)) number = num.value().toString();
+            if (!number.matches(NUMBER_PATTERN)) throw new IllegalStateException("Number does not match the generated number rule");
+            return number;
         }
-        if (value.isJsonArray()) {
+        if (value instanceof DcString str) {
+            requireType("string");
+            return DcSyntaxRuntime.quote(str.value(), original);
+        }
+        if (value instanceof DcArray array) {
             requireType("array");
-            return value.getAsJsonArray().asList().stream().map(item -> formatValue(item, ""))
+            return array.asList().stream().map(item -> formatValue(item, ""))
                 .collect(Collectors.joining(TOKEN_ITEM_SEPARATOR + " ", TOKEN_ARRAY_OPEN, TOKEN_ARRAY_CLOSE));
         }
         requireType("object");
-        return value.getAsJsonObject().entrySet().stream()
+        return value.asObject().entrySet().stream()
             .map(entry -> quote(entry.getKey()) + TOKEN_OBJECT_SEPARATOR + " " + formatValue(entry.getValue(), ""))
             .collect(Collectors.joining(TOKEN_ITEM_SEPARATOR + " ", TOKEN_OBJECT_OPEN, TOKEN_OBJECT_CLOSE));
     }
+
     private static void requireType(String type) {
         if (!VALUE_TYPES.contains(type)) throw new IllegalStateException("Value type is disabled: " + type);
     }
+
     static String formatHeader(List<String> path) {
         if (path.isEmpty()) throw new IllegalArgumentException("A category header needs a path");
         StringBuilder header = new StringBuilder();
         appendHeaderPath(header, path, "\n");
         return header.substring(0, header.length() - 1);
     }
+
     private static String formatPath(List<String> path) { return path.stream().map(DcWriterEngine::formatKey).collect(Collectors.joining(TOKEN_CATEGORY_SEPARATOR)); }
     static String formatKey(String key) { return key.matches(BARE_KEY_PATTERN) ? key : quote(key); }
     private static String quote(String value) { return DcSyntaxRuntime.quote(value, ""); }
     private static String last(List<String> path) { return path.get(path.size() - 1); }
+    private static List<String> parentPath(List<String> path) { return path.subList(0, path.size() - 1); }
     private static boolean startsWith(List<String> path, List<String> prefix) { return path.size() >= prefix.size() && path.subList(0, prefix.size()).equals(prefix); }
     private record Edit(int start, int end, String value) { }
 }

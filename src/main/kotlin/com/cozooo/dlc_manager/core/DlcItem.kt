@@ -1,7 +1,7 @@
 package com.cozooo.dlc_manager.core
 
+import com.cozooo.dclanguage.DcObject
 import java.nio.file.Path
-import com.google.gson.JsonObject
 
 class DlcItem {
     private val idValue: String?
@@ -27,7 +27,7 @@ class DlcItem {
     private var groupDirectoryValue: Path? = null
     private var collectionIncludeIdentifiersValue: List<String> = emptyList()
     private var collectionIncludedItemsValue: List<DlcItem> = emptyList()
-    private var collectionRemoteEntriesValue: List<JsonObject> = emptyList()
+    private var collectionRemoteEntriesValue: List<DcObject> = emptyList()
     private var includedHiddenValue: Boolean = false
     private var redirectUrlValue: String? = null
     private var dirtyValue: Boolean = false
@@ -253,8 +253,8 @@ class DlcItem {
     fun setCollectionIncludeIdentifiers(value: List<String>?) { collectionIncludeIdentifiersValue = value ?: emptyList() }
     fun getCollectionIncludedItems(): List<DlcItem> = collectionIncludedItemsValue
     fun setCollectionIncludedItems(value: List<DlcItem>?) { collectionIncludedItemsValue = value ?: emptyList() }
-    fun getCollectionRemoteEntries(): List<JsonObject> = collectionRemoteEntriesValue
-    fun setCollectionRemoteEntries(value: List<JsonObject>?) { collectionRemoteEntriesValue = value ?: emptyList() }
+    fun getCollectionRemoteEntries(): List<DcObject> = collectionRemoteEntriesValue
+    fun setCollectionRemoteEntries(value: List<DcObject>?) { collectionRemoteEntriesValue = value ?: emptyList() }
     fun isIncludedHidden(): Boolean = includedHiddenValue
     fun setIncludedHidden(value: Boolean) { includedHiddenValue = value }
 

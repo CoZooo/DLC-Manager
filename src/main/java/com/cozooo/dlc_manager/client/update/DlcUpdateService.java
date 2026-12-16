@@ -32,16 +32,17 @@ import com.cozooo.dlc_manager.core.DlcFileMatch;
 import com.cozooo.dlc_manager.core.DlcResourceHistory;
 import com.cozooo.dlc_manager.client.required.DlcRequiredService;
 import com.cozooo.dlc_manager.core.DlcConfig;
+import com.cozooo.dclanguage.DcArray;
+import com.cozooo.dclanguage.DcNull;
+import com.cozooo.dclanguage.DcObject;
+import com.cozooo.dclanguage.DcString;
+import com.cozooo.dclanguage.DcValue;
 import com.cozooo.dlc_manager.core.DlcVersionUtil;
 import com.cozooo.dlc_manager.core.DlcRuntimeState;
 import com.cozooo.dlc_manager.core.DlcScanner;
 import com.cozooo.dlc_manager.core.DlcTmpPaths;
 import com.cozooo.dlc_manager.core.DlcType;
 import com.cozooo.dlc_manager.platform.PlatformServices;
-import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
-import com.google.gson.JsonElement;
-import com.google.gson.JsonObject;
 import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.net.URI;
@@ -63,7 +64,6 @@ import java.util.Map;
 import java.util.Set;
 
 public final class DlcUpdateService {
-    private static final Gson UPDATE_GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final String PLATFORM_CLIENT = "client";
     private static final String PLATFORM_SERVER = "server";
     private static final String PLATFORM_UNIVERSAL = "universal";
@@ -720,7 +720,10 @@ public final class DlcUpdateService {
         if (zipPath == null) {
             return ImportValidationResult.INVALID_PACKAGE;
         }
-        DlcUpdatePackage pkg = DlcUpdatePackage.fromZip(zipPath);
+        return validatePackage(DlcUpdatePackage.fromZip(zipPath));
+    }
+
+    private static ImportValidationResult validatePackage(DlcUpdatePackage pkg) {
         if (pkg == null || pkg.getManifest() == null || pkg.getManifest().getVersion() == null) {
             return ImportValidationResult.INVALID_PACKAGE;
         }
@@ -748,7 +751,33 @@ public final class DlcUpdateService {
         if (zipPath == null || !Files.exists(zipPath)) {
             return false;
         }
-        DlcUpdatePackage pkg = DlcUpdatePackage.fromZip(zipPath);
+        return storePackage(zipPath, DlcUpdatePackage.fromZip(zipPath));
+    }
+
+    public record LocalImport(ImportValidationResult validation, boolean imported) {}
+
+    public static LocalImport importLocalPackage(Path path) {
+        BasicFileAttributes before;
+        try {
+            before = Files.readAttributes(path, BasicFileAttributes.class);
+        } catch (IOException ignored) {
+            return new LocalImport(ImportValidationResult.INVALID_PACKAGE, false);
+        }
+        DlcUpdatePackage pkg = DlcUpdatePackage.fromZip(path);
+        ImportValidationResult validation = validatePackage(pkg);
+        try {
+            BasicFileAttributes after = Files.readAttributes(path, BasicFileAttributes.class);
+            if (before.size() != after.size() || !before.lastModifiedTime().equals(after.lastModifiedTime())
+                || !java.util.Objects.equals(before.fileKey(), after.fileKey())) {
+                return new LocalImport(ImportValidationResult.VALID, false);
+            }
+        } catch (IOException ignored) {
+            return new LocalImport(ImportValidationResult.VALID, false);
+        }
+        return new LocalImport(validation, validation.isValid() && storePackage(path, pkg));
+    }
+
+    private static boolean storePackage(Path zipPath, DlcUpdatePackage pkg) {
         if (pkg == null || pkg.getManifest() == null || pkg.getManifest().getVersion() == null) {
             return false;
         }
@@ -777,13 +806,13 @@ public final class DlcUpdateService {
             return;
         }
         try {
-            JsonObject obj = new JsonObject();
-            obj.addProperty("fromBase", span.fromBase);
-            obj.addProperty("fromDlc", span.fromDlc);
-            obj.addProperty("toBase", span.toBase);
-            obj.addProperty("toDlc", span.toDlc);
-            obj.addProperty("skippedAt", Instant.now().toString());
-            DlcUpdateSkipStore.writeSection(DlcUpdateSkipStore.SECTION_HOT_UPDATE, obj);
+            DcObject obj = new DcObject();
+            obj.put("fromBase", span.fromBase);
+            obj.put("fromDlc", span.fromDlc);
+            obj.put("toBase", span.toBase);
+            obj.put("toDlc", span.toDlc);
+            obj.put("skippedAt", Instant.now().toString());
+            DlcUpdateSkipStore.saveMarker(DlcUpdateSkipStore.SECTION_HOT_UPDATE, obj);
         } catch (Exception ignored) {
         }
     }
@@ -793,14 +822,14 @@ public final class DlcUpdateService {
         if (span == null) {
             return false;
         }
-        JsonObject obj = DlcUpdateSkipStore.readSection(DlcUpdateSkipStore.SECTION_HOT_UPDATE);
+        DcObject obj = DlcUpdateSkipStore.readSection(DlcUpdateSkipStore.SECTION_HOT_UPDATE);
         if (obj == null) {
             return false;
         }
-        String fromBase = safeVersion(readJsonString(obj, "fromBase"));
-        String fromDlc = safeVersion(readJsonString(obj, "fromDlc"));
-        String toBase = safeVersion(readJsonString(obj, "toBase"));
-        String toDlc = safeVersion(readJsonString(obj, "toDlc"));
+        String fromBase = safeVersion(DlcDcConfigIO.getStringIgnoreCase(obj, "fromBase"));
+        String fromDlc = safeVersion(DlcDcConfigIO.getStringIgnoreCase(obj, "fromDlc"));
+        String toBase = safeVersion(DlcDcConfigIO.getStringIgnoreCase(obj, "toBase"));
+        String toDlc = safeVersion(DlcDcConfigIO.getStringIgnoreCase(obj, "toDlc"));
         return span.fromBase.equals(fromBase)
             && span.fromDlc.equals(fromDlc)
             && span.toBase.equals(toBase)
@@ -1671,19 +1700,19 @@ public final class DlcUpdateService {
         return normalized;
     }
 
-    private static List<String> readStringArray(JsonElement element) {
+    private static List<String> readStringArray(DcValue element) {
         List<String> values = new ArrayList<>();
-        if (element == null || element.isJsonNull()) {
+        if (element == null || element.isNull()) {
             return values;
         }
-        if (element.isJsonPrimitive()) {
-            values.add(element.getAsString());
+        if (element.isScalar()) {
+            values.add(element.asString());
             return values;
         }
-        if (element.isJsonArray()) {
-            for (JsonElement child : element.getAsJsonArray()) {
-                if (child != null && !child.isJsonNull() && child.isJsonPrimitive()) {
-                    values.add(child.getAsString());
+        if (element instanceof DcArray array) {
+            for (DcValue child : array) {
+                if (child != null && !child.isNull() && child.isScalar()) {
+                    values.add(child.asString());
                 }
             }
         }
@@ -1786,49 +1815,49 @@ public final class DlcUpdateService {
         if (configPath == null || update == null) {
             return;
         }
-        JsonObject obj = readJson(configPath);
+        DcObject obj = readDc(configPath);
         if (obj == null) {
             return;
         }
         if (update.getCurseforge() != null && !update.getCurseforge().isBlank()) {
-            obj.addProperty("curseforge_fileid", update.getCurseforge());
+            obj.put("curseforge_fileid", update.getCurseforge());
         }
         if (update.getModrinth() != null && !update.getModrinth().isBlank()) {
-            obj.addProperty("modrinth_versionid", update.getModrinth());
+            obj.put("modrinth_versionid", update.getModrinth());
         }
         applyEntryFieldUpdates(obj, update, FieldUpdateMode.NORMAL);
-        writeJson(configPath, obj);
+        writeDc(configPath, obj);
     }
 
     private static void updateRequiredConfigFields(Path configPath, DlcUpdateManifest.UpdateEntry update) {
         if (configPath == null || update == null) {
             return;
         }
-        JsonObject obj = readJson(configPath);
+        DcObject obj = readDc(configPath);
         if (obj == null) {
             return;
         }
         if (update.getCurseforge() != null && !update.getCurseforge().isBlank()) {
-            obj.addProperty("curseforge_fileid", update.getCurseforge());
+            obj.put("curseforge_fileid", update.getCurseforge());
         }
         if (update.getModrinth() != null && !update.getModrinth().isBlank()) {
-            obj.addProperty("modrinth_versionid", update.getModrinth());
+            obj.put("modrinth_versionid", update.getModrinth());
         }
         applyEntryFieldUpdates(obj, update, FieldUpdateMode.NORMAL);
-        writeJson(configPath, obj);
+        writeDc(configPath, obj);
     }
 
     private static void syncInfoConfigFields(Path infoPath, DlcUpdateManifest.UpdateEntry update, UpdateContext context) {
         if (infoPath == null || update == null || !Files.exists(infoPath)) {
             return;
         }
-        JsonObject info = readJson(infoPath);
+        DcObject info = readDc(infoPath);
         if (info == null) {
             return;
         }
         if (applyEntryFieldUpdates(info, update, FieldUpdateMode.INFO_ALLOWED)) {
             backupPath(DlcPathUtil.toGameRelativePath(infoPath), infoPath, context);
-            writeJson(infoPath, info);
+            writeDc(infoPath, info);
         }
     }
 
@@ -1836,12 +1865,12 @@ public final class DlcUpdateService {
         if (infoPath == null || update == null || !Files.exists(infoPath)) {
             return;
         }
-        JsonObject info = readJson(infoPath);
+        DcObject info = readDc(infoPath);
         if (info == null) {
             return;
         }
         if (applyEntryFieldUpdates(info, update, FieldUpdateMode.NORMAL)) {
-            writeJson(infoPath, info);
+            writeDc(infoPath, info);
         }
     }
 
@@ -1849,23 +1878,23 @@ public final class DlcUpdateService {
         if (presetPath == null || update == null || !Files.exists(presetPath)) {
             return;
         }
-        JsonObject preset = readJson(presetPath);
+        DcObject preset = readDc(presetPath);
         if (preset == null) {
             return;
         }
         if (applyEntryFieldUpdates(preset, update, FieldUpdateMode.NORMAL)) {
-            writeJson(presetPath, preset);
+            writeDc(presetPath, preset);
         }
     }
 
-    private static boolean applyEntryFieldUpdates(JsonObject obj, DlcUpdateManifest.UpdateEntry update, FieldUpdateMode mode) {
+    private static boolean applyEntryFieldUpdates(DcObject obj, DlcUpdateManifest.UpdateEntry update, FieldUpdateMode mode) {
         if (obj == null || update == null || update.getFields().isEmpty()) {
             return false;
         }
         boolean changed = false;
-        for (Map.Entry<String, JsonElement> field : update.getFields().entrySet()) {
+        for (Map.Entry<String, DcValue> field : update.getFields().entrySet()) {
             String path = field.getKey();
-            JsonElement value = field.getValue();
+            DcValue value = field.getValue();
             if (path == null || path.isBlank()) {
                 continue;
             }
@@ -1892,7 +1921,7 @@ public final class DlcUpdateService {
         "alarm"
     );
 
-    private static boolean applyStructuredFieldPath(JsonObject root, String dottedPath, JsonElement value, FieldUpdateMode mode) {
+    private static boolean applyStructuredFieldPath(DcObject root, String dottedPath, DcValue value, FieldUpdateMode mode) {
         if (root == null || dottedPath == null || dottedPath.isBlank()) {
             return false;
         }
@@ -1935,12 +1964,12 @@ public final class DlcUpdateService {
         if (containerKey == null) {
             return false;
         }
-        JsonElement containerElement = DlcDcConfigIO.getIgnoreCase(root, containerKey);
-        JsonObject container;
-        if (containerElement != null && containerElement.isJsonObject()) {
-            container = containerElement.getAsJsonObject();
+        DcValue containerElement = DlcDcConfigIO.getIgnoreCase(root, containerKey);
+        DcObject container;
+        if (containerElement instanceof DcObject containerObj) {
+            container = containerObj;
         } else {
-            container = new JsonObject();
+            container = new DcObject();
             upsertCaseInsensitive(root, containerKey, container);
         }
         if (keyPath.length == 0) {
@@ -1966,7 +1995,7 @@ public final class DlcUpdateService {
         return key;
     }
 
-    private static String findExistingKeyIgnoreCase(JsonObject obj, String key) {
+    private static String findExistingKeyIgnoreCase(DcObject obj, String key) {
         if (obj == null || key == null) {
             return null;
         }
@@ -1981,23 +2010,23 @@ public final class DlcUpdateService {
         return null;
     }
 
-    private static void upsertCaseInsensitive(JsonObject obj, String key, JsonElement value) {
+    private static void upsertCaseInsensitive(DcObject obj, String key, DcValue value) {
         if (obj == null || key == null || key.isBlank()) {
             return;
         }
         String existing = findExistingKeyIgnoreCase(obj, key);
         if (existing != null) {
-            obj.add(existing, value);
+            obj.put(existing, value);
         } else {
-            obj.add(key, value);
+            obj.put(key, value);
         }
     }
 
-    private static void setNestedPath(JsonObject root, String[] path, JsonElement value) {
+    private static void setNestedPath(DcObject root, String[] path, DcValue value) {
         if (root == null || path == null || path.length == 0) {
             return;
         }
-        JsonObject current = root;
+        DcObject current = root;
         for (int i = 0; i < path.length; i++) {
             String raw = path[i];
             String key = raw == null ? "" : raw.trim();
@@ -2008,21 +2037,21 @@ public final class DlcUpdateService {
                 upsertCaseInsensitive(current, key, value);
                 return;
             }
-            JsonElement child = DlcDcConfigIO.getIgnoreCase(current, key);
-            JsonObject next;
-            if (child != null && child.isJsonObject()) {
-                next = child.getAsJsonObject();
+            DcValue child = DlcDcConfigIO.getIgnoreCase(current, key);
+            DcObject next;
+            if (child instanceof DcObject childObj) {
+                next = childObj;
             } else {
-                next = new JsonObject();
+                next = new DcObject();
                 upsertCaseInsensitive(current, key, next);
             }
             current = next;
         }
     }
 
-    private static JsonElement safeCopy(JsonElement value) {
-        if (value == null || value.isJsonNull()) {
-            return com.google.gson.JsonNull.INSTANCE;
+    private static DcValue safeCopy(DcValue value) {
+        if (value == null || value.isNull()) {
+            return DcNull.INSTANCE;
         }
         return value.deepCopy();
     }
@@ -2055,7 +2084,7 @@ public final class DlcUpdateService {
                     if ("version".equalsIgnoreCase(baseName) || "notice".equalsIgnoreCase(baseName)) {
                         return;
                     }
-                    JsonObject obj = readJson(path);
+                    DcObject obj = readDc(path);
                     if (obj == null) {
                         return;
                     }
@@ -2110,12 +2139,12 @@ public final class DlcUpdateService {
         if (configPath == null || fileName == null || fileName.isBlank()) {
             return;
         }
-        JsonObject obj = readJson(configPath);
+        DcObject obj = readDc(configPath);
         if (obj == null) {
             return;
         }
-        obj.addProperty("source", fileName);
-        writeJson(configPath, obj);
+        obj.put("source", fileName);
+        writeDc(configPath, obj);
         Path dlcRoot = getDlcRoot();
         if (dlcRoot != null) {
             DlcRemoteLoader.loadSingle(configPath, dlcRoot);
@@ -2126,12 +2155,12 @@ public final class DlcUpdateService {
         if (configPath == null || fileName == null || fileName.isBlank()) {
             return;
         }
-        JsonObject obj = readJson(configPath);
+        DcObject obj = readDc(configPath);
         if (obj == null) {
             return;
         }
-        obj.addProperty("source", fileName);
-        writeJson(configPath, obj);
+        obj.put("source", fileName);
+        writeDc(configPath, obj);
         Path dlcRoot = getDlcRoot();
         if (dlcRoot != null) {
             DlcRequiredLoader.loadSingle(configPath, dlcRoot);
@@ -2142,21 +2171,21 @@ public final class DlcUpdateService {
         if (infoPath == null || fileName == null || fileName.isBlank() || !Files.exists(infoPath)) {
             return;
         }
-        JsonObject info = readJson(infoPath);
+        DcObject info = readDc(infoPath);
         if (info == null) {
             return;
         }
-        upsertCaseInsensitive(info, "source", safeCopy(new com.google.gson.JsonPrimitive(fileName)));
+        upsertCaseInsensitive(info, "source", DcString.of(fileName));
         Path infoDir = infoPath.getParent();
         if (infoDir == null) {
             backupPath(DlcPathUtil.toGameRelativePath(infoPath), infoPath, context);
-            writeJson(infoPath, info);
+            writeDc(infoPath, info);
             return;
         }
         Path targetPath = DlcDcFormatUtil.resolveConfigPath(infoDir, fileName);
         if (targetPath == null) {
             backupPath(DlcPathUtil.toGameRelativePath(infoPath), infoPath, context);
-            writeJson(infoPath, info);
+            writeDc(infoPath, info);
             return;
         }
         backupPath(DlcPathUtil.toGameRelativePath(infoPath), infoPath, context);
@@ -2171,14 +2200,14 @@ public final class DlcUpdateService {
                 throw new IllegalStateException(latestFailureMessage("Failed to remove old info file: " + infoPath));
             }
         }
-        writeJson(targetPath, info);
+        writeDc(targetPath, info);
     }
 
-    private static JsonObject readJson(Path path) {
+    private static DcObject readDc(Path path) {
         return DlcDcConfigIO.read(path, layoutForPath(path));
     }
 
-    private static void writeJson(Path path, JsonObject obj) {
+    private static void writeDc(Path path, DcObject obj) {
         if (path == null || obj == null) {
             return;
         }
@@ -2186,8 +2215,8 @@ public final class DlcUpdateService {
         if (DlcDcConfigIO.write(path, obj, layoutForPath(path))) {
             return;
         }
-        Path target = DlcDcConfigIO.toDcPath(path);
-        String serialized = serializeJsonForPath(target, obj);
+        Path target = DlcDcFormatUtil.toDcPath(path);
+        String serialized = serializeDcForPath(target, obj);
         if (DlcUpdateJournal.isActive()) throw new IllegalStateException("Pending update file operation failed: " + target);
         DlcFileOpsHelperClient.FileOpResult result = DlcFileOpsHelperClient.scheduleWriteText(target, serialized);
         if (result.ok()) {
@@ -3311,18 +3340,6 @@ public final class DlcUpdateService {
         }
     }
 
-    private static String readJsonString(JsonObject obj, String key) {
-        if (obj == null || key == null || key.isBlank() || !obj.has(key) || obj.get(key).isJsonNull()) {
-            return "";
-        }
-        try {
-            String value = obj.get(key).getAsString();
-            return value == null ? "" : value;
-        } catch (Exception ignored) {
-            return "";
-        }
-    }
-
     private static void writeString(Path path, String content) {
         DlcUpdateJournal.beforeWrite(path);
         try {
@@ -3790,11 +3807,11 @@ public final class DlcUpdateService {
         return context.failureMessages.get(context.failureMessages.size() - 1);
     }
 
-    private static String serializeJsonForPath(Path path, JsonObject obj) {
+    private static String serializeDcForPath(Path path, DcObject obj) {
         if (obj == null) {
             return "";
         }
-        JsonObject source = obj;
+        DcObject source = obj;
         if (layoutForPath(path) == DlcDcConfigIO.Layout.DLC_STRUCTURED && isInfoPathForWrite(path)) {
             source = stripDownloadKeysForInfo(obj);
         }
@@ -3820,8 +3837,8 @@ public final class DlcUpdateService {
         return "notice".equalsIgnoreCase(base);
     }
 
-    private static JsonObject stripDownloadKeysForInfo(JsonObject input) {
-        JsonObject out = new JsonObject();
+    private static DcObject stripDownloadKeysForInfo(DcObject input) {
+        DcObject out = new DcObject();
         if (input == null) {
             return out;
         }
@@ -3838,27 +3855,27 @@ public final class DlcUpdateService {
                 || "priority".equalsIgnoreCase(key)) {
                 continue;
             }
-            out.add(key, entry.getValue());
+            out.put(key, entry.getValue() == null ? DcValue.nullValue() : entry.getValue().deepCopy());
         }
         return out;
     }
 
-    private static class JsonObjectHolder {
-        private final com.google.gson.JsonObject obj;
+    private static class DcObjectHolder {
+        private final DcObject obj;
 
-        private JsonObjectHolder(com.google.gson.JsonObject obj) {
+        private DcObjectHolder(DcObject obj) {
             this.obj = obj;
         }
 
-        static JsonObjectHolder load(Path path) {
+        static DcObjectHolder load(Path path) {
             if (path == null || !Files.exists(path)) {
                 return null;
             }
-            com.google.gson.JsonObject obj = DlcDcConfigIO.read(path, layoutForPath(path));
+            DcObject obj = DlcDcConfigIO.read(path, layoutForPath(path));
             if (obj == null) {
                 return null;
             }
-            return new JsonObjectHolder(obj);
+            return new DcObjectHolder(obj);
         }
 
         void save(Path path) {

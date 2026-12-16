@@ -6,13 +6,11 @@ import com.cozooo.dlc_manager.client.download.DlcModrinthClient;
 import com.cozooo.dlc_manager.core.DlcVersionUtil;
 import com.cozooo.dlc_manager.client.update.DlcUpdateSkipStore;
 import com.cozooo.dlc_manager.client.update.DlcUpdateService;
+import com.cozooo.dclanguage.DcObject;
 import com.cozooo.dlc_manager.core.DlcDcConfigIO;
 import com.cozooo.dlc_manager.core.DlcDcFormatUtil;
 import com.cozooo.dlc_manager.core.DlcPaths;
 import com.cozooo.dlc_manager.core.DlcTmpPaths;
-import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
-import com.google.gson.JsonObject;
 import java.io.BufferedInputStream;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -33,7 +31,6 @@ public final class DlcSelfUpdateService {
     public static final String MOD_ID = "dlc_manager";
     public static final String PROJECT_ID = "1424546";
     private static final String MODRINTH_PROJECT_ID = "B05EUil9";
-    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final Pattern DISPLAY_NAME_VERSION_PATTERN = Pattern.compile(
         "^\\s*(\\d+\\.\\d+(?:\\.\\d+)?(?:-[0-9A-Za-z][0-9A-Za-z.]*)?)\\s*\\("
     );
@@ -282,12 +279,12 @@ public final class DlcSelfUpdateService {
             return;
         }
         try {
-            JsonObject obj = new JsonObject();
-            obj.addProperty("fileId", result.fileId == null ? "" : result.fileId);
-            obj.addProperty("latestVersion", result.latestVersion == null ? "" : result.latestVersion);
-            obj.addProperty("fileName", result.fileName == null ? "" : result.fileName);
-            obj.addProperty("skippedAt", Instant.now().toString());
-            DlcUpdateSkipStore.writeSection(DlcUpdateSkipStore.SECTION_SELF_UPDATE, obj);
+            DcObject obj = new DcObject();
+            obj.put("fileId", result.fileId == null ? "" : result.fileId);
+            obj.put("latestVersion", result.latestVersion == null ? "" : result.latestVersion);
+            obj.put("source", result.fileName == null ? "" : result.fileName);
+            obj.put("skippedAt", Instant.now().toString());
+            DlcUpdateSkipStore.saveMarker(DlcUpdateSkipStore.SECTION_SELF_UPDATE, obj, "fileName", "file_name");
         } catch (Exception ignored) {
         }
     }
@@ -296,21 +293,21 @@ public final class DlcSelfUpdateService {
         if (result == null || !result.hasUpdate) {
             return false;
         }
-        JsonObject obj = DlcUpdateSkipStore.readSection(DlcUpdateSkipStore.SECTION_SELF_UPDATE);
+        DcObject obj = DlcUpdateSkipStore.readSection(DlcUpdateSkipStore.SECTION_SELF_UPDATE);
         if (obj == null) {
             return false;
         }
-        String skippedFileId = readString(obj, "fileId");
-        String skippedLatest = readString(obj, "latestVersion");
-        String skippedFileName = readString(obj, "fileName");
+        String skippedFileId = DlcDcConfigIO.getStringIgnoreCase(obj, "fileId");
+        String skippedLatest = DlcDcConfigIO.getStringIgnoreCase(obj, "latestVersion");
+        String skippedFileName = DlcDcConfigIO.getStringIgnoreCase(obj, "source");
 
-        if (!skippedFileId.isBlank() && result.fileId != null && !result.fileId.isBlank() && skippedFileId.equals(result.fileId)) {
+        if (skippedFileId != null && !skippedFileId.isBlank() && result.fileId != null && !result.fileId.isBlank() && skippedFileId.equals(result.fileId)) {
             return true;
         }
-        if (!skippedLatest.isBlank() && result.latestVersion != null && !result.latestVersion.isBlank() && skippedLatest.equals(result.latestVersion)) {
+        if (skippedLatest != null && !skippedLatest.isBlank() && result.latestVersion != null && !result.latestVersion.isBlank() && skippedLatest.equals(result.latestVersion)) {
             return true;
         }
-        return !skippedFileName.isBlank() && result.fileName != null && !result.fileName.isBlank() && skippedFileName.equals(result.fileName);
+        return skippedFileName != null && !skippedFileName.isBlank() && result.fileName != null && !result.fileName.isBlank() && skippedFileName.equals(result.fileName);
     }
 
     public static boolean applyPendingUpdate() {
@@ -318,18 +315,10 @@ public final class DlcSelfUpdateService {
         if (marker == null || !Files.exists(marker)) {
             return false;
         }
-        JsonObject obj;
-        try {
-            obj = DlcDcConfigIO.read(marker, DlcDcConfigIO.Layout.GENERIC);
-        } catch (Exception ex) {
-            return false;
-        }
-        if (obj == null || !obj.has("pendingFile") || !obj.has("targetFile")) {
-            return false;
-        }
-        Path pending = resolveStoredPath(obj.get("pendingFile").getAsString());
-        Path target = resolveStoredPath(obj.get("targetFile").getAsString());
-        if (!Files.exists(pending) || target == null) {
+        DcObject obj = DlcDcFormatUtil.readObject(marker);
+        Path pending = resolveStoredPath(DlcDcConfigIO.getStringIgnoreCase(obj, "pendingFile"));
+        Path target = resolveStoredPath(DlcDcConfigIO.getStringIgnoreCase(obj, "targetFile"));
+        if (pending == null || target == null || !Files.exists(pending)) {
             return false;
         }
         try {
@@ -438,9 +427,16 @@ public final class DlcSelfUpdateService {
             return null;
         }
         try {
-            JsonObject root = DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.GENERIC);
-            SelfUpdateHistory history = root == null ? null : GSON.fromJson(root, SelfUpdateHistory.class);
-            if (history != null && history.backupFile != null && !history.backupFile.isBlank()) {
+            DcObject root = DlcDcFormatUtil.readObject(path);
+            if (root == null) return null;
+            SelfUpdateHistory history = new SelfUpdateHistory();
+            history.oldVersion = DlcDcConfigIO.getStringIgnoreCase(root, "oldVersion");
+            history.newVersion = DlcDcConfigIO.getStringIgnoreCase(root, "newVersion");
+            history.oldFileName = DlcDcConfigIO.getStringIgnoreCase(root, "oldFileName");
+            history.newFileName = DlcDcConfigIO.getStringIgnoreCase(root, "newFileName");
+            history.appliedAt = DlcDcConfigIO.getStringIgnoreCase(root, "appliedAt");
+            history.backupFile = DlcDcConfigIO.getStringIgnoreCase(root, "backupFile");
+            if (history.backupFile != null && !history.backupFile.isBlank()) {
                 Path dlcRoot = DlcPaths.dlcRoot();
                 Path historyPath = DlcPaths.parsePathLenient(history.backupFile);
                 if (dlcRoot != null && historyPath != null && !historyPath.isAbsolute()) {
@@ -493,21 +489,16 @@ public final class DlcSelfUpdateService {
             return;
         }
         try {
-            Files.createDirectories(path.getParent());
-            SelfUpdateHistory history = new SelfUpdateHistory();
-            history.oldVersion = oldVersion == null ? "" : oldVersion;
-            history.newVersion = newVersion == null ? "" : newVersion;
-            history.oldFileName = oldFileName == null ? "" : oldFileName;
-            history.newFileName = newFileName == null ? "" : newFileName;
             Path dlcRoot = DlcPaths.dlcRoot();
-            if (dlcRoot != null && backupFile.startsWith(dlcRoot)) {
-                history.backupFile = dlcRoot.relativize(backupFile).toString();
-            } else {
-                history.backupFile = backupFile.getFileName().toString();
-            }
-            history.appliedAt = Instant.now().toString();
-            JsonObject root = GSON.toJsonTree(history).getAsJsonObject();
-            DlcDcConfigIO.write(path, root, DlcDcConfigIO.Layout.GENERIC);
+            Path stored = dlcRoot != null && backupFile.startsWith(dlcRoot) ? dlcRoot.relativize(backupFile) : backupFile.getFileName();
+            DcObject root = new DcObject();
+            root.put("oldVersion", oldVersion == null ? "" : oldVersion);
+            root.put("newVersion", newVersion == null ? "" : newVersion);
+            root.put("backupFile", stored.toString());
+            root.put("oldFileName", oldFileName == null ? "" : oldFileName);
+            root.put("newFileName", newFileName == null ? "" : newFileName);
+            root.put("appliedAt", Instant.now().toString());
+            DlcDcFormatUtil.editRecord(path, data -> DlcDcFormatUtil.mergeRecord(data, root));
         } catch (Exception ignored) {
         }
     }
@@ -539,12 +530,12 @@ public final class DlcSelfUpdateService {
         }
         try {
             Files.createDirectories(marker.getParent());
-            JsonObject obj = new JsonObject();
-            obj.addProperty("pendingFile", toStoredPath(pendingFile));
-            obj.addProperty("targetFile", toStoredPath(targetFile));
-            obj.addProperty("currentVersion", result.currentVersion == null ? "" : result.currentVersion);
-            obj.addProperty("latestVersion", result.latestVersion == null ? "" : result.latestVersion);
-            obj.addProperty("updatedAt", Instant.now().toString());
+            DcObject obj = new DcObject();
+            obj.put("pendingFile", toStoredPath(pendingFile));
+            obj.put("targetFile", toStoredPath(targetFile));
+            obj.put("currentVersion", result.currentVersion == null ? "" : result.currentVersion);
+            obj.put("latestVersion", result.latestVersion == null ? "" : result.latestVersion);
+            obj.put("updatedAt", Instant.now().toString());
             DlcDcConfigIO.write(marker, obj, DlcDcConfigIO.Layout.GENERIC);
             return SaveResult.success();
         } catch (IOException ignored) {
@@ -554,10 +545,9 @@ public final class DlcSelfUpdateService {
 
     private static Path resolveStoredPath(String value) {
         String raw = value == null ? "" : value.trim();
+        if (raw.isBlank()) return null;
         Path path = DlcPaths.parsePathLenient(raw);
-        if (path == null) {
-            return DlcPlatformServices.gameDir().toAbsolutePath().normalize();
-        }
+        if (path == null) return null;
         if (path.isAbsolute()) {
             return path;
         }
@@ -581,18 +571,6 @@ public final class DlcSelfUpdateService {
         }
         Path dir = configDir.resolve("dlc_manager");
         return DlcDcFormatUtil.resolveConfigPath(dir, "self_update");
-    }
-
-    private static String readString(JsonObject obj, String key) {
-        if (obj == null || key == null || key.isBlank() || !obj.has(key) || obj.get(key).isJsonNull()) {
-            return "";
-        }
-        try {
-            String value = obj.get(key).getAsString();
-            return value == null ? "" : value;
-        } catch (Exception ignored) {
-            return "";
-        }
     }
 
     private static void downloadToFile(String url, Path target) throws IOException {

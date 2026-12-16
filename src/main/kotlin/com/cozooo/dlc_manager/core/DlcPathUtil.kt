@@ -3,6 +3,7 @@ package com.cozooo.dlc_manager.core
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
+import kotlin.io.path.exists
 
 object DlcPathUtil {
     @JvmStatic
@@ -64,15 +65,16 @@ object DlcPathUtil {
         if (!normalizedPattern.contains('*')) {
             return normalizedPattern == normalizedFileName
         }
-        val regex = StringBuilder(normalizedPattern.length + 8)
-        for (ch in normalizedPattern) {
-            if (ch == '*') {
-                regex.append("[^/]*")
-            } else {
-                regex.append(Regex.escape(ch.toString()))
+        val regex = buildString(normalizedPattern.length + 8) {
+            for (ch in normalizedPattern) {
+                if (ch == '*') {
+                    append("[^/]*")
+                } else {
+                    append(Regex.escape(ch.toString()))
+                }
             }
         }
-        return Regex(regex.toString()).matches(normalizedFileName)
+        return Regex(regex).matches(normalizedFileName)
     }
 
     @JvmStatic
@@ -82,12 +84,12 @@ object DlcPathUtil {
         }
         val normalizedPattern = normalizePattern(pattern) ?: return emptyList()
         val normalizedRoot = root.toAbsolutePath().normalize()
-        if (!Files.exists(normalizedRoot)) {
+        if (!normalizedRoot.exists()) {
             return emptyList()
         }
         if (!hasWildcard(normalizedPattern)) {
             val exact = normalizedRoot.resolve(normalizedPattern).normalize()
-            return if (exact.startsWith(normalizedRoot) && Files.exists(exact)) listOf(exact) else emptyList()
+            return if (exact.startsWith(normalizedRoot) && exact.exists()) listOf(exact) else emptyList()
         }
         val result = ArrayList<Path>()
         try {
@@ -165,12 +167,13 @@ object DlcPathUtil {
         if (!pattern.contains('*')) {
             return false
         }
-        val regex = StringBuilder(pattern.length + 8)
-        for (ch in pattern) {
-            if (ch == '*') {
-                regex.append(".*")
-            } else {
-                regex.append(Regex.escape(ch.toString()))
+        val regex = buildString(pattern.length + 8) {
+            for (ch in pattern) {
+                if (ch == '*') {
+                    append(".*")
+                } else {
+                    append(Regex.escape(ch.toString()))
+                }
             }
         }
         return Regex("^$regex$").matches(value)

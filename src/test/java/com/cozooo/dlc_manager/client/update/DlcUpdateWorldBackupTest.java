@@ -137,13 +137,13 @@ class DlcUpdateWorldBackupTest {
         pkg.setBackupWorlds(List.of("world"));
         DlcPendingUpdate.schedule(List.of(pkg), false);
         assertTrue(DlcPendingUpdate.process(ignored -> {}, false));
-        assertTrue(DlcPendingUpdate.readResult().get("success").getAsBoolean(), DlcPendingUpdate.readResult().toString());
+        assertTrue(DlcPendingUpdate.readResult().get("success").asBoolean(), DlcPendingUpdate.readResult().toString());
         Files.writeString(level, "played after update");
         assertTrue(DlcUpdateService.rollbackTo("1+1").isSuccess());
         pkg.setRestoreWorldsAfterReapply(true);
         DlcPendingUpdate.schedule(List.of(pkg), false);
         assertTrue(DlcPendingUpdate.process(ignored -> {}, true));
-        assertTrue(DlcPendingUpdate.readResult().get("success").getAsBoolean(), DlcPendingUpdate.readResult().toString());
+        assertTrue(DlcPendingUpdate.readResult().get("success").asBoolean(), DlcPendingUpdate.readResult().toString());
         assertEquals("played after update", Files.readString(level));
         assertEquals("2", DlcUpdateVersion.load(root).getDlc());
     }
@@ -201,7 +201,7 @@ class DlcUpdateWorldBackupTest {
         pkg.setRestoreWorldsAfterReapply(true);
         DlcPendingUpdate.schedule(List.of(pkg, DlcUpdatePackage.fromZip(zip)), false);
         assertTrue(DlcPendingUpdate.process(ignored -> {}, false));
-        assertFalse(DlcPendingUpdate.readResult().get("success").getAsBoolean());
+        assertFalse(DlcPendingUpdate.readResult().get("success").asBoolean());
         assertEquals("before update", Files.readString(level));
         assertEquals("1", DlcUpdateVersion.load(root).getDlc());
     }

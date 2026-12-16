@@ -9,7 +9,6 @@ import java.io.IOException
 import java.nio.file.Path
 
 internal object DlcNbtCompat {
-    @JvmStatic
     @Throws(IOException::class)
     fun readCompressed(path: Path): CompoundTag {
         //? if >=1.21.1 {
@@ -19,7 +18,6 @@ internal object DlcNbtCompat {
         //?}
     }
 
-    @JvmStatic
     @Throws(IOException::class)
     fun writeCompressed(root: CompoundTag, path: Path) {
         //? if >=1.21.1 {

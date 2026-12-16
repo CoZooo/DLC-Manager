@@ -45,7 +45,7 @@ class DlcRequiredRuntimeTest {
 
     @Test void legacySkipAndForceMarkersAndRemovalStateDoNotBypassInstallation() throws Exception {
         resource();
-        assertTrue(com.cozooo.dlc_manager.core.DlcDcFormatUtil.read(root.resolve("required/main.dc")).get("UserRemoved").getAsBoolean());
+        assertTrue(com.cozooo.dlc_manager.core.DlcDcFormatUtil.read(root.resolve("required/main.dc")).get("UserRemoved").asBoolean());
         Files.writeString(root.resolve("required/SKIP"), "");
         Files.writeString(root.resolve("required/FORCE"), "forcerestart");
         assertTrue(DlcRequiredRuntime.hasMissingDownloadsForPrompt());
@@ -64,6 +64,27 @@ class DlcRequiredRuntimeTest {
         assertTrue(DlcRequiredRuntime.collectMissingDownloadsForPrompt().isEmpty());
         Files.delete(game.resolve("mods/main.jar"));
         assertEquals(1, DlcRequiredRuntime.collectMissingDownloadsForPrompt().size());
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(10)
+    void serverSessionFinishesOnlyAfterCachedDependencyIsInstalled() throws Exception {
+        resource();
+        Files.writeString(root.resolve("required/main.jar"), "resource");
+        var status = DlcServerDownloadService.startRequiredDownload(root, List.of("main"));
+        while (!status.finished) {
+            Thread.sleep(10);
+            status = DlcServerDownloadService.getRequiredDownloadStatus();
+        }
+        assertFalse(status.running);
+        assertTrue(status.success, status.error);
+        assertEquals(1, status.completedCount);
+        assertEquals(1, status.totalCount);
+        assertTrue(status.items.get(0).done && status.items.get(0).success);
+        assertEquals(status.items.get(0).downloadedBytes, status.downloadedBytes);
+        assertEquals(1L, status.totalBytes);
+        assertEquals("resource", Files.readString(game.resolve("mods/main.jar")));
+        assertFalse(DlcServerDownloadService.cancelRequiredDownload());
     }
 
     @Test void startupCheckIncludesAllConfiguredRoots() throws Exception {
@@ -132,9 +153,9 @@ class DlcRequiredRuntimeTest {
         assertNotNull(saved);
         String written = Files.readString(config).toLowerCase(java.util.Locale.ROOT);
         assertTrue(List.of("isinlist", "ishidden", "displayname", "tip", "redirecturl").stream().noneMatch(written::contains));
-        assertEquals("downloaded.jar", saved.get("source").getAsString());
-        assertEquals("mods/main.jar", saved.get("target").getAsString());
-        assertEquals("preserved", saved.get("custom").getAsString());
-        assertEquals("child.jar", saved.getAsJsonObject("dependencies").getAsJsonObject("child").get("source").getAsString());
+        assertEquals("downloaded.jar", saved.get("source").asString());
+        assertEquals("mods/main.jar", saved.get("target").asString());
+        assertEquals("preserved", saved.get("custom").asString());
+        assertEquals("child.jar", saved.getObject("dependencies").getObject("child").get("source").asString());
     }
 }

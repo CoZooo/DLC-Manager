@@ -1,9 +1,9 @@
 package com.cozooo.dlc_manager.client.pack;
 
 import com.cozooo.dclanguage.DcDocuments;
+import com.cozooo.dclanguage.DcObject;
 import com.cozooo.dlc_manager.core.DlcDcConfigIO;
 import com.cozooo.dlc_manager.core.DlcDcFormatUtil;
-import com.google.gson.JsonObject;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -17,7 +17,7 @@ final class DlcPackDcFiles {
     private DlcPackDcFiles() {
     }
 
-    static boolean writeAtomic(Path path, JsonObject obj) {
+    static boolean writeAtomic(Path path, DcObject obj) {
         if (path == null || obj == null) {
             return false;
         }
@@ -30,7 +30,7 @@ final class DlcPackDcFiles {
         }
     }
 
-    static void writeAtomicOrThrow(Path path, JsonObject obj) throws IOException {
+    static void writeAtomicOrThrow(Path path, DcObject obj) throws IOException {
         if (path == null) {
             throw new IOException("Target path is null");
         }
@@ -42,7 +42,7 @@ final class DlcPackDcFiles {
             throw new IOException("Invalid DC target path: " + path);
         }
         DlcDcConfigIO.canonicalizeAliases(obj);
-        DlcDcFormatUtil.writeDocument(target, DcDocuments.fromJson(obj));
+        DlcDcFormatUtil.writeDocument(target, DcDocuments.fromObject(obj));
         Path resolvedTarget = target.toAbsolutePath().normalize();
         Path resolvedOriginal = path.toAbsolutePath().normalize();
         if (!resolvedTarget.equals(resolvedOriginal)) {

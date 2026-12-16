@@ -98,6 +98,31 @@ class DlcUpdateServiceTest {
     }
 
     @Test
+    void targetedChainFindsShortestRouteThroughCyclesWhileNormalUpdatesPreferSmallSteps() throws Exception {
+        Path game = tempDir.resolve("game");
+        Path root = game.resolve("DLC");
+        PlatformServices.setProvider(new TestPlatformProvider(game, tempDir.resolve("config")));
+        DlcConfig.setDlcRoot(root.toString());
+        Files.createDirectories(root.resolve("info"));
+        Files.writeString(root.resolve("info/version.dc"), "version = \"1\"\ndlc = \"1\"\n");
+        Path dir = Files.createDirectories(root.resolve("update"));
+        for (String edge : List.of("12", "23", "31", "14", "45", "35")) {
+            writeZip(dir.resolve(edge + ".zip"), new Entry("update.dc", """
+                [version]
+                platform = "universal"
+                base = "1"
+                dlc = "%s"
+                dlc_new = "%s"
+                """.formatted(edge.charAt(0), edge.charAt(1))));
+        }
+        var shortest = DlcUpdateService.resolveUpdateChainTo("5", true);
+        assertEquals(List.of("14", "45"), shortest.stream().map(DlcUpdatePackage::getName).toList());
+        assertTrue(DlcUpdateService.resolveUpdateChainTo("6", true).isEmpty());
+        var automatic = DlcUpdateService.checkForUpdates(true).getUpdates();
+        assertEquals(List.of("12", "23", "31", "14", "45"), automatic.stream().map(DlcUpdatePackage::getName).toList());
+    }
+
+    @Test
     void rolledBackUpdateCanBeImportedAndReapplied() throws Exception {
         Path gameDir = tempDir.resolve("game");
         Path dlcRoot = gameDir.resolve("DLC");
@@ -231,6 +256,43 @@ class DlcUpdateServiceTest {
     }
 
     @Test
+    void modifySelectsNonOverlappingOccurrencesAndRollsBackOriginalText() throws Exception {
+        Path gameDir = tempDir.resolve("game");
+        Path root = gameDir.resolve("DLC");
+        PlatformServices.setProvider(new TestPlatformProvider(gameDir, tempDir.resolve("config")));
+        DlcConfig.setDlcRoot(root.toString());
+        Files.createDirectories(root.resolve("info"));
+        Files.writeString(root.resolve("info/version.dc"), "version = \"1.0\"\ndlc = \"1.0\"\n");
+        Path config = Files.createDirectories(gameDir.resolve("config"));
+        Path selected = Files.writeString(config.resolve("selected.txt"), "aaaaaaa");
+        Path last = Files.writeString(config.resolve("last.txt"), "aaaaaaa");
+        Path zip = tempDir.resolve("modify.zip");
+        writeZip(zip, new Entry("update.dc", """
+            [version]
+            version = "1.0"
+            dlc = "1.0"
+            dlc_new = "1.1"
+            [file]
+              [modify]
+                "config/selected.txt":
+                  find = "aa"
+                  replace = "X"
+                  which = "3,1,1,0,99"
+                "config/last.txt":
+                  find = "aa"
+                  replace = "Y"
+                  which = -1
+            """));
+        var result = DlcUpdateService.applyUpdate(DlcUpdatePackage.fromZip(zip), DlcUpdateVersion.load(root), false);
+        assertTrue(result.isSuccess(), result.getMessage());
+        assertEquals("XaaXa", Files.readString(selected));
+        assertEquals("aaaaYa", Files.readString(last));
+        assertTrue(DlcUpdateService.rollbackTo("1.0+1.0").isSuccess());
+        assertEquals("aaaaaaa", Files.readString(selected));
+        assertEquals("aaaaaaa", Files.readString(last));
+    }
+
+    @Test
     void hashedDeleteUsesActualNameForBackupsAndRollback() throws Exception {
         Path gameDir = tempDir.resolve("game");
         Path dlcRoot = gameDir.resolve("DLC");
@@ -310,7 +372,7 @@ class DlcUpdateServiceTest {
         assertFalse(Files.exists(mod));
         assertEquals("1.0.0+1.0.0", DlcUpdateVersion.load(dlcRoot).getChangelogShown());
         assertTrue(statuses.contains("dlc_manager.update.organizing_resources"));
-        var files = com.cozooo.dclanguage.DcDocuments.read(dlcRoot.resolve("tmp/update/hash_list.dc")).toJson().getAsJsonObject("files");
+        var files = com.cozooo.dclanguage.DcDocuments.read(dlcRoot.resolve("tmp/update/hash_list.dc")).toObject().getObject("files");
         assertFalse(files.has("renamed.jar"));
     }
 
@@ -361,13 +423,13 @@ class DlcUpdateServiceTest {
         assertTrue(changed.contains("player info comment"), changed);
         assertTrue(changed.contains("Player tip"), changed);
         assertTrue(changed.contains("After"), changed);
-        var generic = com.cozooo.dclanguage.DcDocuments.read(preset).toJson();
-        assertFalse(generic.getAsJsonObject("basic").get("alarm").getAsBoolean());
-        assertEquals("New custom", generic.getAsJsonObject("DisplayName").get("en_us").getAsString());
+        var generic = com.cozooo.dclanguage.DcDocuments.read(preset).toObject();
+        assertFalse(generic.getObject("basic").get("alarm").asBoolean());
+        assertEquals("New custom", generic.getObject("DisplayName").get("en_us").asString());
         assertTrue(Files.readString(preset).contains("player preset comment"));
         assertTrue(DlcUpdateService.rollbackTo("1.0+1.0").isSuccess());
         assertTrue(Files.readString(info).contains("Before"));
-        assertTrue(com.cozooo.dclanguage.DcDocuments.read(preset).toJson().getAsJsonObject("basic").get("alarm").getAsBoolean());
+        assertTrue(com.cozooo.dclanguage.DcDocuments.read(preset).toObject().getObject("basic").get("alarm").asBoolean());
     }
 
     private static void writeZip(Path zip, Entry... entries) throws Exception {

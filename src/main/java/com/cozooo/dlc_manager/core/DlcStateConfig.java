@@ -1,20 +1,19 @@
 package com.cozooo.dlc_manager.core;
+import com.cozooo.dclanguage.DcArray;
+import com.cozooo.dclanguage.DcObject;
 import com.cozooo.dlc_manager.platform.DlcPlatformServices;
-import com.cozooo.dlc_manager.core.DlcDcConfigIO;
-import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
-import com.google.gson.JsonObject;
-import java.io.IOException;
+
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import com.cozooo.dlc_manager.platform.PlatformServices;
+import java.util.function.Consumer;
 
 public class DlcStateConfig {
-    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+    private static final Object STATE_FILE_LOCK = new Object();
 
     private static Map<String, DlcState> stateById = new HashMap<>();
     private static volatile boolean loaded = false;
@@ -48,57 +47,115 @@ public class DlcStateConfig {
         loaded = true;
     }
 
-    public static void reloadFromDisk() {
-        stateById = new HashMap<>();
-        Path legacy = DlcPlatformServices.configDir().resolve("dlc_manager/state.dc");
-        Map<String, DlcState> oldStates = readStates(legacy);
-        for (Path root : DlcConfig.getDlcRoots()) {
-            Path path = root.resolve("tmp/state.dc");
-            Map<String, DlcState> loaded = Files.exists(path) ? readStates(path) : oldStates;
-            for (var entry : loaded.entrySet()) {
-                if (belongsToRoot(entry.getKey(), entry.getValue(), root)) stateById.put(entry.getKey(), entry.getValue());
-            }
+    public static Path legacyStatePath() {
+        return DlcPlatformServices.configDir().resolve("dlc_manager/state.dc");
+    }
+
+    public static void editStateFile(Path path, Consumer<DcObject> edit) {
+        synchronized (STATE_FILE_LOCK) {
+            DlcDcFormatUtil.editDocument(path, false, legacyStatePath(), edit);
         }
     }
 
-    public static void save() {
-        for (Path root : DlcConfig.getDlcRoots()) {
+    public static void reloadFromDisk() {
+        Map<String, DlcState> states = new HashMap<>();
+        Map<String, DlcState> legacy = null;
+        var roots = DlcConfig.getDlcRoots();
+        for (Path root : roots) {
             Path path = root.resolve("tmp/state.dc");
-            try {
-                Files.createDirectories(path.getParent());
-                Map<String, DlcState> states = new HashMap<>();
-                stateById.forEach((id, state) -> { if (belongsToRoot(id, state, root)) states.put(id, state); });
-                JsonObject output = DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.GENERIC);
-                if (output == null) {
-                    Path legacy = DlcPlatformServices.configDir().resolve("dlc_manager/state.dc");
-                    output = DlcDcConfigIO.read(legacy, DlcDcConfigIO.Layout.GENERIC);
+            String relative = DlcResourceHistory.relativePath(root);
+            Map<String, DlcState> loaded;
+            if (Files.exists(path)) loaded = readStates(path);
+            else {
+                if (legacy == null) legacy = readStates(legacyStatePath());
+                loaded = legacy;
+            }
+            for (var entry : loaded.entrySet()) {
+                if (belongsToRoot(entry.getKey(), entry.getValue(), relative, root.equals(roots.get(0)))) {
+                    states.put(entry.getKey(), entry.getValue());
                 }
-                if (output == null) {
-                    output = new JsonObject();
+            }
+        }
+        stateById = states;
+    }
+
+    public static void save() {
+        var roots = DlcConfig.getDlcRoots();
+        for (Path root : roots) {
+            String relative = DlcResourceHistory.relativePath(root);
+            boolean primary = root.equals(roots.get(0));
+            editStateFile(root.resolve("tmp/state.dc"), output -> {
+                var dlc = DlcDcConfigIO.getObjectIgnoreCase(output, "DLC");
+                if (dlc == null) {
+                    dlc = new DcObject();
+                    output.put("DLC", dlc);
                 }
-                DlcDcConfigIO.removeIgnoreCase(output, "DLC");
-                output.add("DLC", GSON.toJsonTree(states));
-                DlcDcConfigIO.write(path, output, DlcDcConfigIO.Layout.GENERIC);
-            } catch (IOException ignored) {}
+                dlc.keySet().removeIf(id -> !stateById.containsKey(id) || !belongsToRoot(id, stateById.get(id), relative, primary));
+                for (var entry : stateById.entrySet()) {
+                    var id = entry.getKey();
+                    var state = entry.getValue();
+                    if (!belongsToRoot(id, state, relative, primary)) continue;
+                    var existing = dlc.getObject(id);
+                    var fields = existing != null ? existing : new DcObject();
+                    var changes = new DcObject();
+                    changes.put("enabled", state.enabled);
+                    changes.put("root", state.root);
+                    changes.put("mode", state.mode);
+                    DcArray targets = null;
+                    if (state.appliedTargets != null) {
+                        targets = new DcArray();
+                        for (String value : state.appliedTargets) targets.add(value);
+                    }
+                    changes.put("appliedTargets", targets);
+                    DlcDcFormatUtil.mergeRecord(fields, changes);
+                    dlc.put(id, fields);
+                }
+            });
         }
     }
 
     private static Map<String, DlcState> readStates(Path path) {
-        try {
-            com.google.gson.JsonObject object = DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.GENERIC);
-            if (object == null) return Map.of();
-            Map<String, DlcState> loaded = selectStateMap(GSON.fromJson(object, DlcStateConfigData.class));
-            return loaded != null && !loaded.isEmpty() ? loaded : recoverFlattenedStateMap(object);
-        } catch (RuntimeException exception) { return Map.of(); }
+        DcObject root = DlcDcFormatUtil.readObject(path);
+        if (root == null) return Map.of();
+        var stored = DlcDcConfigIO.getObjectIgnoreCase(root, "DLC");
+        if (stored == null) stored = DlcDcConfigIO.getObjectIgnoreCase(root, "stateById");
+        Map<String, DlcState> states = new HashMap<>();
+        if (stored != null) {
+            for (var entry : stored.entrySet()) {
+                if (entry.getValue() instanceof DcObject record) states.put(entry.getKey(), readState(record));
+            }
+        }
+        if (!states.isEmpty()) return states;
+        for (var entry : root.entrySet()) {
+            String id = entry.getKey();
+            if (id.isBlank() || "DLC".equalsIgnoreCase(id) || "stateById".equalsIgnoreCase(id)
+                || "presets".equalsIgnoreCase(id) || !(entry.getValue() instanceof DcObject record)) continue;
+            if (DlcDcConfigIO.getStringIgnoreCase(record, "enabled") != null ||
+                DlcDcConfigIO.getArrayIgnoreCase(record, "appliedTargets") != null) states.put(id, readState(record));
+        }
+        return states;
     }
 
-    private static boolean belongsToRoot(String id, DlcState state, Path root) {
-        String relative = DlcResourceHistory.relativePath(root);
-        if (state != null && state.root != null) return state.root.equals(relative);
+    private static DlcState readState(DcObject record) {
+        DlcState state = new DlcState();
+        state.enabled = Boolean.parseBoolean(DlcDcConfigIO.getStringIgnoreCase(record, "enabled"));
+        state.root = DlcDcConfigIO.getStringIgnoreCase(record, "root");
+        String mode = DlcDcConfigIO.getStringIgnoreCase(record, "mode");
+        if (mode != null) state.mode = mode;
+        var targets = DlcDcConfigIO.getArrayIgnoreCase(record, "appliedTargets");
+        if (targets != null) {
+            state.appliedTargets = new ArrayList<>();
+            for (var value : targets) if (value.isScalar()) state.appliedTargets.add(value.asString());
+        }
+        return state;
+    }
+
+    private static boolean belongsToRoot(String id, DlcState state, String relative, boolean primary) {
+        if (state.root != null) return state.root.equals(relative);
         int colon = id.indexOf(':');
         int separator = id.indexOf('|');
         if (colon >= 0 && separator > colon) return id.substring(colon + 1, separator).equals(relative);
-        return !DlcConfig.getDlcRoots().isEmpty() && root.equals(DlcConfig.getDlcRoots().get(0));
+        return primary;
     }
 
     public static DlcState getState(String id) {
@@ -106,7 +163,7 @@ public class DlcStateConfig {
     }
 
     public static void setState(String id, DlcState state) {
-        stateById.put(id, state);
+        if (id != null && state != null) stateById.put(id, state);
     }
 
     public static Map<String, DlcState> getAllStates() {
@@ -118,21 +175,6 @@ public class DlcStateConfig {
         public String mode = "hash";
         public boolean enabled;
         public List<String> appliedTargets;
-    }
-
-    private static class DlcStateConfigData {
-        Map<String, DlcState> DLC;
-        Map<String, DlcState> stateById;
-    }
-
-    private static Map<String, DlcState> selectStateMap(DlcStateConfigData data) {
-        if (data == null) {
-            return null;
-        }
-        if (data.DLC != null) {
-            return data.DLC;
-        }
-        return data.stateById;
     }
 
     private static boolean migrateStoredPaths() {
@@ -328,34 +370,5 @@ public class DlcStateConfig {
         } catch (Exception ignored) {
         }
         return key;
-    }
-
-    private static Map<String, DlcState> recoverFlattenedStateMap(com.google.gson.JsonObject root) {
-        Map<String, DlcState> recovered = new HashMap<>();
-        if (root == null || root.entrySet().isEmpty()) {
-            return recovered;
-        }
-        for (Map.Entry<String, com.google.gson.JsonElement> entry : root.entrySet()) {
-            String key = entry.getKey();
-            if (key == null || key.isBlank() || "DLC".equalsIgnoreCase(key) || "stateById".equalsIgnoreCase(key)) {
-                continue;
-            }
-            com.google.gson.JsonElement value = entry.getValue();
-            if (value == null || !value.isJsonObject()) {
-                continue;
-            }
-            com.google.gson.JsonObject obj = value.getAsJsonObject();
-            if (!obj.has("enabled") && !obj.has("appliedTargets")) {
-                continue;
-            }
-            try {
-                DlcState state = GSON.fromJson(obj, DlcState.class);
-                if (state != null) {
-                    recovered.put(key, state);
-                }
-            } catch (Exception ignored) {
-            }
-        }
-        return recovered;
     }
 }

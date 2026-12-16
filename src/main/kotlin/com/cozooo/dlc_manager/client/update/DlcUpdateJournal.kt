@@ -1,18 +1,29 @@
 package com.cozooo.dlc_manager.client.update
 
+import com.cozooo.dclanguage.DcArray
+import com.cozooo.dclanguage.DcBoolean
 import com.cozooo.dclanguage.DcDocuments
+import com.cozooo.dclanguage.DcObject
+import com.cozooo.dclanguage.DcString
 import com.cozooo.dlc_manager.core.DlcDcFormatUtil
 import com.cozooo.dlc_manager.core.DlcPaths
-import com.google.gson.JsonArray
-import com.google.gson.JsonObject
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
-import java.util.Comparator
+import kotlin.io.path.ExperimentalPathApi
+import kotlin.io.path.PathWalkOption
+import kotlin.io.path.createDirectories
+import kotlin.io.path.deleteExisting
+import kotlin.io.path.exists
+import kotlin.io.path.isDirectory
+import kotlin.io.path.isSymbolicLink
+import kotlin.io.path.name
+import kotlin.io.path.useDirectoryEntries
+import kotlin.io.path.walk
 
-class DlcUpdateJournal private constructor(game: Path, directory: Path, private val entries: JsonArray, private val roots: List<Path>) : AutoCloseable {
+class DlcUpdateJournal private constructor(game: Path, directory: Path, private val entries: DcArray, private val roots: List<Path>) : AutoCloseable {
     private val game = game.toAbsolutePath().normalize()
     private val directory = directory.toAbsolutePath().normalize()
 
@@ -21,40 +32,41 @@ class DlcUpdateJournal private constructor(game: Path, directory: Path, private 
         val internal = directory.parent.parent
         if (normalized.startsWith(internal)) return
         if (internal.startsWith(normalized)) throw IOException("Update target contains pending task: $target")
-        while (!Files.exists(normalized, LinkOption.NOFOLLOW_LINKS) && normalized.parent != null && normalized.parent != game &&
-            !Files.exists(normalized.parent, LinkOption.NOFOLLOW_LINKS)) normalized = normalized.parent
+        while (!normalized.exists(LinkOption.NOFOLLOW_LINKS) && normalized.parent != null && normalized.parent != game &&
+            !normalized.parent.exists(LinkOption.NOFOLLOW_LINKS)) normalized = normalized.parent
         if (!allowed(normalized)) throw IOException("Invalid pending update target: $target")
         checkLinks(normalized)
-        for (value in entries) if (normalized.startsWith(resolve(value.asJsonObject.get("path").asString))) return
+        for (value in entries) if (normalized.startsWith(resolve(value.asObject().getString("path")!!))) return
         val relative = relativePath(game, normalized)
-        val trusted = JsonArray()
+        val trusted = DcArray()
         roots.forEach { trusted.add(relativePath(game, it)) }
         val name = entries.size().toString()
-        val exists = Files.exists(normalized, LinkOption.NOFOLLOW_LINKS)
+        val exists = normalized.exists(LinkOption.NOFOLLOW_LINKS)
         if (exists) copy(normalized, directory.resolve("backups").resolve(name))
-        val entry = JsonObject()
-        entry.addProperty("path", relative)
-        entry.addProperty("backup", name)
-        entry.addProperty("existed", exists)
+        val entry = DcObject()
+        entry.put("path", relative)
+        entry.put("backup", name)
+        entry.put("existed", exists)
         entries.add(entry)
-        val root = JsonObject()
-        root.add("entries", entries)
-        root.add("roots", trusted)
-        DlcDcFormatUtil.writeDocument(directory.resolve("recovery.dc"), DcDocuments.fromJson(root))
+        val root = DcObject()
+        root.put("entries", entries)
+        root.put("roots", trusted)
+        DlcDcFormatUtil.writeDocument(directory.resolve("recovery.dc"), DcDocuments.fromObject(root))
     }
 
     fun rollback() {
         ACTIVE.remove()
         var failure: IOException? = null
         for (index in entries.size() - 1 downTo 0) {
-            val entry = entries[index].asJsonObject
+            val entry = entries[index].asObject()
             try {
-                val target = resolve(entry.get("path").asString)
-                val backup = directory.resolve("backups").resolve(entry.get("backup").asString).normalize()
+                val target = resolve(entry.getString("path") ?: throw IOException("Invalid recovery path"))
+                val backup = directory.resolve("backups").resolve(entry.getString("backup") ?: throw IOException("Invalid recovery backup")).normalize()
                 if (!backup.startsWith(directory.resolve("backups"))) throw IOException("Invalid recovery backup")
-                if (entry.get("existed").asBoolean && !Files.exists(backup)) throw IOException("Missing recovery backup: $backup")
+                val existed = readBoolean(entry, "existed")
+                if (existed && !backup.exists()) throw IOException("Missing recovery backup: $backup")
                 remove(target)
-                if (entry.get("existed").asBoolean) copy(backup, target)
+                if (existed) copy(backup, target)
             } catch (exception: IOException) {
                 if (failure == null) failure = exception else failure.addSuppressed(exception)
             }
@@ -75,7 +87,7 @@ class DlcUpdateJournal private constructor(game: Path, directory: Path, private 
     private fun checkLinks(target: Path) {
         var part: Path? = target
         while (part != null && (part == game || allowed(part))) {
-            if (Files.isSymbolicLink(part)) throw IOException("Cannot update symbolic link: $target")
+            if (part.isSymbolicLink()) throw IOException("Cannot update symbolic link: $target")
             part = part.parent
         }
     }
@@ -99,9 +111,9 @@ class DlcUpdateJournal private constructor(game: Path, directory: Path, private 
         fun open(game: Path, directory: Path): DlcUpdateJournal {
             SYNC.remove()
             val log = directory.resolve("recovery.dc")
-            val saved = if (Files.exists(log)) DcDocuments.read(log).toJson() else JsonObject()
-            val entries = if (saved.has("entries")) saved.getAsJsonArray("entries") else JsonArray()
-            val roots = if (saved.has("roots")) saved.getAsJsonArray("roots").map { resolveRelativePath(game, it.asString) }
+            val saved = if (log.exists()) DcDocuments.read(log).toObject() else DcObject()
+            val entries = if (saved.has("entries")) saved.getArray("entries") else DcArray()
+            val roots = if (saved.has("roots")) (saved.getArray("roots") ?: throw IOException("Invalid pending update recovery journal")).map { resolveRelativePath(game, it.asString()) }
                 else com.cozooo.dlc_manager.core.DlcConfig.getDlcRoots()
             if (entries == null) throw IOException("Invalid pending update recovery journal")
             return DlcUpdateJournal(game, directory, entries, roots.toList()).also {
@@ -145,7 +157,7 @@ class DlcUpdateJournal private constructor(game: Path, directory: Path, private 
             for (anchor in journal.roots + listOf(journal.game)) {
                 val original = anchor.toAbsolutePath().normalize()
                 var ancestor = original
-                while (!Files.exists(ancestor, LinkOption.NOFOLLOW_LINKS)) ancestor = ancestor.parent
+                while (!ancestor.exists(LinkOption.NOFOLLOW_LINKS)) ancestor = ancestor.parent
                 val canonical = ancestor.toRealPath().resolve(ancestor.relativize(original))
                 if (target.startsWith(canonical)) {
                     journal.capture(original.resolve(canonical.relativize(target)))
@@ -163,21 +175,28 @@ class DlcUpdateJournal private constructor(game: Path, directory: Path, private 
             catch (exception: IOException) { throw IllegalStateException("Cannot back up pending update target: $target", exception) }
         }
 
+        private fun readBoolean(obj: DcObject?, key: String): Boolean = when (val value = obj?.get(key)) {
+            is DcBoolean -> value.value()
+            is DcString -> value.value().toBoolean()
+            else -> false
+        }
+
         private fun copy(source: Path, target: Path) {
-            if (Files.isSymbolicLink(source)) throw IOException("Cannot back up symbolic link: $source")
-            if (!Files.isDirectory(source, LinkOption.NOFOLLOW_LINKS)) {
-                Files.createDirectories(target.parent)
+            if (source.isSymbolicLink()) throw IOException("Cannot back up symbolic link: $source")
+            if (!source.isDirectory(LinkOption.NOFOLLOW_LINKS)) {
+                target.parent?.createDirectories()
                 Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES)
                 return
             }
-            Files.createDirectories(target)
-            Files.list(source).use { stream -> for (child in stream.toList()) copy(child, target.resolve(child.fileName)) }
+            target.createDirectories()
+            source.useDirectoryEntries { stream -> for (child in stream.toList()) copy(child, target.resolve(child.name)) }
         }
 
+        @OptIn(ExperimentalPathApi::class)
         private fun remove(target: Path) {
-            if (!Files.exists(target, LinkOption.NOFOLLOW_LINKS)) return
-            if (Files.isSymbolicLink(target)) throw IOException("Cannot restore symbolic link: $target")
-            Files.walk(target).use { paths -> for (path in paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(path) }
+            if (!target.exists(LinkOption.NOFOLLOW_LINKS)) return
+            if (target.isSymbolicLink()) throw IOException("Cannot restore symbolic link: $target")
+            target.walk(PathWalkOption.INCLUDE_DIRECTORIES).sortedDescending().forEach { it.deleteExisting() }
         }
     }
 }

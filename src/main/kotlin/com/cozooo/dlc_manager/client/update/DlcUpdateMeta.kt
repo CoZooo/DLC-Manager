@@ -1,191 +1,68 @@
 package com.cozooo.dlc_manager.client.update
 
 import com.cozooo.dlc_manager.core.DlcDcConfigIO
-import com.google.gson.JsonArray
-import com.google.gson.JsonObject
-import java.io.IOException
-import java.nio.file.Files
+import com.cozooo.dlc_manager.core.DlcDcFormatUtil
 import java.nio.file.Path
-import java.util.LinkedHashMap
 
 class DlcUpdateMeta {
-    private var dlcOld: String? = null
-    private var dlcNew: String? = null
-    private var baseOld: String? = null
-    private var baseNew: String? = null
-    private var timestamp: String? = null
-    private var hidden = false
-    private val changelog: MutableMap<String, String> = LinkedHashMap()
-    private val restorePaths: MutableList<String> = ArrayList()
-    private val createdPaths: MutableList<String> = ArrayList()
+    var dlcOld: String? = null
+    var dlcNew: String? = null
+    var baseOld: String? = null
+    var baseNew: String? = null
+    var timestamp: String? = null
+    @get:JvmName("isHidden")
+    var hidden = false
+    val changelog = mutableMapOf<String, String>()
+    val restorePaths = mutableListOf<String>()
+    val createdPaths = mutableListOf<String>()
+    var versionOld: String? by ::baseOld
+    var versionNew: String? by ::baseNew
+
+    internal val targetBase get() = baseNew?.takeUnless { it.isBlank() } ?: baseOld
+    internal val targetDlc get() = dlcNew?.takeUnless { it.isBlank() } ?: dlcOld
 
     fun save(metaPath: Path?) {
-        if (metaPath == null) {
-            return
-        }
-        try {
-            Files.createDirectories(metaPath.parent)
-            val obj = JsonObject()
-            obj.addProperty("dlc_old", dlcOld ?: "")
-            obj.addProperty("dlc_new", dlcNew ?: "")
-            if (!baseOld.isNullOrBlank()) {
-                obj.addProperty("version_old", baseOld)
-            }
-            if (!baseNew.isNullOrBlank()) {
-                obj.addProperty("version_new", baseNew)
-            }
-            obj.addProperty("timestamp", timestamp ?: "")
-            obj.addProperty("hidden", hidden)
-            if (changelog.isNotEmpty()) {
-                val logObj = JsonObject()
-                for ((key, value) in changelog) {
-                    logObj.addProperty(key, value)
-                }
-                obj.add("changelog", logObj)
-            }
-            val restore = JsonArray()
-            for (path in restorePaths) {
-                restore.add(path)
-            }
-            val created = JsonArray()
-            for (path in createdPaths) {
-                created.add(path)
-            }
-            obj.add("restore", restore)
-            obj.add("created", created)
-            DlcDcConfigIO.write(metaPath, obj, DlcDcConfigIO.Layout.GENERIC)
-        } catch (_: IOException) {
+        val path = DlcDcFormatUtil.toDcPath(metaPath) ?: return
+        DlcDcFormatUtil.editRecord(path) {
+            remove("base_old", "base_new", "isHidden")
+            this["dlc_old"] = dlcOld.orEmpty()
+            this["dlc_new"] = dlcNew.orEmpty()
+            this["version_old"] = baseOld?.takeIf(String::isNotBlank)
+            this["version_new"] = baseNew?.takeIf(String::isNotBlank)
+            this["timestamp"] = timestamp.orEmpty()
+            this["hidden"] = hidden
+            this["changelog"] = changelog
+            this["restore"] = restorePaths
+            this["created"] = createdPaths
         }
     }
 
-    fun getDlcOld(): String? = dlcOld
-
-    fun setDlcOld(dlcOld: String?) {
-        this.dlcOld = dlcOld
-    }
-
-    fun getDlcNew(): String? = dlcNew
-
-    fun setDlcNew(dlcNew: String?) {
-        this.dlcNew = dlcNew
-    }
-
-    fun getBaseOld(): String? = baseOld
-
-    fun getVersionOld(): String? = baseOld
-
-    fun setBaseOld(baseOld: String?) {
-        this.baseOld = baseOld
-    }
-
-    fun setVersionOld(versionOld: String?) {
-        this.baseOld = versionOld
-    }
-
-    fun getBaseNew(): String? = baseNew
-
-    fun getVersionNew(): String? = baseNew
-
-    fun setBaseNew(baseNew: String?) {
-        this.baseNew = baseNew
-    }
-
-    fun setVersionNew(versionNew: String?) {
-        this.baseNew = versionNew
-    }
-
-    fun getTimestamp(): String? = timestamp
-
-    fun setTimestamp(timestamp: String?) {
-        this.timestamp = timestamp
-    }
-
-    fun isHidden(): Boolean = hidden
-
-    fun setHidden(hidden: Boolean) {
-        this.hidden = hidden
-    }
-
-    fun getChangelog(): MutableMap<String, String> = changelog
-
-    fun setChangelog(values: Map<String, String>?) {
+    fun setChangelog(values: Map<out String?, String?>?) {
         changelog.clear()
-        if (values == null) {
-            return
-        }
-        for ((key, value) in values) {
-            if (!key.isNullOrBlank() && !value.isNullOrBlank()) {
-                val normalizedKey = DlcDcConfigIO.normalizeLangKey(key)
-                if (normalizedKey != null) {
-                    changelog[normalizedKey] = value
-                }
-            }
+        values?.forEach { (key, value) ->
+            if (!key.isNullOrBlank() && !value.isNullOrBlank()) changelog[key.lowercase()] = value
         }
     }
 
-    fun resolveChangelog(lang: String?): String {
-        if (changelog.isEmpty()) {
-            return ""
-        }
-        val key = DlcDcConfigIO.normalizeLangKey(lang)
-        if (key != null && changelog.containsKey(key)) {
-            return changelog[key] ?: ""
-        }
-        if (changelog.containsKey("en_us")) {
-            return changelog["en_us"] ?: ""
-        }
-        return changelog.values.firstOrNull() ?: ""
-    }
-
-    fun getRestorePaths(): MutableList<String> = restorePaths
-
-    fun getCreatedPaths(): MutableList<String> = createdPaths
+    fun resolveChangelog(lang: String?): String =
+        DlcDcConfigIO.normalizeLangKey(lang)?.let(changelog::get)
+            ?: changelog["en_us"] ?: changelog.values.firstOrNull().orEmpty()
 
     companion object {
         @JvmStatic
         fun load(metaPath: Path?): DlcUpdateMeta? {
-            if (metaPath == null || !Files.exists(metaPath)) {
-                return null
+            val record = DlcDcFormatUtil.readRecord(metaPath) ?: return null
+            return DlcUpdateMeta().apply {
+                dlcOld = record.text("dlc_old")
+                dlcNew = record.text("dlc_new")
+                baseOld = record.text("version_old")?.takeIf(String::isNotBlank) ?: record.text("base_old")
+                baseNew = record.text("version_new")?.takeIf(String::isNotBlank) ?: record.text("base_new")
+                timestamp = record.text("timestamp")
+                hidden = record.flag("hidden")
+                setChangelog(record.entries("changelog"))
+                restorePaths += record.strings("restore")
+                createdPaths += record.strings("created")
             }
-            val obj = DlcDcConfigIO.read(metaPath, DlcDcConfigIO.Layout.GENERIC) ?: return null
-            val meta = DlcUpdateMeta()
-            meta.dlcOld = DlcDcConfigIO.getStringIgnoreCase(obj, "dlc_old")
-            meta.dlcNew = DlcDcConfigIO.getStringIgnoreCase(obj, "dlc_new")
-            meta.baseOld = firstNonBlank(DlcDcConfigIO.getStringIgnoreCase(obj, "version_old"), DlcDcConfigIO.getStringIgnoreCase(obj, "base_old"))
-            meta.baseNew = firstNonBlank(DlcDcConfigIO.getStringIgnoreCase(obj, "version_new"), DlcDcConfigIO.getStringIgnoreCase(obj, "base_new"))
-            meta.timestamp = DlcDcConfigIO.getStringIgnoreCase(obj, "timestamp")
-            meta.hidden = DlcDcConfigIO.getBooleanIgnoreCase(obj, "hidden", false)
-            val logObj = DlcDcConfigIO.getObjectIgnoreCase(obj, "changelog")
-            if (logObj != null) {
-                for ((key, value) in logObj.entrySet()) {
-                    if (value != null && value.isJsonPrimitive) {
-                        val raw = value.asString
-                        if (!raw.isNullOrBlank()) {
-                            val normalizedKey = DlcDcConfigIO.normalizeLangKey(key)
-                            if (normalizedKey != null) {
-                                meta.changelog[normalizedKey] = raw
-                            }
-                        }
-                    }
-                }
-            }
-            val restoreArray = DlcDcConfigIO.getArrayIgnoreCase(obj, "restore")
-            restoreArray?.forEach { element ->
-                if (element != null && element.isJsonPrimitive) {
-                    meta.restorePaths.add(element.asString)
-                }
-            }
-            val createdArray = DlcDcConfigIO.getArrayIgnoreCase(obj, "created")
-            createdArray?.forEach { element ->
-                if (element != null && element.isJsonPrimitive) {
-                    meta.createdPaths.add(element.asString)
-                }
-            }
-            return meta
-        }
-
-        private fun firstNonBlank(primary: String?, fallback: String?): String? {
-            return if (primary.isNullOrBlank()) fallback else primary
         }
     }
 }

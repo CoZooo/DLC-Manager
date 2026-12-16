@@ -47,11 +47,8 @@ class DlcPlatformServicesProvider : DlcPlatformServices.Provider {
         return try {
             when {
                 Platform.isFabric() -> "Fabric"
-                //? if >=1.21.1 {
-                //Platform.getOptionalMod("neoforge").isPresent -> "NeoForge"
-                //?} else {
-                Platform.isForge() -> "Forge"
-                //?}
+                Platform.isModLoaded("neoforge") -> "NeoForge"
+                Platform.isModLoaded("forge") -> "Forge"
                 else -> ""
             }
         } catch (_: Throwable) {
@@ -120,7 +117,6 @@ class DlcPlatformServicesProvider : DlcPlatformServices.Provider {
     }
 
     companion object {
-        @JvmStatic
         fun init() {
             DlcPlatformServices.setProvider(DlcPlatformServicesProvider())
         }

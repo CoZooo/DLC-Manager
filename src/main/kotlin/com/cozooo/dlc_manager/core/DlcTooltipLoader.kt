@@ -1,34 +1,36 @@
 package com.cozooo.dlc_manager.core
 
-import com.google.gson.Gson
-import com.google.gson.GsonBuilder
-import com.google.gson.JsonArray
-import com.google.gson.JsonElement
-import com.google.gson.JsonObject
-import com.google.gson.JsonPrimitive
+import com.cozooo.dclanguage.DcArray
+import com.cozooo.dclanguage.DcObject
+import com.cozooo.dclanguage.DcString
+import com.cozooo.dclanguage.DcValue
 import java.io.IOException
-import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Locale
+import kotlin.io.path.createDirectories
+import kotlin.io.path.exists
+import kotlin.io.path.isDirectory
+import kotlin.io.path.name
+import kotlin.io.path.useDirectoryEntries
 
 class DlcTooltipLoader {
     fun loadTooltips(dlcRoot: Path): Map<String, TooltipData> {
         val result = HashMap<String, TooltipData>()
         val infoDir = dlcRoot.resolve("info")
-        if (!Files.isDirectory(infoDir)) {
+        if (!infoDir.isDirectory()) {
             return result
         }
         try {
-            Files.list(infoDir).use { stream ->
+            infoDir.useDirectoryEntries { stream ->
                 stream
-                    .filter { path -> path.fileName != null && DlcDcFormatUtil.isDcName(path.fileName.toString()) }
+                    .filter { path -> path.fileName != null && DlcDcFormatUtil.isDcName(path.name) }
                     .filter { path -> !isInfoMetaFile(path) }
                     .forEach { path ->
                         val entry = readEntry(path)
                         if (entry != null && entry.dlcName != null) {
                             val data = TooltipData(
                                 entry.dlcIdentifier,
-                                entry.tip,
+                                entry.tip ?: emptyMap(),
                                 entry.displayName,
                                 entry.type,
                                 entry.typeValid,
@@ -43,11 +45,11 @@ class DlcTooltipLoader {
                                 entry.fileNames,
                                 entry.source,
                                 entry.alarm,
+                                entry.alarmTips,
+                                entry.includes,
+                                entry.remoteEntries,
+                                DlcFileMatch.mode(entry.matchMode),
                             )
-                            data.setAlarmTips(entry.alarmTips)
-                            data.setIncludes(entry.includes)
-                            data.setRemoteEntries(entry.remoteEntries)
-                            data.setMatchMode(entry.matchMode)
                             result[entry.dlcName!!] = data
                         }
                     }
@@ -70,12 +72,12 @@ class DlcTooltipLoader {
             return
         }
         try {
-            Files.createDirectories(infoDir)
+            infoDir.createDirectories()
         } catch (_: IOException) {
             return
         }
         var path = DlcDcFormatUtil.resolveConfigPath(infoDir, dlcName)
-        if (path != null && Files.exists(path)) {
+        if (path != null && path.exists()) {
             updateTooltipFile(path, dlcName, type, updateExistingType)
             return
         }
@@ -95,28 +97,26 @@ class DlcTooltipLoader {
             null,
             false,
             true,
-            JsonPrimitive(""),
-            JsonPrimitive(""),
+            DcString.of(""),
+            DcString.of(""),
             false,
-            JsonObject(),
+            DcObject(),
         )
         writeTooltipObject(path, obj)
     }
 
     private fun findExistingTooltipByDlcName(infoDir: Path?, dlcName: String?): Path? {
-        if (infoDir == null || dlcName.isNullOrBlank() || !Files.isDirectory(infoDir)) {
+        if (infoDir == null || dlcName.isNullOrBlank() || !infoDir.isDirectory()) {
             return null
         }
         return try {
-            Files.list(infoDir).use { stream ->
+            infoDir.useDirectoryEntries { stream ->
                 stream
-                    .filter { path -> path.fileName != null && DlcDcFormatUtil.isDcName(path.fileName.toString()) }
-                    .filter { path ->
+                    .filter { path -> path.fileName != null && DlcDcFormatUtil.isDcName(path.name) }
+                    .firstOrNull { path ->
                         val entry = readEntry(path)
                         entry != null && dlcName == entry.dlcName
                     }
-                    .findFirst()
-                    .orElse(null)
             }
         } catch (_: IOException) {
             null
@@ -126,7 +126,7 @@ class DlcTooltipLoader {
     private fun updateTooltipFile(path: Path, dlcName: String, type: DlcType?, updateExistingType: Boolean) {
         var obj = readTooltipObject(path) ?: return
         var displayName = localizedObjectFromAny(obj, "DisplayName")
-        if (displayName.entrySet().isEmpty()) {
+        if (displayName.isEmpty) {
             displayName = buildDefaultDisplayName(dlcName)
         }
         var identifier = getIdentifier(obj)
@@ -214,13 +214,13 @@ class DlcTooltipLoader {
             }
         }
         val tipObj = localizedObjectFromAny(obj, "tip")
-        if (tipObj.entrySet().isNotEmpty()) {
+        if (!tipObj.isEmpty) {
             val tips = HashMap<String, String>()
             for ((key, value) in tipObj.entrySet()) {
-                if (value.isJsonPrimitive) {
+                if (value.isScalar) {
                     val normalizedKey = DlcDcConfigIO.normalizeLangKey(key)
                     if (normalizedKey != null) {
-                        tips[normalizedKey] = value.asString
+                        tips[normalizedKey] = value.asString()
                     }
                 }
             }
@@ -230,7 +230,7 @@ class DlcTooltipLoader {
         return entry
     }
 
-    private fun isTooltipConfigObject(obj: JsonObject?): Boolean {
+    private fun isTooltipConfigObject(obj: DcObject?): Boolean {
         if (obj == null) {
             return false
         }
@@ -250,67 +250,51 @@ class DlcTooltipLoader {
             DlcDcConfigIO.hasIgnoreCase(obj, "Alarm")
     }
 
-    private fun readTooltipObject(path: Path?): JsonObject? {
+    private fun readTooltipObject(path: Path?): DcObject? {
         if (path?.fileName == null) {
             return null
         }
         return DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.DLC_STRUCTURED)
     }
 
-    private fun writeTooltipObject(path: Path?, obj: JsonObject?) {
+    private fun writeTooltipObject(path: Path?, obj: DcObject?) {
         if (path == null) {
             return
         }
         DlcDcConfigIO.write(path, obj, DlcDcConfigIO.Layout.DLC_STRUCTURED)
     }
 
-    private fun needsDcLayoutMigration(path: Path?): Boolean {
-        if (path?.fileName == null || !DlcDcFormatUtil.isDcName(path.fileName.toString())) {
-            return false
-        }
-        return try {
-            val text = Files.readString(path)
-            if (text.isNullOrBlank()) {
-                false
-            } else {
-                !text.contains("[basic]")
-            }
-        } catch (_: IOException) {
-            false
-        }
-    }
-
-    private fun getString(obj: JsonObject?, key: String): String? {
+    private fun getString(obj: DcObject?, key: String): String? {
         return DlcDcConfigIO.getStringIgnoreCase(obj, key)
     }
 
-    private fun getIdentifier(obj: JsonObject?): String? {
+    private fun getIdentifier(obj: DcObject?): String? {
         return getString(obj, "identifier")
     }
 
-    private fun getFileName(obj: JsonObject?): String? {
+    private fun getFileName(obj: DcObject?): String? {
         return getString(obj, "source")
     }
 
-    private fun getBoolean(obj: JsonObject?, key: String, fallback: Boolean): Boolean {
+    private fun getBoolean(obj: DcObject?, key: String, fallback: Boolean): Boolean {
         return DlcDcConfigIO.getBooleanIgnoreCase(obj, key, fallback)
     }
 
-    private fun isValidDependencyElement(element: JsonElement?): Boolean {
-        if (element == null || element.isJsonNull) {
+    private fun isValidDependencyElement(element: DcValue?): Boolean {
+        if (element == null || element.isNull) {
             return false
         }
-        return element.isJsonPrimitive || element.isJsonArray || element.isJsonObject
+        return element.isScalar || element.isArray || element.isObject
     }
 
-    private fun needsKeyMigration(obj: JsonObject?): Boolean {
+    private fun needsKeyMigration(obj: DcObject?): Boolean {
         if (obj == null) {
             return false
         }
         return !DlcDcConfigIO.hasIgnoreCase(obj, "source") || !DlcDcConfigIO.hasIgnoreCase(obj, "identifier")
     }
 
-    private fun hasLegacyDownloadKeys(obj: JsonObject?): Boolean {
+    private fun hasLegacyDownloadKeys(obj: DcObject?): Boolean {
         if (obj == null) {
             return false
         }
@@ -322,28 +306,28 @@ class DlcTooltipLoader {
             DlcDcConfigIO.hasIgnoreCase(obj, "priority")
     }
 
-    private fun normalizeRelationElement(element: JsonElement?): JsonElement {
-        if (element == null || element.isJsonNull) {
-            return JsonPrimitive("")
+    private fun normalizeRelationElement(element: DcValue?): DcValue {
+        if (element == null || element.isNull) {
+            return DcString.of("")
         }
-        if (element.isJsonPrimitive) {
+        if (element.isScalar) {
             return element.deepCopy()
         }
-        if (element.isJsonArray) {
-            val array = JsonArray()
-            for (child in element.asJsonArray) {
+        if (element is DcArray) {
+            val array = DcArray()
+            for (child in element) {
                 array.add(normalizeRelationElement(child))
             }
             return array
         }
-        val obj = element.asJsonObject
+        val obj = element.asObject()
         if (isIdentifierOnlyRelationObject(obj)) {
-            val normalized = JsonObject()
+            val normalized = DcObject()
             val identifier = resolveRelationIdentifier(obj)
-            normalized.addProperty("identifier", identifier ?: "")
+            normalized.put("identifier", identifier ?: "")
             return normalized
         }
-        val normalized = JsonObject()
+        val normalized = DcObject()
         for ((key, value) in obj.entrySet()) {
             var targetKey = key ?: continue
             if (isIdentifierAlias(key)) {
@@ -352,13 +336,13 @@ class DlcTooltipLoader {
             if (normalized.has(targetKey)) {
                 continue
             }
-            normalized.add(targetKey, normalizeRelationElement(value))
+            normalized.put(targetKey, normalizeRelationElement(value))
         }
         return normalized
     }
 
-    private fun isIdentifierOnlyRelationObject(obj: JsonObject?): Boolean {
-        if (obj == null || obj.entrySet().isEmpty()) {
+    private fun isIdentifierOnlyRelationObject(obj: DcObject?): Boolean {
+        if (obj == null || obj.isEmpty) {
             return false
         }
         var hasIdField = false
@@ -375,7 +359,7 @@ class DlcTooltipLoader {
         return hasIdField
     }
 
-    private fun resolveRelationIdentifier(obj: JsonObject?): String? {
+    private fun resolveRelationIdentifier(obj: DcObject?): String? {
         return getString(obj, "identifier")
     }
 
@@ -384,42 +368,42 @@ class DlcTooltipLoader {
     }
 
     private fun buildOrderedTooltipObject(
-        source: JsonObject?,
+        source: DcObject?,
         dlcName: String?,
         dlcIdentifier: String?,
-        displayName: JsonObject?,
+        displayName: DcObject?,
         type: String?,
         appliedTarget: String?,
         redirectUrl: String?,
         hidden: Boolean,
         allowEnableByAll: Boolean,
-        dependencies: JsonElement?,
-        conflicts: JsonElement?,
+        dependencies: DcValue?,
+        conflicts: DcValue?,
         alarm: Boolean,
-        tip: JsonObject?,
-    ): JsonObject {
-        val ordered = JsonObject()
+        tip: DcObject?,
+    ): DcObject {
+        val ordered = DcObject()
         val sourceValue = getString(source, "source") ?: dlcName
-        ordered.addProperty("source", sourceValue)
-        ordered.addProperty("identifier", dlcIdentifier ?: dlcName)
+        ordered.put("source", sourceValue)
+        ordered.put("identifier", dlcIdentifier ?: dlcName)
         var normalizedDisplay = displayName
-        if (normalizedDisplay == null || normalizedDisplay.entrySet().isEmpty()) {
+        if (normalizedDisplay == null || normalizedDisplay.isEmpty) {
             normalizedDisplay = buildDefaultDisplayName(dlcName)
         }
-        ordered.add("DisplayName", normalizedDisplay)
-        ordered.addProperty("type", type)
+        ordered.put("DisplayName", normalizedDisplay)
+        ordered.put("type", type)
         if (!appliedTarget.isNullOrBlank()) {
-            ordered.addProperty("target", appliedTarget)
+            ordered.put("target", appliedTarget)
         }
         if (!redirectUrl.isNullOrBlank()) {
-            ordered.addProperty("RedirectUrl", redirectUrl)
+            ordered.put("RedirectUrl", redirectUrl)
         }
-        ordered.addProperty("hidden", hidden)
-        ordered.addProperty("AllowEnableByAll", allowEnableByAll)
-        ordered.add("dependencies", dependencies ?: JsonPrimitive(""))
-        ordered.add("conflicts", conflicts ?: JsonPrimitive(""))
-        ordered.addProperty("alarm", alarm)
-        ordered.add("tip", tip ?: JsonObject())
+        ordered.put("hidden", hidden)
+        ordered.put("AllowEnableByAll", allowEnableByAll)
+        ordered.put("dependencies", dependencies ?: DcString.of(""))
+        ordered.put("conflicts", conflicts ?: DcString.of(""))
+        ordered.put("alarm", alarm)
+        ordered.put("tip", tip ?: DcObject())
         if (source != null) {
             for ((key, value) in source.entrySet()) {
                 if (key == null || ordered.has(key)) {
@@ -434,82 +418,82 @@ class DlcTooltipLoader {
                 ) {
                     continue
                 }
-                ordered.add(key, value)
+                ordered.put(key, value)
             }
         }
         return ordered
     }
 
-    private fun buildDefaultDisplayName(dlcName: String?): JsonObject {
-        val obj = JsonObject()
+    private fun buildDefaultDisplayName(dlcName: String?): DcObject {
+        val obj = DcObject()
         if (dlcName != null) {
-            obj.addProperty("en_us", dlcName)
+            obj.put("en_us", dlcName)
         }
         return obj
     }
 
-    private fun readLocalized(obj: JsonObject?): Map<String, String> {
+    private fun readLocalized(obj: DcObject?): Map<String, String> {
         val values = HashMap<String, String>()
         if (obj == null) {
             return values
         }
         for ((key, value) in obj.entrySet()) {
-            if (value.isJsonPrimitive) {
+            if (value.isScalar) {
                 val normalizedKey = DlcDcConfigIO.normalizeLangKey(key)
                 if (normalizedKey != null) {
-                    values[normalizedKey] = value.asString
+                    values[normalizedKey] = value.asString()
                 }
             }
         }
         return values
     }
 
-    private fun sanitizeLocalized(obj: JsonObject?): JsonObject {
-        val result = JsonObject()
+    private fun sanitizeLocalized(obj: DcObject?): DcObject {
+        val result = DcObject()
         if (obj == null) {
             return result
         }
         for ((key, value) in obj.entrySet()) {
-            if (value.isJsonPrimitive) {
+            if (value.isScalar) {
                 val normalizedKey = DlcDcConfigIO.normalizeLangKey(key)
                 if (normalizedKey != null) {
-                    result.addProperty(normalizedKey, value.asString)
+                    result.put(normalizedKey, value.asString())
                 }
             }
         }
         return result
     }
 
-    private fun localizedObjectFromAny(obj: JsonObject?, key: String): JsonObject {
+    private fun localizedObjectFromAny(obj: DcObject?, key: String): DcObject {
         val localized = sanitizeLocalized(DlcDcConfigIO.getObjectIgnoreCase(obj, key))
-        if (localized.entrySet().isNotEmpty()) {
+        if (!localized.isEmpty) {
             return localized
         }
         val single = DlcDcConfigIO.getStringIgnoreCase(obj, key)
         if (!single.isNullOrBlank()) {
-            localized.addProperty("en_us", single)
+            localized.put("en_us", single)
         }
         return localized
     }
 
-    private fun parseDependencyNames(element: JsonElement?): List<String> {
+    private fun parseDependencyNames(element: DcValue?): List<String> {
         val result = LinkedHashSet<String>()
         collectDependencyNames(element, result)
         return ArrayList(result)
     }
 
-    private fun parseFileNames(element: JsonElement?): List<String> {
+    private fun parseFileNames(element: DcValue?): List<String> {
         val result = LinkedHashSet<String>()
         collectFileNames(element, result)
         return ArrayList(result)
     }
 
-    private fun collectFileNames(element: JsonElement?, result: MutableSet<String>) {
-        if (element == null || element.isJsonNull) {
+    private fun collectFileNames(element: DcValue?, result: MutableSet<String>) {
+        if (element == null || element.isNull) {
             return
         }
-        if (element.isJsonPrimitive) {
-            val raw = element.asString
+        if (element.isScalar) {
+            val raw = element.asString()
             for (part in raw.split("[\\n\\r,]+".toRegex())) {
                 val trimmed = part.trim()
                 if (trimmed.isNotEmpty()) {
@@ -518,26 +502,25 @@ class DlcTooltipLoader {
             }
             return
         }
-        if (element.isJsonArray) {
-            for (child in element.asJsonArray) {
+        if (element is DcArray) {
+            for (child in element) {
                 collectFileNames(child, result)
             }
             return
         }
-        if (element.isJsonObject) {
-            val obj = element.asJsonObject
-            for ((_, value) in obj.entrySet()) {
+        if (element is DcObject) {
+            for ((_, value) in element.entrySet()) {
                 collectFileNames(value, result)
             }
         }
     }
 
-    private fun collectDependencyNames(element: JsonElement?, result: MutableSet<String>) {
-        if (element == null || element.isJsonNull) {
+    private fun collectDependencyNames(element: DcValue?, result: MutableSet<String>) {
+        if (element == null || element.isNull) {
             return
         }
-        if (element.isJsonPrimitive) {
-            val raw = element.asString
+        if (element.isScalar) {
+            val raw = element.asString()
             for (part in raw.split("[\\n\\r,]+".toRegex())) {
                 val trimmed = part.trim()
                 if (trimmed.isNotEmpty()) {
@@ -546,24 +529,23 @@ class DlcTooltipLoader {
             }
             return
         }
-        if (element.isJsonArray) {
-            for (child in element.asJsonArray) {
+        if (element is DcArray) {
+            for (child in element) {
                 collectDependencyNames(child, result)
             }
             return
         }
-        if (element.isJsonObject) {
-            val obj = element.asJsonObject
-            val name = getString(obj, "identifier")
+        if (element is DcObject) {
+            val name = getString(element, "identifier")
             if (!name.isNullOrBlank()) {
                 result.add(name.trim())
-                collectDependencyNames(DlcDcConfigIO.getIgnoreCase(obj, "dependencies"), result)
+                collectDependencyNames(DlcDcConfigIO.getIgnoreCase(element, "dependencies"), result)
                 return
             }
-            for ((key, value) in obj.entrySet()) {
+            for ((key, value) in element.entrySet()) {
                 val before = result.size
                 collectDependencyNames(value, result)
-                if (result.size == before && value != null && value.isJsonObject && !key.isNullOrBlank()) {
+                if (result.size == before && value != null && value.isObject && !key.isNullOrBlank()) {
                     result.add(key.trim())
                 }
             }
@@ -591,66 +573,33 @@ class DlcTooltipLoader {
         var alarmTips: Map<String, String> = emptyMap()
         var matchMode: String = "hash"
         var includes: List<String> = emptyList()
-        var remoteEntries: List<JsonObject> = emptyList()
+        var remoteEntries: List<DcObject> = emptyList()
     }
 
-    class TooltipData(
-        private val identifier: String?,
-        tips: Map<String, String>?,
-        displayName: Map<String, String>?,
-        private val type: DlcType?,
-        private val typeValid: Boolean,
-        private val hasTypeField: Boolean,
-        private val configType: Boolean,
-        private val hidden: Boolean,
-        private val allowEnableByAll: Boolean,
-        dependencies: List<String>?,
-        conflicts: List<String>?,
-        private val appliedTargetRaw: String?,
-        private val redirectUrl: String?,
-        fileNames: List<String>?,
-        private val source: String?,
-        private val alarm: Boolean,
-    ) {
-        private val tips: Map<String, String> = tips ?: emptyMap()
-        private val displayName: Map<String, String> = displayName ?: emptyMap()
-        private val dependencies: List<String> = dependencies ?: emptyList()
-        private val conflicts: List<String> = conflicts ?: emptyList()
-        private val fileNames: List<String> = fileNames ?: emptyList()
-        private var alarmTips: Map<String, String> = emptyMap()
-        private var includes: List<String> = emptyList()
-        private var remoteEntries: List<JsonObject> = emptyList()
-
-        fun getTips(): Map<String, String> = tips
-        private var matchMode: String = "hash"
-        fun getMatchMode(): String = matchMode
-        fun setMatchMode(value: String?) { matchMode = DlcFileMatch.mode(value) }
-
-        fun getIdentifier(): String? = identifier
-        fun getDisplayName(): Map<String, String> = displayName
-        fun getType(): DlcType? = type
-        fun isTypeValid(): Boolean = typeValid
-        fun hasTypeField(): Boolean = hasTypeField
-        fun isConfigType(): Boolean = configType
-        fun isHidden(): Boolean = hidden
-        fun AllowEnableByAll(): Boolean = allowEnableByAll
-        fun getDependencies(): List<String> = dependencies
-        fun getConflicts(): List<String> = conflicts
-        fun getAppliedTargetRaw(): String? = appliedTargetRaw
-        fun getRedirectUrl(): String? = redirectUrl
-        fun getFileNames(): List<String> = fileNames
-        fun getSource(): String? = source
-        fun isAlarm(): Boolean = alarm
-        fun getAlarmTips(): Map<String, String> = alarmTips
-        fun setAlarmTips(values: Map<String, String>?) { alarmTips = values ?: emptyMap() }
-        fun getIncludes(): List<String> = includes
-        fun setIncludes(values: List<String>?) { includes = values ?: emptyList() }
-        fun getRemoteEntries(): List<JsonObject> = remoteEntries
-        fun setRemoteEntries(values: List<JsonObject>?) { remoteEntries = values ?: emptyList() }
-    }
+    data class TooltipData(
+        val identifier: String?,
+        val tips: Map<String, String> = emptyMap(),
+        val displayName: Map<String, String> = emptyMap(),
+        val type: DlcType?,
+        val typeValid: Boolean,
+        val hasTypeField: Boolean,
+        val configType: Boolean,
+        val hidden: Boolean,
+        val allowEnableByAll: Boolean,
+        val dependencies: List<String> = emptyList(),
+        val conflicts: List<String> = emptyList(),
+        val appliedTargetRaw: String?,
+        val redirectUrl: String?,
+        val fileNames: List<String> = emptyList(),
+        val source: String?,
+        val alarm: Boolean,
+        val alarmTips: Map<String, String> = emptyMap(),
+        val includes: List<String> = emptyList(),
+        val remoteEntries: List<DcObject> = emptyList(),
+        val matchMode: String = "hash",
+    )
 
     companion object {
-        private val GSON: Gson = GsonBuilder().create()
         private val TYPE_MAP: Map<String, DlcType> = mapOf(
             "mod" to DlcType.MOD,
             "resourcepack" to DlcType.RESOURCE_PACK,
@@ -662,7 +611,6 @@ class DlcTooltipLoader {
             "others" to DlcType.UNKNOWN,
         )
 
-        @JvmStatic
         fun parseTypeString(raw: String?): DlcType? {
             if (raw == null) {
                 return null
@@ -670,7 +618,6 @@ class DlcTooltipLoader {
             return TYPE_MAP[raw.lowercase(Locale.ROOT)]
         }
 
-        @JvmStatic
         fun toTypeString(type: DlcType?): String {
             if (type == null) {
                 return "others"
@@ -686,13 +633,12 @@ class DlcTooltipLoader {
             }
         }
 
-        @JvmStatic
         fun parseType(raw: String?): DlcType? {
             return parseTypeString(raw)
         }
 
-        private fun parseStringList(element: JsonElement?): List<String> {
-            if (element == null || element.isJsonNull) return emptyList()
+        private fun parseStringList(element: DcValue?): List<String> {
+            if (element == null || element.isNull) return emptyList()
             val result = ArrayList<String>()
             fun add(value: String?) {
                 value?.split(',', '\n', '\r')?.forEach { token ->
@@ -701,22 +647,22 @@ class DlcTooltipLoader {
                 }
             }
             when {
-                element.isJsonPrimitive -> add(element.asString)
-                element.isJsonArray -> element.asJsonArray.forEach { value -> if (value.isJsonPrimitive) add(value.asString) }
-                element.isJsonObject -> element.asJsonObject.entrySet().forEach { (key, value) ->
-                    if (value.isJsonPrimitive) add(if (value.asString.isBlank()) key else value.asString) else if (value.isJsonNull) add(key)
+                element.isScalar -> add(element.asString())
+                element is DcArray -> element.forEach { value -> if (value.isScalar) add(value.asString()) }
+                element is DcObject -> element.entrySet().forEach { (key, value) ->
+                    if (value.isScalar) add(if (value.asString().isBlank()) key else value.asString()) else if (value.isNull) add(key)
                 }
             }
             return result
         }
 
-        private fun parseRemoteEntries(remote: JsonObject?): List<JsonObject> {
+        private fun parseRemoteEntries(remote: DcObject?): List<DcObject> {
             if (remote == null) return emptyList()
-            val result = ArrayList<JsonObject>()
+            val result = ArrayList<DcObject>()
             for ((identifier, value) in remote.entrySet()) {
-                if (!value.isJsonObject) continue
-                val copy = value.asJsonObject.deepCopy()
-                if (!copy.has("identifier")) copy.addProperty("identifier", identifier)
+                val obj = value as? DcObject ?: continue
+                val copy = obj.deepCopy()
+                if (!copy.has("identifier")) copy.put("identifier", identifier)
                 result.add(copy)
             }
             return result

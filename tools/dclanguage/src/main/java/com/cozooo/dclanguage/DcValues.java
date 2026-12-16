@@ -1,35 +1,35 @@
 package com.cozooo.dclanguage;
 
-import com.google.gson.JsonElement;
-
 final class DcValues {
     private DcValues() { }
-    static boolean same(JsonElement first, JsonElement second) {
+
+    static boolean same(DcValue first, DcValue second) {
         if (first == second) return true;
         if (first == null || second == null) return false;
-        if (first.isJsonNull() || second.isJsonNull()) return first.isJsonNull() && second.isJsonNull();
-        if (first.isJsonObject() && second.isJsonObject()) {
-            if (!first.getAsJsonObject().keySet().equals(second.getAsJsonObject().keySet())) return false;
-            for (var entry : first.getAsJsonObject().entrySet()) {
-                if (!same(entry.getValue(), second.getAsJsonObject().get(entry.getKey()))) return false;
+        if (first.isNull() || second.isNull()) return first.isNull() && second.isNull();
+        if (first instanceof DcObject a && second instanceof DcObject b) {
+            if (!a.keySet().equals(b.keySet())) return false;
+            for (var entry : a.entrySet()) {
+                if (!same(entry.getValue(), b.get(entry.getKey()))) return false;
             }
             return true;
         }
-        if (first.isJsonArray() && second.isJsonArray()) {
-            if (first.getAsJsonArray().size() != second.getAsJsonArray().size()) return false;
-            for (int i = 0; i < first.getAsJsonArray().size(); i++) {
-                if (!same(first.getAsJsonArray().get(i), second.getAsJsonArray().get(i))) return false;
+        if (first instanceof DcArray a && second instanceof DcArray b) {
+            if (a.size() != b.size()) return false;
+            for (int i = 0; i < a.size(); i++) {
+                if (!same(a.get(i), b.get(i))) return false;
             }
             return true;
         }
-        if (!first.isJsonPrimitive() || !second.isJsonPrimitive()) return false;
-        var a = first.getAsJsonPrimitive();
-        var b = second.getAsJsonPrimitive();
-        if (a.isNumber() || b.isNumber()) {
-            if (!a.isNumber() || !b.isNumber()) return false;
-            try { return a.getAsBigDecimal().compareTo(b.getAsBigDecimal()) == 0; }
-            catch (NumberFormatException exception) { return false; }
+        if (first instanceof DcNumber a && second instanceof DcNumber b) {
+            return a.value().compareTo(b.value()) == 0;
         }
-        return a.equals(b);
+        if (first instanceof DcString a && second instanceof DcString b) {
+            return a.value().equals(b.value());
+        }
+        if (first instanceof DcBoolean a && second instanceof DcBoolean b) {
+            return a.value() == b.value();
+        }
+        return false;
     }
 }

@@ -26,11 +26,10 @@ import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.screens.PauseScreen
 import net.minecraft.client.gui.screens.Screen
 import net.minecraft.network.chat.Component
-import java.util.ArrayDeque
-import java.util.Collections
 import java.util.EnumMap
 import java.util.Locale
-import java.util.concurrent.CompletableFuture
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 class DlcServerScreen(
     private val parent: Screen?,
@@ -69,14 +68,17 @@ class DlcServerScreen(
     private var hasRequiredEntries = false
     private var promptedRemoteDownload = false
     private var hasServerTaczMod = false
-    @Volatile
-    private var refreshing = false
+    private val scope by lazy { serverPageScope() }
+    private var refreshJob: Job? = null
+    private val refreshing get() = refreshJob?.isActive == true
+    private lateinit var dependencies: DlcServerDependencies
 
     init {
         setInfo(info)
     }
 
     private fun setInfo(info: DlcServerInfo?) {
+        invalidateSearchEntries()
         items.clear()
         itemsByIdentifier.clear()
         baseline.clear()
@@ -100,6 +102,7 @@ class DlcServerScreen(
                 }
             }
         }
+        dependencies = DlcServerDependencies(items)
         applyPresetOverrides()
     }
 
@@ -122,7 +125,7 @@ class DlcServerScreen(
                 if (group.isNullOrEmpty()) {
                     continue
                 }
-                rows.add(DlcServerListRow.groupHeader(type))
+                rows.add(DlcServerListRow.GroupHeader(type))
                 addGroupedRows(group)
             }
         } else {
@@ -140,15 +143,15 @@ class DlcServerScreen(
         for ((path, pathItems) in byPath) {
             if (path == "__root__") {
                 if (hasSubDir) {
-                    rows.add(DlcServerListRow.pathHeader(resolvePathLabel(path), pathItems, true, firstPathHeader))
+                    rows.add(DlcServerListRow.PathHeader(resolvePathLabel(path), pathItems, true, firstPathHeader))
                     firstPathHeader = false
                 }
             } else {
-                rows.add(DlcServerListRow.pathHeader(resolvePathLabel(path), pathItems, false, firstPathHeader))
+                rows.add(DlcServerListRow.PathHeader(resolvePathLabel(path), pathItems, false, firstPathHeader))
                 firstPathHeader = false
             }
             for (item in pathItems) {
-                rows.add(DlcServerListRow.item(item))
+                rows.add(DlcServerListRow.Item(item))
             }
         }
     }
@@ -169,7 +172,7 @@ class DlcServerScreen(
 
     private fun openServerTools() {
         if (applying) return
-        Minecraft.getInstance().setScreen(DlcServerManagerScreen(this, entry, buildInfoSnapshot(), DlcServerManagerScreen.Tab.SERVERS, openedFromIngame))
+        Minecraft.getInstance().setScreen(DlcServerManagerScreen(this, entry, buildInfoSnapshot(), openedFromIngame))
     }
 
     private fun openServerList() {
@@ -200,17 +203,15 @@ class DlcServerScreen(
 
     fun getItemsSnapshot(): List<DlcServerItem> = ArrayList(items)
 
-    private fun buildInfoSnapshot(): DlcServerInfo {
-        val info = DlcServerInfo()
-        info.items = ArrayList(items)
-        info.remoteMissing = remoteMissingCount
-        info.requiredMissing = requiredMissingCount
-        info.hasRequired = hasRequiredEntries
-        info.hasTaczMod = hasServerTaczMod
-        info.baseVersion = serverBaseVersion
-        info.dlcVersion = serverDlcVersion
-        return info
-    }
+    private fun buildInfoSnapshot(): DlcServerInfo = DlcServerInfo(
+        items = items.toList(),
+        remoteMissing = remoteMissingCount,
+        requiredMissing = requiredMissingCount,
+        hasRequired = hasRequiredEntries,
+        hasTaczMod = hasServerTaczMod,
+        baseVersion = serverBaseVersion,
+        dlcVersion = serverDlcVersion,
+    )
 
     private fun openPreset() {
         if (applying) return
@@ -353,63 +354,13 @@ class DlcServerScreen(
     }
 
     fun disableItemsWithDependents(itemsToDisable: Collection<DlcServerItem>?) {
-        if (itemsToDisable.isNullOrEmpty()) {
-            return
-        }
-        val toDisable: MutableSet<DlcServerItem> = LinkedHashSet()
-        for (item in itemsToDisable) {
-            toDisable.addAll(collectDependentsRecursive(item))
-        }
-        for (target in toDisable) {
-            target.enabled = false
-        }
+        if (!itemsToDisable.isNullOrEmpty()) dependencies.disable(itemsToDisable)
     }
 
-    private fun collectDependentsRecursive(root: DlcServerItem?): Set<DlcServerItem> {
-        val result: MutableSet<DlcServerItem> = LinkedHashSet()
-        if (root == null) {
-            return result
-        }
-        val stack = ArrayDeque<DlcServerItem>()
-        stack.add(root)
-        while (!stack.isEmpty()) {
-            val current = stack.removeFirst()
-            if (!result.add(current)) {
-                continue
-            }
-            val currentId = normalizeIdentifier(current.identifier)
-            if (currentId.isBlank()) {
-                continue
-            }
-            for (item in items) {
-                val deps = item.dependencies
-                if (deps.isNullOrEmpty()) {
-                    continue
-                }
-                for (dep in deps) {
-                    if (dep.isNullOrBlank()) {
-                        continue
-                    }
-                    if (normalizeIdentifier(dep) == currentId) {
-                        stack.add(item)
-                        break
-                    }
-                }
-            }
-        }
-        return result
-    }
+    fun updateApplyState() = updateApplyState(items.any(::isDirty))
 
-    fun updateApplyState() {
+    private fun updateApplyState(dirty: Boolean) {
         val apply = applyButton ?: return
-        var dirty = false
-        for (item in items) {
-            val baselineValue = baseline[item.id] ?: false
-            if (baselineValue != item.enabled) {
-                dirty = true
-                break
-            }
-        }
         apply.setEnabled(dirty && !applying)
         backButton?.setEnabled(!applying && requiredMissingCount <= 0)
         headerBackButton?.setEnabled(!applying && requiredMissingCount <= 0)
@@ -446,7 +397,7 @@ class DlcServerScreen(
             return displayNames.values.firstOrNull() ?: (item.identifier ?: "")
         }
         if (!item.name.isNullOrBlank()) {
-            return item.name!!
+            return item.name
         }
         return item.identifier ?: ""
     }
@@ -480,7 +431,7 @@ class DlcServerScreen(
         val result: LinkedHashSet<String> = LinkedHashSet()
         val queue = ArrayDeque(deps)
         while (!queue.isEmpty()) {
-            val id = queue.poll()
+            val id = queue.removeFirst()
             if (id.isNullOrBlank()) {
                 continue
             }
@@ -519,7 +470,7 @@ class DlcServerScreen(
         val queue = ArrayDeque<DlcServerItem>()
         queue.add(item)
         while (!queue.isEmpty()) {
-            val current = queue.poll()
+            val current = queue.removeFirst()
             val identifier = current.identifier
             if (identifier.isNullOrBlank()) {
                 continue
@@ -563,7 +514,7 @@ class DlcServerScreen(
         val queue = ArrayDeque<DlcServerItem>()
         queue.add(item)
         while (!queue.isEmpty()) {
-            val current = queue.poll()
+            val current = queue.removeFirst()
             val identifier = current.identifier
             if (identifier.isNullOrBlank()) {
                 continue
@@ -650,47 +601,30 @@ class DlcServerScreen(
         if (applying) {
             return
         }
+        refreshJob?.cancel()
         applying = true
         pageError = null
         updateApplyState()
-        val changed: MutableList<DlcServerItem> = ArrayList()
-        for (item in items) {
-            val baselineValue = baseline[item.id] ?: false
-            if (baselineValue != item.enabled) {
-                val copy = DlcServerItem()
-                copy.id = item.id
-                copy.enabled = item.enabled
-                changed.add(copy)
-            }
+        val changed = items.mapNotNull { item ->
+            if ((baseline[item.id] ?: false) == item.enabled) return@mapNotNull null
+            DlcServerItem(id = item.id, enabled = item.enabled)
         }
-        CompletableFuture
-            .supplyAsync { applyRemoteChanges(changed) }
-            .whenComplete { response, _ ->
-                Minecraft.getInstance().execute {
-                    applying = false
-                    if (response == null || !response.ok) pageError = tr("dlc_manager.server.apply_failed")
-                    if (response != null && response.ok) {
-                        for (item in items) {
-                            baseline[item.id] = item.enabled
-                        }
-                        if (DlcConfig.isPresetFuncOn()) {
-                            syncPresetStatusFromItems()
-                            updatePresetSnapshot()
-                        }
-                    }
-                    updateApplyState()
-                    if (response != null && response.ok && response.requiresRestart) {
-                        promptServerRestart()
-                    }
+        scope.launch {
+            val response = serverRequest { DlcServerConnection.applyChangesWithResponse(entry, 8000, changed) }
+            applying = false
+            if (response?.ok == true) {
+                for (item in changed) baseline[item.id] = item.enabled
+                if (DlcConfig.isPresetFuncOn()) {
+                    syncPresetStatusFromItems()
+                    updatePresetSnapshot()
                 }
+            } else {
+                pageError = tr("dlc_manager.server.apply_failed")
             }
-    }
-
-    private fun applyRemoteChanges(changes: List<DlcServerItem>): DlcServerConnection.ApplyResponse? {
-        return try {
-            DlcServerConnection.applyChangesWithResponse(entry, 8000, changes)
-        } catch (_: Exception) {
-            null
+            updateApplyState()
+            if (response?.ok == true && response.requiresRestart && Minecraft.getInstance().screen === this@DlcServerScreen) {
+                promptServerRestart()
+            }
         }
     }
 
@@ -699,12 +633,7 @@ class DlcServerScreen(
             DlcConfirmScreen(
                 { result ->
                     if (result) {
-                        CompletableFuture.runAsync {
-                            try {
-                                DlcServerConnection.restartServer(entry, 8000)
-                            } catch (_: Exception) {
-                            }
-                        }
+                        scope.launch { serverRequest { DlcServerConnection.restartServer(entry, 8000) } }
                     }
                     Minecraft.getInstance().setScreen(this)
                 },
@@ -741,19 +670,19 @@ class DlcServerScreen(
         }
         val byId: MutableMap<String, DlcPresetEntry> = HashMap()
         for (presetEntry in entries) {
-            val id = presetEntry.getId()
+            val id = presetEntry.id
             if (id != null) {
                 byId[id] = presetEntry
             }
         }
         val desiredEnable: MutableSet<String> = LinkedHashSet()
-        var desiredDisable: MutableSet<String> = LinkedHashSet()
+        val desiredDisable = mutableSetOf<String>()
         val enableCache: MutableMap<String, Set<String>> = LinkedHashMap()
         val conflictCache: MutableMap<String, Set<String>> = LinkedHashMap()
         for (id in enabledPresets) {
             val preset = byId[id] ?: continue
-            val partial = preset.getStatus() == DlcPresetStatus.PART
-            for (enable in resolvePresetEnableIdentifiers(preset.getId(), byId, enableCache, LinkedHashSet())) {
+            val partial = preset.status == DlcPresetStatus.PART
+            for (enable in resolvePresetEnableIdentifiers(preset.id, byId, enableCache, LinkedHashSet())) {
                 val key = normalizeIdentifier(enable)
                 if (key.isBlank()) continue
                 if (partial) {
@@ -765,7 +694,7 @@ class DlcServerScreen(
                     desiredEnable.add(key)
                 }
             }
-            for (conflict in resolvePresetConflictIdentifiers(preset.getId(), byId, enableCache, conflictCache, LinkedHashSet(), LinkedHashSet())) {
+            for (conflict in resolvePresetConflictIdentifiers(preset.id, byId, enableCache, conflictCache, LinkedHashSet(), LinkedHashSet())) {
                 val key = normalizeIdentifier(conflict)
                 if (key.isNotBlank()) {
                     desiredDisable.add(key)
@@ -773,7 +702,7 @@ class DlcServerScreen(
             }
         }
         desiredDisable.addAll(collectInfoConflicts(desiredEnable))
-        desiredDisable = expandDisabledByDependents(desiredDisable).toMutableSet()
+        desiredDisable += dependencies.expand(desiredDisable.filter { it in itemsByIdentifier })
         desiredEnable.removeAll(desiredDisable)
         val desiredAll: MutableSet<String> = LinkedHashSet(desiredEnable)
         desiredAll.addAll(desiredDisable)
@@ -816,36 +745,6 @@ class DlcServerScreen(
         return result
     }
 
-    private fun expandDisabledByDependents(disabledIdentifiers: Set<String>?): MutableSet<String> {
-        val expanded: MutableSet<String> = LinkedHashSet()
-        if (disabledIdentifiers.isNullOrEmpty()) {
-            return expanded
-        }
-        val queue = ArrayDeque<DlcServerItem>()
-        for (identifier in disabledIdentifiers) {
-            if (identifier.isBlank()) continue
-            expanded.add(identifier)
-            val root = getItemByIdentifier(identifier)
-            if (root != null) {
-                queue.add(root)
-            }
-        }
-        while (!queue.isEmpty()) {
-            val current = queue.poll()
-            val currentIdentifier = current.identifier
-            if (currentIdentifier.isNullOrBlank()) continue
-            for (dependent in collectDependentsRecursive(current)) {
-                val dependentIdentifier = dependent.identifier
-                if (dependentIdentifier.isNullOrBlank()) continue
-                val key = normalizeIdentifier(dependentIdentifier)
-                if (key.isNotBlank() && expanded.add(key)) {
-                    queue.add(dependent)
-                }
-            }
-        }
-        return expanded
-    }
-
     fun refreshAfterPresetChange() {
         applyPresetOverrides()
         rebuildRows()
@@ -871,18 +770,18 @@ class DlcServerScreen(
         val enabledPresets = DlcPresetRuntimeState.getEnabledPresetIds()
         val byId: MutableMap<String, DlcPresetEntry> = LinkedHashMap()
         for (entry in entries) {
-            val id = entry.getId()
+            val id = entry.id
             if (!id.isNullOrBlank()) {
                 byId[id] = entry
             }
         }
         val enableCache: MutableMap<String, Set<String>> = LinkedHashMap()
         for (entry in entries) {
-            val status = if (!enabledPresets.contains(entry.getId())) {
+            val status = if (!enabledPresets.contains(entry.id)) {
                 DlcPresetStatus.OFF
             } else {
                 var allEnabled = true
-                for (identifier in resolvePresetEnableIdentifiers(entry.getId(), byId, enableCache, LinkedHashSet())) {
+                for (identifier in resolvePresetEnableIdentifiers(entry.id, byId, enableCache, LinkedHashSet())) {
                     if (identifier.isBlank()) continue
                     val item = resolveDependencyItem(identifier)
                     if (item == null || !item.enabled) {
@@ -892,7 +791,7 @@ class DlcServerScreen(
                 }
                 if (allEnabled) DlcPresetStatus.ON else DlcPresetStatus.PART
             }
-            val id = entry.getId()
+            val id = entry.id
             if (id != null) {
                 presetStatusById[id] = status
             }
@@ -915,7 +814,7 @@ class DlcServerScreen(
             return emptySet()
         }
         val result: MutableSet<String> = LinkedHashSet()
-        for (token in preset.getEnable()) {
+        for (token in preset.enable) {
             val value = token.trim()
             if (value.isBlank()) continue
             val refPresetId = resolvePresetReference(value, byId)
@@ -926,9 +825,9 @@ class DlcServerScreen(
             }
         }
         stack.remove(presetId)
-        val unmodifiable = Collections.unmodifiableSet(LinkedHashSet(result))
-        cache[presetId] = unmodifiable
-        return unmodifiable
+        val frozen = result.toSet()
+        cache[presetId] = frozen
+        return frozen
     }
 
     private fun resolvePresetConflictIdentifiers(
@@ -948,7 +847,7 @@ class DlcServerScreen(
             return emptySet()
         }
         val result: MutableSet<String> = LinkedHashSet()
-        for (token in preset.getConflicts()) {
+        for (token in preset.conflicts) {
             val value = token.trim()
             if (value.isBlank()) continue
             val refPresetId = resolvePresetReference(value, byId)
@@ -959,9 +858,9 @@ class DlcServerScreen(
             }
         }
         stack.remove(presetId)
-        val unmodifiable = Collections.unmodifiableSet(LinkedHashSet(result))
-        conflictCache[presetId] = unmodifiable
-        return unmodifiable
+        val frozen = result.toSet()
+        conflictCache[presetId] = frozen
+        return frozen
     }
 
     private fun resolvePresetReference(token: String?, byId: Map<String, DlcPresetEntry>): String? {
@@ -982,14 +881,14 @@ class DlcServerScreen(
 
     private fun findPresetId(value: String, byId: Map<String, DlcPresetEntry>): String? {
         val exact = byId[value]
-        if (!exact?.getId().isNullOrBlank()) {
-            return exact.getId()
+        if (!exact?.id.isNullOrBlank()) {
+            return exact.id
         }
         for (entry in byId.values) {
-            val id = entry.getId()
+            val id = entry.id
             if (id.isNullOrBlank()) continue
             if (id.equals(value, ignoreCase = true)) return id
-            val fileName = entry.getFileName()
+            val fileName = entry.fileName
             if (!fileName.isNullOrBlank() && fileName.equals(value, ignoreCase = true)) {
                 return id
             }
@@ -1041,29 +940,23 @@ class DlcServerScreen(
     }
 
     fun refreshServerInfo() {
-        if (refreshing) return
-        refreshing = true
-        refreshManagerPage()
-        CompletableFuture
-            .supplyAsync { fetchInfo(entry) }
-            .whenComplete { info, _ ->
-                Minecraft.getInstance().execute {
-                    refreshing = false
-                    if (info != null) {
-                        setInfo(info)
-                        rebuildRows()
-                    }
-                    refreshManagerPage()
-                }
+        if (refreshing || applying) return
+        refreshJob = scope.launch {
+            val info = entry.fetchInfo()
+            refreshJob = null
+            if (info != null) {
+                setInfo(info)
+                rebuildRows()
             }
+            refreshManagerPage()
+        }
+        refreshManagerPage()
     }
 
-    private fun fetchInfo(entry: DlcServerEntry?): DlcServerInfo? {
-        return try {
-            DlcServerConnection.fetchServerInfo(entry, 5000)
-        } catch (_: Exception) {
-            null
-        }
+    override fun removed() {
+        refreshJob?.cancel()
+        refreshJob = null
+        super.removed()
     }
 
     override fun rememberReturnPosition() {
@@ -1073,7 +966,7 @@ class DlcServerScreen(
     private fun groupByRelativeFolder(items: List<DlcServerItem>): Map<String, List<DlcServerItem>> {
         val grouped: MutableMap<String, MutableList<DlcServerItem>> = java.util.TreeMap()
         for (item in items) {
-            val label = if (item.path.isNullOrBlank()) "__root__" else item.path!!
+            val label = if (item.path.isNullOrBlank()) "__root__" else item.path
             grouped.computeIfAbsent(label) { ArrayList() }.add(item)
         }
         return grouped
@@ -1147,7 +1040,15 @@ class DlcServerScreen(
     private var disableAllButton: DlcUiButton? = null
     private var pageError: String? = null
     private var controlsLocked: Boolean? = null
-    private var renderedState: List<Boolean> = emptyList()
+    private var renderedState = BooleanArray(0)
+
+    private fun hasRowChanges(): Boolean {
+        if (renderedState.size != items.size * 2) return true
+        return items.indices.any { index ->
+            val item = items[index]
+            renderedState[2 * index] != item.enabled || renderedState[2 * index + 1] != isDirty(item)
+        }
+    }
 
     override fun getTitle(): Component = DlcTextCompat.translatable("dlc_manager.server.title")
 
@@ -1238,7 +1139,7 @@ class DlcServerScreen(
         savedScrollOffset = 0.0
         val list = document.getElementById("manager-list")
         list.setScrollTop(0.0); list.getStyle().setProperty("pointer-events", "none"); list.setAttribute("aria-busy", "true")
-        val apply = java.util.function.Consumer<Set<String>> { matches ->
+        val apply: (Set<String>) -> Unit = { matches ->
             searchMatches = matches; list.getStyle().removeProperty("pointer-events"); list.removeAttribute("aria-busy")
             renderServerRows(document); updateManagerControls(document)
         }
@@ -1246,7 +1147,9 @@ class DlcServerScreen(
             filterAsync("", emptyList(), apply)
             return
         }
-        val entries = items.map { DlcUiAsyncSearch.Entry(it.id.orEmpty(), DlcTextFormatter.parse(resolveDisplayName(it)).string, it.identifier, it.path) }
+        val entries = searchEntries(Minecraft.getInstance().options.languageCode) {
+            items.map { DlcUiAsyncSearch.Entry(it.id.orEmpty(), DlcTextFormatter.parse(resolveDisplayName(it)).string, it.identifier, it.path) }
+        }
         updateManagerControls(document)
         filterAsync(searchQuery, entries, apply)
     }
@@ -1266,28 +1169,28 @@ class DlcServerScreen(
         var count = 0
         var enabled = 0
         for (row in rows) {
-            if (row.getType() != DlcServerListRow.RowType.ITEM) parent = list
-            when (row.getType()) {
-                DlcServerListRow.RowType.GROUP_HEADER -> {
-                    if (items.any { mapType(it.type) == row.getGroupType() && matchesItem(it) })
-                        managerText(document, list, "div", tr(row.getGroupType()!!.getDisplayKey()), "group-heading")
+            if (row !is DlcServerListRow.Item) parent = list
+            when (row) {
+                is DlcServerListRow.GroupHeader -> {
+                    if (items.any { mapType(it.type) == row.groupType && matchesItem(it) })
+                        managerText(document, list, "div", tr(row.groupType!!.getDisplayKey()), "group-heading")
                 }
-                DlcServerListRow.RowType.PATH_HEADER -> {
-                    val groupItems = row.getItems().orEmpty().filter { matchesItem(it) }
+                is DlcServerListRow.PathHeader -> {
+                    val groupItems = row.items.orEmpty().filter { matchesItem(it) }
                     if (groupItems.isEmpty()) continue
                     val heading = managerText(document, list, "div", "", "path-heading")
-                    managerText(document, heading, "span", row.getLabel(), "path-label")
-                    if (!row.isRootPath()) button(document, heading, tr(if (groupItems.all { it.enabled }) "dlc_manager.disable_all" else "dlc_manager.enable_all")) {
+                    managerText(document, heading, "span", row.label, "path-label")
+                    if (!row.isRootPath) button(document, heading, tr(if (groupItems.all { it.enabled }) "dlc_manager.disable_all" else "dlc_manager.enable_all")) {
                         if (!applying) {
                             val enable = groupItems.any { !it.enabled }
                             groupItems.forEach { it.enabled = enable }
                             renderServerRows(document)
                         }
                     }
-                    parent = addManagerGroup(document, list, heading, (groupItems.first().type.orEmpty()) + ":" + row.getLabel(), groupItems.size)
+                    parent = addManagerGroup(document, list, heading, (groupItems.first().type.orEmpty()) + ":" + row.label, groupItems.size)
                 }
-                DlcServerListRow.RowType.ITEM -> {
-                    val item = row.getItem() ?: continue
+                is DlcServerListRow.Item -> {
+                    val item = row.item ?: continue
                     if (!matchesItem(item)) continue
                     count++
                     if (item.enabled) enabled++
@@ -1310,7 +1213,11 @@ class DlcServerScreen(
         }
         if (count == 0) managerText(document, list, "p", tr(if (searchQuery.isBlank()) "dlc_manager.ui.empty" else "dlc_manager.ui.no_results"), "empty-state")
         document.getElementById("manager-summary").setTextContent(tr("dlc_manager.ui.summary", count, enabled))
-        renderedState = items.flatMap { listOf(it.enabled, isDirty(it)) }
+        if (renderedState.size != items.size * 2) renderedState = BooleanArray(items.size * 2)
+        items.forEachIndexed { index, item ->
+            renderedState[2 * index] = item.enabled
+            renderedState[2 * index + 1] = isDirty(item)
+        }
         controlsLocked = null
         updateManagerControls(document)
         updateAnimations(document, System.nanoTime())
@@ -1335,21 +1242,27 @@ class DlcServerScreen(
                 if (applying) element.setAttribute("disabled", "") else element.removeAttribute("disabled")
             }
         }
-        updateApplyState()
-        val visible = items.filter { matchesVisibleItem(it) }
+        var count = 0
+        var hasEnabled = false
+        var hasDisabled = false
+        for (item in items) {
+            if (isDirty(item)) count++
+            if (hasEnabled && hasDisabled || !matchesVisibleItem(item)) continue
+            if (item.enabled) hasEnabled = true else hasDisabled = true
+        }
+        updateApplyState(count > 0)
         val scope = if (searchQuery.isNotBlank()) tr("dlc_manager.scope.search") else activeFilter?.let { tr(it.getDisplayKey()) }
-        val allEnabled = visible.isNotEmpty() && visible.all { it.enabled }
-        val allDisabled = visible.isNotEmpty() && visible.none { it.enabled }
+        val allEnabled = hasEnabled && !hasDisabled
+        val allDisabled = hasDisabled && !hasEnabled
         fun label(enable: Boolean, done: Boolean): String {
             val key = if (enable) (if (done) "dlc_manager.all_enabled" else "dlc_manager.enable_all") else (if (done) "dlc_manager.all_disabled" else "dlc_manager.disable_all")
             return if (scope == null) tr(key) else tr(key + "_type", scope)
         }
         enableAllButton?.setDisplayString(label(true, allEnabled))
         disableAllButton?.setDisplayString(label(false, allDisabled))
-        enableAllButton?.setEnabled(!applying && visible.isNotEmpty() && !allEnabled)
-        disableAllButton?.setEnabled(!applying && visible.isNotEmpty() && !allDisabled)
+        enableAllButton?.setEnabled(!applying && hasDisabled)
+        disableAllButton?.setEnabled(!applying && hasEnabled)
         searchClearButton?.setEnabled(!applying && searchQuery.isNotBlank())
-        val count = items.count { isDirty(it) }
         val status = document.getElementById("pending-status")
         val message = if (applying) tr("dlc_manager.server.applying") else pageError ?: tr(if (count > 0) "dlc_manager.ui.pending" else "dlc_manager.ui.clean", count)
         if (status.textContent != message) status.setTextContent(message)
@@ -1373,7 +1286,7 @@ class DlcServerScreen(
         if (!document.isActive) return
         Document.runWithContext(document) {
             rememberListScroll()
-            if (renderedState != items.flatMap { listOf(it.enabled, isDirty(it)) } || (controlsLocked == true && !applying)) renderServerRows(document)
+            if (hasRowChanges() || (controlsLocked == true && !applying)) renderServerRows(document)
             else updateManagerControls(document)
         }
     }

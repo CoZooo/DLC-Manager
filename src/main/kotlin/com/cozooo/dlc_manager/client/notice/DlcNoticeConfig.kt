@@ -1,73 +1,42 @@
 package com.cozooo.dlc_manager.client.notice
 
+import com.cozooo.dclanguage.DcObject
+import com.cozooo.dclanguage.DcString
+import com.cozooo.dclanguage.DcValue
 import com.cozooo.dlc_manager.core.DlcConfig
 import com.cozooo.dlc_manager.core.DlcDcConfigIO
 import com.cozooo.dlc_manager.core.DlcPaths
-import com.google.gson.JsonElement
-import com.google.gson.JsonObject
-import com.google.gson.JsonPrimitive
 import java.net.HttpURLConnection
 import java.net.URI
-import java.nio.charset.StandardCharsets
-import java.nio.file.Files
+import java.io.IOException
 import java.nio.file.Path
-import java.util.HashMap
-import java.util.HashSet
+import java.nio.file.attribute.BasicFileAttributes
+import kotlin.io.path.exists
+import kotlin.io.path.readAttributes
 
 class DlcNoticeConfig {
-    enum class ShowFrequency(private val key: String) {
+    enum class ShowFrequency(val key: String) {
         PER_LAUNCH_GAME("perlaunchgame"),
         PER_GAME_SESSION("pergamesession"),
         PER_LAUNCH_MANAGER("perlaunchmanager"),
         ONCE("once");
 
-        fun getKey(): String {
-            return key
-        }
-
         companion object {
             @JvmStatic
-            fun fromString(raw: String?): ShowFrequency {
-                if (raw == null) {
-                    return PER_LAUNCH_MANAGER
-                }
-                for (value in entries) {
-                    if (value.key.equals(raw, ignoreCase = true)) {
-                        return value
-                    }
-                }
-                return PER_LAUNCH_MANAGER
-            }
+            fun fromString(raw: String?): ShowFrequency =
+                entries.firstOrNull { it.key.equals(raw, ignoreCase = true) } ?: PER_LAUNCH_MANAGER
         }
     }
 
     class LocalizedText {
-        private val values: MutableMap<String, String> = HashMap()
+        val values: MutableMap<String, String> = hashMapOf()
 
         fun put(key: String?, value: String?) {
-            if (key == null || value == null) {
-                return
-            }
-            values[key] = value
+            if (key != null && value != null) values[key] = value
         }
 
-        fun getValues(): MutableMap<String, String> {
-            return values
-        }
-
-        fun resolve(lang: String?): String {
-            if (values.isEmpty()) {
-                return ""
-            }
-            val key = DlcDcConfigIO.normalizeLangKey(lang)
-            if (key != null && values.containsKey(key)) {
-                return values[key] ?: ""
-            }
-            if (values.containsKey("en_us")) {
-                return values["en_us"] ?: ""
-            }
-            return values.values.firstOrNull() ?: ""
-        }
+        fun resolve(lang: String?): String =
+            values[DlcDcConfigIO.normalizeLangKey(lang)] ?: values["en_us"] ?: values.values.firstOrNull().orEmpty()
     }
 
     class Subhead {
@@ -79,34 +48,35 @@ class DlcNoticeConfig {
     }
 
     private var path: Path? = null
-    private var dlcRoot: Path? = null
+    var dlcRoot: Path? = null
+        private set
     private var exists = false
     private var noticeEnabled = true
     private var neverShow = false
-    private var showFrequency = ShowFrequency.PER_LAUNCH_MANAGER
-    private val title = LocalizedText()
-    private val subhead = Subhead()
-    private val contents = LocalizedText()
+    var showFrequency = ShowFrequency.PER_LAUNCH_MANAGER
+        private set
+    val title = LocalizedText()
+    val subhead = Subhead()
+    val contents = LocalizedText()
     private val contentUrls = LocalizedText()
-    private val contentUrlLoaded: MutableSet<String> = HashSet()
-    private val contentUrlText: MutableMap<String, String?> = HashMap()
+    private val remoteText = mutableMapOf<String, Lazy<String?>>()
 
     fun save() {
         val noticePath = path
-        if (noticePath == null || !exists || !Files.exists(noticePath)) {
+        if (noticePath == null || !exists || !noticePath.exists()) {
             return
         }
         val existing = DlcDcConfigIO.read(noticePath, DlcDcConfigIO.Layout.GENERIC) ?: return
         val obj = existing.deepCopy()
-        putPreservingKey(obj, "isNoticeEnabled", JsonPrimitive(noticeEnabled))
-        putPreservingKey(obj, "ShowFrequency", JsonPrimitive(showFrequency.getKey()))
+        putPreservingKey(obj, "isNoticeEnabled", com.cozooo.dclanguage.DcBoolean.of(noticeEnabled))
+        putPreservingKey(obj, "ShowFrequency", DcString.of(showFrequency.key))
         mergeLocalizedSection(obj, "Title", title, false)
         val existingSubhead = DlcDcConfigIO.getObjectIgnoreCase(obj, "Subhead")
-        val subheadObj = existingSubhead?.deepCopy() ?: JsonObject()
-        putPreservingKey(subheadObj, "enabled", JsonPrimitive(subhead.enabled))
+        val subheadObj = existingSubhead?.deepCopy() ?: DcObject()
+        putPreservingKey(subheadObj, "enabled", com.cozooo.dclanguage.DcBoolean.of(subhead.enabled))
         mergeLocalizedKeys(subheadObj, subhead.text, true)
         putPreservingKey(obj, "Subhead", subheadObj)
-        if (contentUrls.getValues().isNotEmpty()) {
+        if (contentUrls.values.isNotEmpty()) {
             mergeLocalizedSection(obj, "ContentUrl", contentUrls, false)
         } else {
             DlcDcConfigIO.removeIgnoreCase(obj, "ContentUrl")
@@ -114,8 +84,6 @@ class DlcNoticeConfig {
         mergeLocalizedSection(obj, "Contents", contents, false)
         DlcDcConfigIO.write(noticePath, obj, DlcDcConfigIO.Layout.GENERIC)
     }
-
-    fun getDlcRoot(): Path? = dlcRoot
 
     fun isNoticeEnabled(): Boolean {
         return noticeEnabled
@@ -149,79 +117,62 @@ class DlcNoticeConfig {
         }
     }
 
-    fun getShowFrequency(): ShowFrequency {
-        return showFrequency
-    }
-
-    fun getTitle(): LocalizedText {
-        return title
-    }
-
-    fun getSubhead(): Subhead {
-        return subhead
-    }
-
-    fun getContents(): LocalizedText {
-        return contents
-    }
-
-    fun getContentUrl(): String {
-        return getContentUrl(null)
-    }
-
-    fun getContentUrl(lang: String?): String {
-        return normalizeUrl(contentUrls.resolve(lang))
-    }
+    @JvmOverloads
+    fun getContentUrl(lang: String? = null): String = normalizeUrl(contentUrls.resolve(lang))
 
     fun hasContent(lang: String?): Boolean = contents.resolve(lang).isNotBlank() || getContentUrl(lang).isNotBlank()
 
     fun resolveContents(lang: String?): String {
-        val contentUrl = getContentUrl(lang)
-        if (contentUrl.isNotBlank()) {
-            val remote = fetchContentUrlText(contentUrl)
-            if (!remote.isNullOrBlank()) {
-                return remote
-            }
-        }
-        return contents.resolve(lang)
+        val url = getContentUrl(lang)
+        if (url.isBlank()) return contents.resolve(lang)
+        val cached = synchronized(remoteText) { remoteText.getOrPut(url) { lazy { fetchContentUrlText(url) } } }
+        return cached.value?.takeIf { it.isNotBlank() } ?: contents.resolve(lang)
     }
 
-    @Synchronized
-    private fun fetchContentUrlText(contentUrl: String?): String? {
-        val normalizedUrl = normalizeUrl(contentUrl)
-        if (normalizedUrl.isBlank()) {
-            return null
-        }
-        if (contentUrlLoaded.contains(normalizedUrl)) {
-            return contentUrlText[normalizedUrl]
-        }
-        contentUrlLoaded.add(normalizedUrl)
-        var connection: HttpURLConnection? = null
+    private fun fetchContentUrlText(url: String): String? = try {
+        val connection = URI(url).toURL().openConnection() as HttpURLConnection
         try {
-            val url = URI(normalizedUrl).toURL()
-            connection = url.openConnection() as HttpURLConnection
             connection.connectTimeout = 5000
             connection.readTimeout = 10000
             connection.instanceFollowRedirects = true
             connection.setRequestProperty("User-Agent", "DLC-Manager-Notice/1.0")
-            val code = connection.responseCode
-            if (code >= 200 && code < 300) {
-                connection.inputStream.use { input ->
-                    val bytes = input.readAllBytes()
-                    var text = String(bytes, StandardCharsets.UTF_8)
-                    if (text.startsWith("\uFEFF")) {
-                        text = text.substring(1)
-                    }
-                    contentUrlText[normalizedUrl] = text
-                    return text
-                }
-            }
-        } catch (_: Exception) {
+            if (connection.responseCode in 200..299) {
+                connection.inputStream.bufferedReader().use { it.readText().removePrefix("\uFEFF") }
+            } else null
         } finally {
-            connection?.disconnect()
+            connection.disconnect()
         }
-        contentUrlText[normalizedUrl] = null
-        return null
+    } catch (_: Exception) {
+        null
+    }
+
+    internal class PanelCache {
+        private var attributes: BasicFileAttributes? = null
+        private var cached: DlcNoticeConfig? = null
+
+        fun current(): DlcNoticeConfig? {
+            val path = resolveNoticePath()
+            val current = try {
+                path?.readAttributes<BasicFileAttributes>()
+            } catch (_: IOException) {
+                null
+            }
+            if (path == null || current == null) {
+                cached = null
+                attributes = null
+                return null
+            }
+            val previous = attributes
+            val config = cached
+            if (config?.path == path && previous != null &&
+                previous.lastModifiedTime() == current.lastModifiedTime() &&
+                previous.size() == current.size() && previous.fileKey() == current.fileKey()
+            ) return config
+            return load(path).also {
+                cached = it
+                attributes = current
+            }
+        }
     }
 
     companion object {
@@ -234,7 +185,7 @@ class DlcNoticeConfig {
             val resolvedPath = migrateLegacyPath(path)
             config.path = resolvedPath
             config.dlcRoot = DlcNoticeStateStore.resolveDlcRoot() ?: resolvedPath?.parent
-            if (resolvedPath == null || !Files.exists(resolvedPath)) {
+            if (resolvedPath == null || !resolvedPath.exists()) {
                 config.noticeEnabled = false
                 config.exists = false
                 return config
@@ -248,14 +199,14 @@ class DlcNoticeConfig {
             config.noticeEnabled = getBoolean(obj, "isNoticeEnabled", true)
             config.neverShow = config.dlcRoot?.let { DlcNoticeStateStore.isNeverShow(it) } ?: false
             config.showFrequency = ShowFrequency.fromString(getString(obj, "ShowFrequency"))
-            config.title.getValues().putAll(readLocalized(DlcDcConfigIO.getObjectIgnoreCase(obj, "Title")))
+            config.title.values.putAll(readLocalized(DlcDcConfigIO.getObjectIgnoreCase(obj, "Title")))
             val subheadObj = DlcDcConfigIO.getObjectIgnoreCase(obj, "Subhead")
             if (subheadObj != null) {
                 config.subhead.enabled = getBoolean(subheadObj, "enabled", true)
-                config.subhead.text.getValues().putAll(readLocalized(subheadObj))
+                config.subhead.text.values.putAll(readLocalized(subheadObj))
             }
-            config.contentUrls.getValues().putAll(readLocalizedUrlValues(DlcDcConfigIO.getIgnoreCase(obj, "ContentUrl")))
-            config.contents.getValues().putAll(readLocalized(DlcDcConfigIO.getObjectIgnoreCase(obj, "Contents")))
+            config.contentUrls.values.putAll(readLocalizedUrlValues(DlcDcConfigIO.getIgnoreCase(obj, "ContentUrl")))
+            config.contents.values.putAll(readLocalized(DlcDcConfigIO.getObjectIgnoreCase(obj, "Contents")))
             return config
         }
 
@@ -279,41 +230,40 @@ class DlcNoticeConfig {
             return DlcConfig.getDlcRoots().firstOrNull()
         }
 
-        private fun readLocalized(obj: JsonObject?): Map<String, String> {
+        private fun readLocalized(obj: DcObject?): Map<String, String> {
             val values: MutableMap<String, String> = HashMap()
             if (obj == null) {
                 return values
             }
             for ((key, value) in obj.entrySet()) {
-                if (value.isJsonPrimitive && !key.equals("enabled", ignoreCase = true)) {
+                if (value.isScalar && !key.equals("enabled", ignoreCase = true)) {
                     val normalized = DlcDcConfigIO.normalizeLangKey(key)
                     if (normalized != null) {
-                        values[normalized] = value.asString
+                        values[normalized] = value.asString()
                     }
                 }
             }
             return values
         }
 
-        private fun readLocalizedUrlValues(element: JsonElement?): Map<String, String> {
+        private fun readLocalizedUrlValues(element: DcValue?): Map<String, String> {
             val values: MutableMap<String, String> = HashMap()
             if (element == null) {
                 return values
             }
-            if (element.isJsonPrimitive) {
-                val url = normalizeUrl(element.asString)
+            if (element.isScalar) {
+                val url = normalizeUrl(element.asString())
                 if (url.isNotBlank()) {
                     values["en_us"] = url
                 }
                 return values
             }
-            if (!element.isJsonObject) {
+            if (element !is DcObject) {
                 return values
             }
-            val obj = element.asJsonObject
-            for ((key, value) in obj.entrySet()) {
-                if (value.isJsonPrimitive) {
-                    val url = normalizeUrl(value.asString)
+            for ((key, value) in element.entrySet()) {
+                if (value.isScalar) {
+                    val url = normalizeUrl(value.asString())
                     val normalized = DlcDcConfigIO.normalizeLangKey(key)
                     if (url.isNotBlank() && normalized != null) {
                         values[normalized] = url
@@ -323,24 +273,16 @@ class DlcNoticeConfig {
             return values
         }
 
-        private fun writeLocalized(text: LocalizedText): JsonObject {
-            val obj = JsonObject()
-            for ((key, value) in text.getValues()) {
-                obj.addProperty(key, value)
-            }
-            return obj
-        }
-
-        private fun mergeLocalizedSection(parent: JsonObject, sectionKey: String, text: LocalizedText, preserveEnabled: Boolean) {
+        private fun mergeLocalizedSection(parent: DcObject, sectionKey: String, text: LocalizedText, preserveEnabled: Boolean) {
             val existing = DlcDcConfigIO.getObjectIgnoreCase(parent, sectionKey)
-            val sectionObj = existing?.deepCopy() ?: JsonObject()
+            val sectionObj = existing?.deepCopy() ?: DcObject()
             mergeLocalizedKeys(sectionObj, text, preserveEnabled)
             putPreservingKey(parent, sectionKey, sectionObj)
         }
 
-        private fun mergeLocalizedKeys(target: JsonObject, text: LocalizedText, preserveEnabled: Boolean) {
-            val desired = text.getValues()
-            val keys = ArrayList(target.keySet())
+        private fun mergeLocalizedKeys(target: DcObject, text: LocalizedText, preserveEnabled: Boolean) {
+            val desired = text.values
+            val keys = target.keySet().toList()
             for (existingKey in keys) {
                 if (preserveEnabled && existingKey.equals("enabled", ignoreCase = true)) {
                     continue
@@ -351,29 +293,29 @@ class DlcNoticeConfig {
                 }
             }
             for ((key, value) in desired) {
-                putPreservingKey(target, key, JsonPrimitive(value))
+                putPreservingKey(target, key, DcString.of(value))
             }
         }
 
-        private fun putPreservingKey(obj: JsonObject, canonicalKey: String, value: JsonElement) {
+        private fun putPreservingKey(obj: DcObject, canonicalKey: String, value: DcValue) {
             if (obj.has(canonicalKey)) {
-                obj.add(canonicalKey, value)
+                obj.put(canonicalKey, value)
                 return
             }
             for (candidate in obj.keySet()) {
                 if (candidate != null && candidate.equals(canonicalKey, ignoreCase = true)) {
-                    obj.add(candidate, value)
+                    obj.put(candidate, value)
                     return
                 }
             }
-            obj.add(canonicalKey, value)
+            obj.put(canonicalKey, value)
         }
 
-        private fun getBoolean(obj: JsonObject, key: String, fallback: Boolean): Boolean {
+        private fun getBoolean(obj: DcObject, key: String, fallback: Boolean): Boolean {
             return DlcDcConfigIO.getBooleanIgnoreCase(obj, key, fallback)
         }
 
-        private fun getString(obj: JsonObject, key: String): String? {
+        private fun getString(obj: DcObject, key: String): String? {
             return DlcDcConfigIO.getStringIgnoreCase(obj, key)
         }
 

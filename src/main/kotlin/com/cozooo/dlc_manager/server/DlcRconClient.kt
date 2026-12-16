@@ -94,7 +94,6 @@ class DlcRconClient private constructor(host: String, port: Int, timeoutMs: Int)
         private const val TYPE_COMMAND = 2
         private const val TYPE_LOGIN = 3
 
-        @JvmStatic
         fun execute(host: String?, port: Int, password: String?, command: String?, timeoutMs: Int): String? {
             if (host.isNullOrBlank()) {
                 return null

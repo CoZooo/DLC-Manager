@@ -13,7 +13,10 @@ import com.sighs.apricityui.init.Element;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.MutableComponent;
+import java.nio.file.Path;
 import java.util.*;
+import com.cozooo.dlc_manager.client.remote.DlcRemoteService;
+import com.cozooo.dlc_manager.client.required.DlcRequiredService;
 import java.util.concurrent.CompletableFuture;
 
 public class DlcServerPushScreen extends DlcFilePageScreen {
@@ -48,6 +51,7 @@ public class DlcServerPushScreen extends DlcFilePageScreen {
     private Result lastResult;
     private boolean completionMode;
     private boolean completionRunning;
+    private Map<Path, Direction> targets = Map.of();
     private List<DlcRemoteEntry> completionDlc = List.of();
     private List<DlcRequiredEntry> completionRequired = List.of();
     private boolean completeDlcSelected = true;
@@ -163,7 +167,7 @@ public class DlcServerPushScreen extends DlcFilePageScreen {
                     DlcUiButton button = toggle(option, tr("dlc_manager.sync.install_required"), installRequiredSelected, value -> { installRequiredSelected = value; refreshPage(); });
                     button.getElement().setAttribute("class", "button choice completion-choice" + (installRequiredSelected ? " selected" : ""));
                 }
-                DlcUiButton complete = completionAction(tr("dlc_manager.sync.done"), this::startCompletion);
+                DlcUiButton complete = action(footer, tr("dlc_manager.sync.done"), this::startCompletion);
                 complete.getElement().setAttribute("class", "button primary");
             }
             return;
@@ -300,7 +304,8 @@ public class DlcServerPushScreen extends DlcFilePageScreen {
     private void cancel() {
         if (!busy || cancelRequested) return;
         cancelRequested = true;
-        if (active != null) { if (!active.cancel()) { cancelRequested = false; return; } message = tr("dlc_manager.sync.restoring"); fraction = -1; }
+        DlcSyncClient client = active;
+        if (client != null) { if (!client.cancel()) { cancelRequested = false; return; } message = tr("dlc_manager.sync.restoring"); fraction = -1; }
         else try { if (connecting != null) connecting.close(); } catch (Exception ignored) {}
         refreshPage();
     }
@@ -312,10 +317,14 @@ public class DlcServerPushScreen extends DlcFilePageScreen {
         failureReason = null; cancelRequested = false; syncing = synchronizing; busy = true; fraction = -1;
         message = tr("dlc_manager.sync.working"); refreshPage();
         CompletableFuture.runAsync(() -> {
-            try { work.run(); }
-            catch (Exception error) { message = cancelRequested && (error instanceof java.net.SocketException || DlcSyncFailure.is(error, "canceled")) ? DlcTextCompat.translatable("dlc_manager.sync.canceled").getString() : error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage(); if (synchronizing && !cancelRequested) failureReason = failureReason == null ? message : failureReason + "\n" + message; }
+            try {
+                work.run();
+                if (progressMode && !cancelRequested && failureReason == null) prepareCompletion();
+            }
+            catch (Exception error) { message = cancelRequested && (error instanceof java.net.SocketException || DlcSyncFailure.is(error, "canceled")) ? DlcTextCompat.translatable("dlc_manager.sync.canceled").getString() : error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage(); if (synchronizing && (!cancelRequested || rollbackClient != null && rollbackClient.needsRecovery())) failureReason = failureReason == null ? message : failureReason + "\n" + message; }
             finally { Minecraft.getInstance().execute(() -> {
                 busy = false; syncing = false; connecting = null;
+                if (Minecraft.getInstance().screen != this) return;
                 if (progressMode) finishProgress();
                 else { refreshPage(); if (failureReason != null) showFailure(failureReason); }
             }); }
@@ -331,9 +340,6 @@ public class DlcServerPushScreen extends DlcFilePageScreen {
                 if (restore) progressParent.rollback();
             }, failureReason));
         } else {
-            Set<String> succeeded = lastResult == null ? Set.of() : new HashSet<>(lastResult.succeeded());
-            completionDlc = synchronizedDlcEntries(succeeded);
-            completionRequired = synchronizedRequiredEntries(succeeded);
             if (!completionDlc.isEmpty() || !completionRequired.isEmpty()) {
                 completionMode = true;
                 completionRunning = false;
@@ -363,58 +369,38 @@ public class DlcServerPushScreen extends DlcFilePageScreen {
         CompletableFuture.runAsync(() -> {
             int errors = 0;
             int total = (completeDlc ? completionDlc.size() : 0) + (installRequired ? completionRequired.size() : 0);
-            int[] completed = {0};
+            int done = 0;
             try {
-                if (completeDlc) {
-                    int success;
-                    int failures;
-                    if (mode == Mode.CONFIG) {
-                        int[] result = completeRemoteOnServer(completionDlc, total, completed[0]);
-                        success = result[0]; failures = result[1];
-                    } else {
-                        var result = com.cozooo.dlc_manager.client.remote.DlcRemoteService.downloadAll(completionDlc, new com.cozooo.dlc_manager.client.remote.DlcRemoteService.BatchProgressListener() {
-                            @Override public void onEntryStatus(DlcRemoteEntry item, String statusKey, int done, int ignored) {
-                                completed[0] = done; fraction = total == 0 ? 1 : completed[0] / (double) total; message = tr("dlc_manager.sync.completing");
-                            }
-                        }, () -> cancelRequested);
-                        completionDlc = com.cozooo.dlc_manager.client.remote.DlcRemoteService.collectMissing(completionDlc);
-                        success = result.success; failures = result.errors.size();
-                    }
-                    errors += failures; completed[0] += success;
-                    if (failures == 0) completionDlc = List.of();
-                }
-                if (installRequired) {
-                    int success;
-                    int failures;
-                    if (mode == Mode.CONFIG) {
-                        int[] result = completeRequiredOnServer(completionRequired, total, completed[0]);
-                        success = result[0]; failures = result[1];
-                    } else {
-                        var result = com.cozooo.dlc_manager.client.required.DlcRequiredService.downloadAll(completionRequired, new com.cozooo.dlc_manager.client.required.DlcRequiredService.BatchProgressListener() {
-                            @Override public void onEntryStatus(DlcRequiredEntry item, String statusKey, int done, int ignored) {
-                                fraction = total == 0 ? 1 : (completed[0] + done) / (double) total; message = tr("dlc_manager.sync.completing");
-                            }
-                        }, () -> cancelRequested);
-                        success = result.success; failures = result.errors.size();
-                        completed[0] += success;
-                        for (DlcRequiredEntry item : completionRequired) {
+                for (Direction side : List.of(Direction.PUSH, Direction.PULL)) {
+                    if (cancelRequested) break;
+                    if (completeDlc) {
+                        var batch = completionDlc.stream().filter(item -> destination(item.getConfigPath()) == side).toList();
+                        if (!batch.isEmpty()) {
+                            var remaining = completeDlcBatch(batch, side, done, total);
                             if (cancelRequested) break;
-                            try {
-                                com.cozooo.dlc_manager.client.required.DlcRequiredService.installOne(item);
-                            } catch (Exception ignored) {
-                                failures++;
-                            }
+                            completionDlc = afterBatch(completionDlc, batch, remaining);
+                            errors += remaining.size();
+                            done += batch.size();
                         }
-                        completionRequired = com.cozooo.dlc_manager.client.required.DlcRequiredService.collectMissingOrApply(completionRequired);
                     }
-                    errors += failures; completed[0] += mode == Mode.CONFIG ? success : 0;
-                    if (failures == 0) completionRequired = List.of();
+                    if (cancelRequested) break;
+                    if (installRequired) {
+                        var batch = completionRequired.stream().filter(item -> destination(item.getConfigPath()) == side).toList();
+                        if (!batch.isEmpty()) {
+                            var remaining = completeRequiredBatch(batch, side, done, total);
+                            if (cancelRequested) break;
+                            completionRequired = afterBatch(completionRequired, batch, remaining);
+                            errors += remaining.size();
+                            done += batch.size();
+                        }
+                    }
                 }
                 if (!cancelRequested) fraction = 1;
             } catch (Exception ignored) { if (!cancelRequested) errors++; }
             int failures = errors;
             Minecraft.getInstance().execute(() -> {
                 completionRunning = false;
+                if (Minecraft.getInstance().screen != this) return;
                 if (cancelRequested) message = tr("dlc_manager.sync.canceled");
                 else if (completionDlc.isEmpty() && completionRequired.isEmpty()) { completionMode = false; if (progressParent != null) Minecraft.getInstance().setScreen(progressParent); }
                 else if (failures > 0) message = tr("dlc_manager.sync.completion_failed", failures);
@@ -426,18 +412,20 @@ public class DlcServerPushScreen extends DlcFilePageScreen {
 
     private void cancelCompletion() { if (completionRunning) cancelRequested = true; }
 
-    private int[] completeRemoteOnServer(List<DlcRemoteEntry> entries, int total, int completed) throws Exception {
+    private void completeRemoteOnServer(List<DlcRemoteEntry> entries, int total, int completed) throws Exception {
         List<String> ids = new ArrayList<>();
         for (DlcRemoteEntry item : entries) {
-            if (item.getDlcIdentifier() != null && !item.getDlcIdentifier().isBlank() && !ids.contains(item.getDlcIdentifier())) ids.add(item.getDlcIdentifier());
+            String id = item.getDlcIdentifier();
+            if ((id == null || id.isBlank()) && item.getConfigPath() != null) id = item.getConfigPath().getFileName().toString();
+            if (id != null && !id.isBlank() && !ids.contains(id)) ids.add(id);
         }
-        if (ids.isEmpty()) return new int[] {0, 0};
+        if (ids.isEmpty()) throw new java.io.IOException("Missing resource identifier");
         DlcServerRemoteStatus started = DlcServerConnection.startRemoteDownload(entry, 8000, ids);
         if (started == null) throw new java.io.IOException("server remote download unavailable");
-        return awaitRemoteServerDownload(started, total, completed);
+        awaitRemoteServerDownload(started, total, completed);
     }
 
-    private int[] awaitRemoteServerDownload(DlcServerRemoteStatus initial, int total, int completed) throws Exception {
+    private void awaitRemoteServerDownload(DlcServerRemoteStatus initial, int total, int completed) throws Exception {
         DlcServerRemoteStatus status = initial;
         boolean cancelSent = false;
         while (!status.finished) {
@@ -447,21 +435,21 @@ public class DlcServerPushScreen extends DlcFilePageScreen {
             }
             status = DlcServerConnection.fetchRemoteDownloadStatus(entry, 3000);
             if (status == null) throw new java.io.IOException("server remote download status unavailable");
-            fraction = total == 0 ? 1 : (completed + status.completedCount) / (double) total;
+            fraction = total == 0 ? 1 : Math.min(1, (completed + status.completedCount) / (double) total);
             message = tr("dlc_manager.sync.completing");
             if (!status.finished) Thread.sleep(200L);
         }
-        if (cancelRequested) return new int[] {0, 0};
+        if (cancelRequested) return;
         if (!status.success) throw new java.io.IOException(status.error == null ? "server remote download failed" : status.error);
-        return new int[] {status.completedCount, 0};
+        fraction = total == 0 ? 1 : Math.min(1, (completed + status.completedCount) / (double) total);
     }
 
-    private int[] completeRequiredOnServer(List<DlcRequiredEntry> entries, int total, int completed) throws Exception {
+    private void completeRequiredOnServer(List<DlcRequiredEntry> entries, int total, int completed) throws Exception {
         List<String> ids = new ArrayList<>();
         for (DlcRequiredEntry item : entries) {
             if (item.getIdentifier() != null && !item.getIdentifier().isBlank() && !ids.contains(item.getIdentifier())) ids.add(item.getIdentifier());
         }
-        if (ids.isEmpty()) return new int[] {0, 0};
+        if (ids.isEmpty()) throw new java.io.IOException("Missing resource identifier");
         DlcServerRequiredStatus status = DlcServerConnection.startRequiredDownload(entry, 8000, ids);
         if (status == null) throw new java.io.IOException("server required download unavailable");
         boolean cancelSent = false;
@@ -472,69 +460,80 @@ public class DlcServerPushScreen extends DlcFilePageScreen {
             }
             status = DlcServerConnection.fetchRequiredDownloadStatus(entry, 3000);
             if (status == null) throw new java.io.IOException("server required download status unavailable");
-            fraction = total == 0 ? 1 : (completed + status.completedCount) / (double) total;
+            fraction = total == 0 ? 1 : Math.min(1, (completed + status.completedCount) / (double) total);
             message = tr("dlc_manager.sync.completing");
             if (!status.finished) Thread.sleep(200L);
         }
-        if (cancelRequested) return new int[] {0, 0};
+        if (cancelRequested) return;
         if (!status.success) throw new java.io.IOException(status.error == null ? "server required download failed" : status.error);
-        return new int[] {status.completedCount, 0};
+        fraction = total == 0 ? 1 : Math.min(1, (completed + status.completedCount) / (double) total);
     }
 
-    private DlcUiButton completionAction(String label, Runnable run) {
-        DlcUiButton button = new DlcUiButton(pageDocument, footer, label, run);
-        button.getElement().addEventListener("click", event -> run.run());
-        return button;
+    private void prepareCompletion() throws Exception {
+        if (mode != Mode.CONFIG || lastResult == null || lastResult.canceled() || lastResult.succeeded().isEmpty()) return;
+        targets = new DlcSyncAdapter().completionTargets(progressChosen, new HashSet<>(lastResult.succeeded()), mode);
+        if (targets.isEmpty()) return;
+        var dlc = new ArrayList<DlcRemoteEntry>();
+        var required = new ArrayList<DlcRequiredEntry>();
+        for (Path root : DlcConfig.getDlcRoots()) {
+            for (var item : com.cozooo.dlc_manager.client.remote.DlcRemoteLoader.load(root)) {
+                if (destination(item.getConfigPath()) != null) dlc.add(item);
+            }
+            for (var item : com.cozooo.dlc_manager.client.required.DlcRequiredLoader.load(root)) {
+                if (destination(item.getConfigPath()) != null) required.add(item);
+            }
+        }
+        completionDlc = dlc;
+        completionRequired = required;
     }
 
-    private Set<java.nio.file.Path> synchronizedPaths(Set<String> keys) {
-        Set<java.nio.file.Path> paths = new HashSet<>();
-        List<java.nio.file.Path> roots = DlcConfig.getDlcRoots();
-        for (String key : keys) {
-            int separator = key.indexOf(':');
-            if (separator <= 0) continue;
+    private Direction destination(Path path) {
+        return path == null ? null : targets.get(path.toAbsolutePath().normalize());
+    }
+
+    private <T> List<T> afterBatch(List<T> all, List<T> batch, List<T> remaining) {
+        var next = new ArrayList<>(all);
+        next.removeAll(new HashSet<>(batch));
+        next.addAll(remaining);
+        return next;
+    }
+
+    private List<DlcRemoteEntry> completeDlcBatch(List<DlcRemoteEntry> batch, Direction side, int offset, int total) throws Exception {
+        if (side == Direction.PUSH) {
+            completeRemoteOnServer(batch, total, offset);
+            return List.of();
+        }
+        var missing = DlcRemoteService.collectMissing(batch);
+        DlcRemoteService.downloadAll(missing, new DlcRemoteService.BatchProgressListener() {
+            @Override public void onEntryStatus(DlcRemoteEntry item, String statusKey, int done, int ignored) {
+                fraction = (offset + batch.size() - missing.size() + done) / (double) total;
+            }
+        }, () -> cancelRequested);
+        return DlcRemoteService.collectMissing(batch);
+    }
+
+    private List<DlcRequiredEntry> completeRequiredBatch(List<DlcRequiredEntry> batch, Direction side, int offset, int total) throws Exception {
+        if (side == Direction.PUSH) {
+            completeRequiredOnServer(batch, total, offset);
+            return List.of();
+        }
+        var missing = DlcRequiredService.collectMissingDownloads(batch);
+        DlcRequiredService.downloadAll(missing, new DlcRequiredService.BatchProgressListener() {
+            @Override public void onEntryStatus(DlcRequiredEntry item, String statusKey, int done, int ignored) {
+                fraction = (offset + batch.size() - missing.size() + done) / (double) total;
+            }
+        }, () -> cancelRequested);
+        Set<DlcRequiredEntry> failed = new LinkedHashSet<>();
+        for (DlcRequiredEntry item : DlcRequiredService.collectNeedsApply(batch)) {
+            if (cancelRequested) break;
             try {
-                int index = Integer.parseInt(key.substring(0, separator));
-                if (index >= 0 && index < roots.size()) paths.add(roots.get(index).resolve(key.substring(separator + 1)).normalize());
-            } catch (NumberFormatException ignored) { }
+                DlcRequiredService.installOne(item);
+            } catch (Exception ignored) {
+                failed.add(item);
+            }
         }
-        return paths;
-    }
-
-    private List<DlcRemoteEntry> synchronizedDlcEntries(Set<String> keys) {
-        if (mode != Mode.CONFIG || keys.isEmpty()) return List.of();
-        Set<String> selectedKeys = new HashSet<>();
-        for (Row row : progressChosen) if (keys.contains(row.key()) && DlcSyncModel.category(row.source()) == Category.DLC) selectedKeys.add(row.key());
-        Set<java.nio.file.Path> paths = synchronizedPaths(selectedKeys);
-        Map<java.nio.file.Path, Row> selected = new HashMap<>();
-        for (Row row : progressChosen) if (selectedKeys.contains(row.key())) selected.put(synchronizedPaths(Set.of(row.key())).stream().findFirst().orElse(null), row);
-        List<DlcRemoteEntry> entries = new ArrayList<>();
-        for (java.nio.file.Path root : DlcConfig.getDlcRoots()) for (DlcRemoteEntry entry : com.cozooo.dlc_manager.client.remote.DlcRemoteLoader.load(root)) {
-            java.nio.file.Path path = entry.getConfigPath() == null ? null : entry.getConfigPath().toAbsolutePath().normalize();
-            if (paths.contains(path) && selected.get(path) != null && needsResourceCompletion(selected.get(path))) entries.add(entry);
-        }
-        return entries;
-    }
-
-    private List<DlcRequiredEntry> synchronizedRequiredEntries(Set<String> keys) {
-        if (mode != Mode.CONFIG || keys.isEmpty()) return List.of();
-        Set<String> selectedKeys = new HashSet<>();
-        for (Row row : progressChosen) if (keys.contains(row.key()) && DlcSyncModel.category(row.source()) == Category.REQUIRED) selectedKeys.add(row.key());
-        Set<java.nio.file.Path> paths = synchronizedPaths(selectedKeys);
-        Map<java.nio.file.Path, Row> selected = new HashMap<>();
-        for (Row row : progressChosen) if (selectedKeys.contains(row.key())) selected.put(synchronizedPaths(Set.of(row.key())).stream().findFirst().orElse(null), row);
-        List<DlcRequiredEntry> entries = new ArrayList<>();
-        for (java.nio.file.Path root : DlcConfig.getDlcRoots()) for (DlcRequiredEntry entry : com.cozooo.dlc_manager.client.required.DlcRequiredLoader.load(root)) {
-            java.nio.file.Path path = entry.getConfigPath() == null ? null : entry.getConfigPath().toAbsolutePath().normalize();
-            if (paths.contains(path) && selected.get(path) != null && needsResourceCompletion(selected.get(path))) entries.add(entry);
-        }
-        return entries;
-    }
-
-    private boolean needsResourceCompletion(Row row) {
-        Item target = row.target();
-        if (target == null) return true;
-        return target.resources().isEmpty() || target.resources().stream().anyMatch(file -> file.size() < 0 || file.hash() == null);
+        failed.addAll(DlcRequiredService.collectMissingOrApply(batch));
+        return List.copyOf(failed);
     }
 
     private void applyResult(Result result, DlcSyncClient client) {
@@ -549,5 +548,5 @@ public class DlcServerPushScreen extends DlcFilePageScreen {
         refreshPage();
     }
     @Override protected void updatePage() { updateExecuteButton(); }
-    @Override public boolean shouldCloseOnEsc() { return !busy; }
+    @Override public boolean shouldCloseOnEsc() { return !busy && !completionRunning; }
 }

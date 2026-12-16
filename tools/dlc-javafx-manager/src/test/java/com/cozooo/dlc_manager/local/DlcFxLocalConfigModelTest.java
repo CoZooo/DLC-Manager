@@ -1,6 +1,7 @@
 package com.cozooo.dlc_manager.local;
 
 import com.cozooo.dlc_manager.core.DlcConfig;
+import com.cozooo.dlc_manager.core.DlcDcJsonBridge;
 import com.cozooo.dlc_manager.platform.PlatformServices;
 import com.cozooo.dlc_manager.ui.config.DlcFxConfigModel;
 import com.google.gson.JsonObject;
@@ -87,7 +88,7 @@ final class DlcFxLocalConfigModelTest {
 
     @Test
     void serverSourceEditsServerConfigJsonWithoutUsingLocalDlcConfig() {
-        JsonObject root = DlcConfig.buildServerConfigJson();
+        JsonObject root = DlcDcJsonBridge.toGsonObject(DlcConfig.buildServerConfig());
         JsonObject[] saved = new JsonObject[1];
         DlcFxConfigModel model = new DlcFxConfigModel(DlcFxConfigModel.serverSource(root, json -> saved[0] = json));
         model.loadFromConfig();

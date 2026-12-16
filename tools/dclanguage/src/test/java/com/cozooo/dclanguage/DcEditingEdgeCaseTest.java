@@ -1,6 +1,5 @@
 package com.cozooo.dclanguage;
 
-import com.google.gson.JsonParser;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -15,7 +14,7 @@ class DcEditingEdgeCaseTest {
             extended = 2 # section fields
             """);
 
-        document.category("config").addProperty("inline", 3);
+        document.category("config").put("inline", 3);
         String written = document.toText();
 
         assertTrue(written.contains("# inline fields"));
@@ -32,7 +31,7 @@ class DcEditingEdgeCaseTest {
             version = "1.0" # version
             """);
 
-        document.category("dependencies", "library").addProperty("version", "2.0");
+        document.category("dependencies", "library").put("version", "2.0");
         String written = document.toText();
 
         assertTrue(written.contains("# entry"));
@@ -45,7 +44,7 @@ class DcEditingEdgeCaseTest {
         DcDocument document = DcDocuments.readText("\uFEFF[old]\nvalue = 1");
 
         document.root().remove("old");
-        document.root().addProperty("replacement", 2);
+        document.root().put("replacement", 2);
         String written = document.toText();
 
         assertTrue(written.startsWith("\uFEFF"));
@@ -56,7 +55,7 @@ class DcEditingEdgeCaseTest {
     void editingFirstBomArrayRetainsBomBeforeExtractedComments() throws Exception {
         DcDocument document = DcDocuments.readText("\uFEFFvalues = [\n  1, # keep\n  2\n]");
 
-        document.root().add("values", JsonParser.parseString("[3, 4]"));
+        document.root().put("values", DcJsonCodec.parse("[3, 4]"));
         String written = document.toText();
 
         assertTrue(written.startsWith("\uFEFF"));
@@ -75,6 +74,6 @@ class DcEditingEdgeCaseTest {
     }
 
     private static void assertRoundTrip(DcDocument document, String written) throws Exception {
-        assertEquals(document.toJson(), DcDocuments.readText(written).toJson());
+        assertEquals(document.toObject(), DcDocuments.readText(written).toObject());
     }
 }

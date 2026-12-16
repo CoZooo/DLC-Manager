@@ -1,12 +1,14 @@
 package com.cozooo.dlc_manager.core
 
-import com.google.gson.JsonArray
-import com.google.gson.JsonElement
-import com.google.gson.JsonObject
+import com.cozooo.dclanguage.DcArray
+import com.cozooo.dclanguage.DcBoolean
+import com.cozooo.dclanguage.DcObject
+import com.cozooo.dclanguage.DcValue
 import java.io.IOException
-import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Locale
+import kotlin.io.path.deleteIfExists
+import kotlin.io.path.exists
 
 object DlcDcConfigIO {
     enum class Layout {
@@ -15,8 +17,8 @@ object DlcDcConfigIO {
     }
 
     @JvmStatic
-    fun read(path: Path?, layout: Layout): JsonObject? {
-        if (path == null || !Files.exists(path)) {
+    fun read(path: Path?, layout: Layout): DcObject? {
+        if (path == null || !path.exists()) {
             return null
         }
         if (!isDc(path)) {
@@ -32,7 +34,7 @@ object DlcDcConfigIO {
     }
 
     @JvmStatic
-    fun write(originalPath: Path?, obj: JsonObject?, layout: Layout): Boolean {
+    fun write(originalPath: Path?, obj: DcObject?, layout: Layout): Boolean {
         if (originalPath == null || obj == null) {
             return false
         }
@@ -42,11 +44,8 @@ object DlcDcConfigIO {
         if (layout == Layout.DLC_STRUCTURED && isInfoPath(target)) {
             source = stripDownloadKeys(obj)
         }
-        if (layout == Layout.DLC_STRUCTURED) {
-            migrateAliasSpelling(target)
-        }
         val written = if (layout == Layout.DLC_STRUCTURED && !isNoticeConfigPath(target)) {
-            DlcDcFormatUtil.write(target, source)
+            DlcDcFormatUtil.writeCanonical(target, source)
         } else {
             DlcDcFormatUtil.writeGeneric(target, source)
         }
@@ -55,29 +54,11 @@ object DlcDcConfigIO {
         }
         if (target != originalPath) {
             try {
-                Files.deleteIfExists(originalPath)
+                originalPath.deleteIfExists()
             } catch (_: IOException) {
             }
         }
         return true
-    }
-
-    private fun migrateAliasSpelling(path: Path) {
-        if (!Files.exists(path)) return
-        try {
-            val original = Files.readString(path)
-            val migrated = original.replace(Regex("(?m)^(\\s*)(file_name|filename|appliedTarget|isHidden)(\\s*=)")) { match ->
-                val canonical = when (match.groupValues[2].lowercase(Locale.ROOT)) {
-                    "file_name", "filename" -> "source"
-                    "appliedtarget" -> "target"
-                    "ishidden" -> "hidden"
-                    else -> match.groupValues[2]
-                }
-                match.groupValues[1] + canonical + match.groupValues[3]
-            }
-            if (migrated != original) Files.writeString(path, migrated)
-        } catch (_: IOException) {
-        }
     }
 
     @JvmStatic
@@ -92,71 +73,49 @@ object DlcDcConfigIO {
             DlcDcFormatUtil.isDcName(path.fileName.toString())
     }
 
+    private val aliasGroups = listOf(
+        listOf("source", "file_name", "filename"),
+        listOf("target", "appliedTarget"),
+        listOf("hidden", "isHidden"),
+    )
+
     @JvmStatic
-    fun getIgnoreCase(obj: JsonObject?, key: String?): JsonElement? {
-        if (obj == null || key == null) {
-            return null
-        }
-        val direct = obj.get(key)
-        if (direct != null) {
-            return direct
-        }
-        for ((candidate, value) in obj.entrySet()) {
-            if (candidate != null && candidate.equals(key, ignoreCase = true)) {
-                return value
-            }
-        }
-        val aliases = when (key.lowercase(Locale.ROOT)) {
-            "source", "file_name", "filename" -> listOf("source", "file_name", "filename")
-            "target", "appliedtarget" -> listOf("target", "appliedTarget")
-            "hidden", "ishidden" -> listOf("hidden", "isHidden")
-            else -> emptyList()
-        }
-        for (alias in aliases) {
-            for ((candidate, value) in obj.entrySet()) {
-                if (candidate != null && candidate.equals(alias, ignoreCase = true)) {
-                    return value
-                }
-            }
-        }
-        return null
+    fun getIgnoreCase(obj: DcObject?, key: String?): DcValue? {
+        if (obj == null || key == null) return null
+        obj.get(key)?.let { return it }
+        findIgnoreCase(obj, key)?.let { return it }
+        val group = aliasGroups.firstOrNull { names -> names.any { it.equals(key, true) } } ?: return null
+        return group.firstNotNullOfOrNull { findIgnoreCase(obj, it) }
     }
 
     @JvmStatic
-    fun hasIgnoreCase(obj: JsonObject?, key: String?): Boolean {
+    fun hasIgnoreCase(obj: DcObject?, key: String?): Boolean {
         return getIgnoreCase(obj, key) != null
     }
 
     @JvmStatic
-    fun getObjectIgnoreCase(obj: JsonObject?, key: String?): JsonObject? {
-        val element = getIgnoreCase(obj, key)
-        return if (element != null && element.isJsonObject) element.asJsonObject else null
+    fun getObjectIgnoreCase(obj: DcObject?, key: String?): DcObject? {
+        return getIgnoreCase(obj, key) as? DcObject
     }
 
     @JvmStatic
-    fun getArrayIgnoreCase(obj: JsonObject?, key: String?): JsonArray? {
-        val element = getIgnoreCase(obj, key)
-        return if (element != null && element.isJsonArray) element.asJsonArray else null
+    fun getArrayIgnoreCase(obj: DcObject?, key: String?): DcArray? {
+        return getIgnoreCase(obj, key) as? DcArray
     }
 
     @JvmStatic
-    fun getStringIgnoreCase(obj: JsonObject?, key: String?): String? {
+    fun getStringIgnoreCase(obj: DcObject?, key: String?): String? {
         val element = getIgnoreCase(obj, key)
-        return if (element != null && element.isJsonPrimitive) element.asString else null
+        return if (element != null && element.isScalar) element.asString() else null
     }
 
     @JvmStatic
-    fun getBooleanIgnoreCase(obj: JsonObject?, key: String?): Boolean? {
-        val element = getIgnoreCase(obj, key)
-        return if (element != null && element.isJsonPrimitive && element.asJsonPrimitive.isBoolean) {
-            element.asBoolean
-        } else {
-            null
-        }
+    fun getBooleanIgnoreCase(obj: DcObject?, key: String?): Boolean? {
+        return (getIgnoreCase(obj, key) as? DcBoolean)?.value()
     }
 
     @JvmStatic
-    fun getBooleanIgnoreCase(obj: JsonObject?, key: String?, fallback: Boolean): Boolean {
+    fun getBooleanIgnoreCase(obj: DcObject?, key: String?, fallback: Boolean): Boolean {
         val value = getBooleanIgnoreCase(obj, key)
         return value ?: fallback
     }
@@ -167,7 +126,7 @@ object DlcDcConfigIO {
     }
 
     @JvmStatic
-    fun removeIgnoreCase(obj: JsonObject?, key: String?) {
+    fun removeIgnoreCase(obj: DcObject?, key: String?) {
         if (obj == null || key == null) {
             return
         }
@@ -188,21 +147,25 @@ object DlcDcConfigIO {
     }
 
     @JvmStatic
-    fun canonicalizeAliases(obj: JsonObject?): Boolean {
+    fun canonicalizeAliases(obj: DcObject?): Boolean {
         if (obj == null) {
             return false
         }
         var changed = false
-        changed = promoteAlias(obj, "source", listOf("file_name", "filename")) || changed
-        changed = promoteAlias(obj, "target", listOf("appliedTarget")) || changed
-        changed = promoteAlias(obj, "hidden", listOf("isHidden")) || changed
+        for (group in aliasGroups) {
+            val canonical = group.first()
+            if (obj.keySet().any { key -> key != canonical && group.any { it.equals(key, true) } }) {
+                promoteAlias(obj, canonical, group)
+                changed = true
+            }
+        }
         for ((_, value) in obj.entrySet()) {
-            if (value.isJsonObject) {
-                changed = canonicalizeAliases(value.asJsonObject) || changed
-            } else if (value.isJsonArray) {
-                for (child in value.asJsonArray) {
-                    if (child.isJsonObject) {
-                        changed = canonicalizeAliases(child.asJsonObject) || changed
+            if (value is DcObject) {
+                changed = canonicalizeAliases(value) || changed
+            } else if (value is DcArray) {
+                for (child in value) {
+                    if (child is DcObject) {
+                        changed = canonicalizeAliases(child) || changed
                     }
                 }
             }
@@ -210,37 +173,20 @@ object DlcDcConfigIO {
         return changed
     }
 
-    private fun promoteAlias(obj: JsonObject, canonical: String, aliases: List<String>): Boolean {
-        var changed = false
-        var replacement: JsonElement? = obj.get(canonical)
-        var replaced = false
-        val rebuilt = JsonObject()
+    private fun promoteAlias(obj: DcObject, canonical: String, group: List<String>) {
+        val rebuilt = DcObject()
         for ((key, value) in obj.entrySet()) {
-            if (key.equals(canonical, ignoreCase = true)) {
-                if (key != canonical) changed = true
-                rebuilt.add(canonical, value)
-                replacement = value
-                replaced = true
-            } else if (aliases.any { key.equals(it, ignoreCase = true) }) {
-                if (!replaced && replacement == null) {
-                    rebuilt.add(canonical, value.deepCopy())
-                    replacement = value
-                    replaced = true
-                }
-                changed = true
-            } else {
-                rebuilt.add(key, value)
+            when {
+                key.equals(canonical, true) -> rebuilt.put(canonical, value)
+                group.none { key.equals(it, true) } -> rebuilt.put(key, value)
+                !obj.has(canonical) && !rebuilt.has(canonical) -> rebuilt.put(canonical, value.deepCopy())
             }
         }
-        if (!replaced && replacement != null) rebuilt.add(canonical, replacement)
-        if (changed) {
-            obj.entrySet().clear()
-            rebuilt.entrySet().forEach { (key, value) -> obj.add(key, value) }
-        }
-        return changed
+        obj.clear()
+        rebuilt.entrySet().forEach { (key, value) -> obj.put(key, value) }
     }
 
-    private fun findIgnoreCase(obj: JsonObject, key: String): JsonElement? {
+    private fun findIgnoreCase(obj: DcObject, key: String): DcValue? {
         for ((candidate, value) in obj.entrySet()) {
             if (candidate.equals(key, ignoreCase = true)) {
                 return value
@@ -265,11 +211,11 @@ object DlcDcConfigIO {
         return "notice".equals(base, ignoreCase = true)
     }
 
-    private fun stripDownloadKeys(input: JsonObject?): JsonObject? {
+    private fun stripDownloadKeys(input: DcObject?): DcObject? {
         if (input == null) {
             return null
         }
-        val out = JsonObject()
+        val out = DcObject()
         for ((key, value) in input.entrySet()) {
             if (key == null) {
                 continue
@@ -283,7 +229,7 @@ object DlcDcConfigIO {
             ) {
                 continue
             }
-            out.add(key, value)
+            out.put(key, value)
         }
         return out
     }

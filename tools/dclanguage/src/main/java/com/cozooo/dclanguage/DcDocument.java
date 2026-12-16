@@ -1,98 +1,181 @@
 package com.cozooo.dclanguage;
 
-import com.google.gson.*;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Set;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 public final class DcDocument {
-    private final JsonObject root;
-    final JsonObject original;
+    private final DcObject root;
+    final DcObject original;
     final DcParser.Parsed source;
     final Set<List<String>> sectionPaths = new LinkedHashSet<>();
+    final Map<List<String>, List<String>> renamedFrom = new LinkedHashMap<>();
     private boolean caseSensitive;
 
-    public DcDocument(JsonObject root) { this(Objects.requireNonNull(root).deepCopy(), null); }
-    DcDocument(JsonObject root, DcParser.Parsed source) {
+    public DcDocument(DcObject root) { this(Objects.requireNonNull(root).deepCopy(), null); }
+
+    DcDocument(DcObject root, DcParser.Parsed source) {
         this.root = root;
         this.original = root.deepCopy();
         this.source = source;
     }
+
     public DcDocument asSection(String... path) {
         Objects.requireNonNull(path, "Category path");
         if (path.length == 0) throw new IllegalArgumentException("Category path is empty");
         List<String> actual = new ArrayList<>();
-        JsonObject object = root;
+        DcObject object = root;
         for (String part : path) {
             if (part == null || part.isBlank()) throw new IllegalArgumentException("Category name is blank");
             String key = actualKey(object, part, caseSensitive);
-            JsonElement value = object.get(key);
-            if (value == null || !value.isJsonObject()) throw new IllegalArgumentException("Category is missing or is not an object: " + String.join(".", path));
+            DcValue value = object.get(key);
+            if (!(value instanceof DcObject childObject)) {
+                throw new IllegalArgumentException("Category is missing or is not an object: " + String.join(".", path));
+            }
             actual.add(key);
-            object = value.getAsJsonObject();
+            object = childObject;
         }
         sectionPaths.add(List.copyOf(actual));
         return this;
     }
-    public JsonObject root() { return root; }
-    public JsonObject toJson() { return root.deepCopy(); }
+
+    public DcObject root() { return root; }
+    public DcObject toObject() { return root.deepCopy(); }
     public DcDocument caseSensitive(boolean enabled) { caseSensitive = enabled; return this; }
     public boolean caseSensitive() { return caseSensitive; }
-    public JsonObject category(String... path) { return objectAt(root, List.of(path), caseSensitive); }
-    public JsonObject category(DcCategory category) { return objectAt(root, category.path(), category.caseSensitive()); }
-    public JsonElement get(String category, String field) { return get(List.of(category), field); }
-    public JsonElement get(List<String> category, String field) {
-        JsonObject object = objectAt(root, category, caseSensitive);
+    public DcObject category(String... path) { return objectAt(root, List.of(path), caseSensitive); }
+    public DcObject category(DcCategory category) { return objectAt(root, category.path(), category.caseSensitive()); }
+    public DcValue get(String category, String field) { return get(List.of(category), field); }
+
+    public DcValue get(List<String> category, String field) {
+        DcObject object = objectAt(root, category, caseSensitive);
         return object == null ? null : find(object, field, caseSensitive);
     }
+
     public <T> T get(DcCategory category, DcField<T> field) {
-        JsonObject object = category(category);
-        JsonElement value = object == null ? null : find(object, field.name(), category.caseSensitive());
+        DcObject object = category(category);
+        DcValue value = object == null ? null : find(object, field.name(), category.caseSensitive());
         return value == null ? field.defaultValue() : field.type().decode(value);
     }
+
     public String getString(String category, String field) {
-        JsonElement value = get(category, field);
+        DcValue value = get(category, field);
         return value == null ? null : DcTypes.STRING.decode(value);
     }
-    public DcDocument set(String category, String field, JsonElement value) { return setAt(List.of(category), field, value, caseSensitive); }
-    public DcDocument set(List<String> category, String field, JsonElement value) { return setAt(category, field, value, caseSensitive); }
-    public DcDocument set(String category, String field, String value) { return set(category, field, value == null ? JsonNull.INSTANCE : new JsonPrimitive(value)); }
-    public DcDocument set(String category, String field, boolean value) { return set(category, field, new JsonPrimitive(value)); }
-    public DcDocument set(String category, String field, Number value) { return set(category, field, value == null ? JsonNull.INSTANCE : new JsonPrimitive(value)); }
+
+    public DcDocument set(String category, String field, DcValue value) { return setAt(List.of(category), field, value, caseSensitive); }
+    public DcDocument set(List<String> category, String field, DcValue value) { return setAt(category, field, value, caseSensitive); }
+    public DcDocument set(String category, String field, String value) { return set(category, field, DcValue.of(value)); }
+    public DcDocument set(String category, String field, boolean value) { return set(category, field, DcBoolean.of(value)); }
+    public DcDocument set(String category, String field, Number value) { return set(category, field, DcValue.of(value)); }
     public <T> DcDocument set(DcCategory category, DcField<T> field, T value) { return setAt(category.path(), field.name(), field.type().encode(value), category.caseSensitive()); }
+
+    public boolean renameKey(String category, String oldKey, String newKey) {
+        return renameKey(category == null || category.isEmpty() ? List.of() : List.of(category), oldKey, newKey);
+    }
+
+    public boolean renameKey(List<String> categoryPath, String oldKey, String newKey) {
+        Objects.requireNonNull(categoryPath, "Category path");
+        Objects.requireNonNull(oldKey, "Old key");
+        Objects.requireNonNull(newKey, "New key");
+        if (newKey.isBlank()) throw new IllegalArgumentException("Field name is blank");
+        List<String> resolvedCategory = new ArrayList<>(categoryPath.size());
+        DcObject object = root;
+        for (String part : categoryPath) {
+            if (part == null || part.isBlank()) throw new IllegalArgumentException("Category name is blank");
+            String actualPart = actualKey(object, part, caseSensitive);
+            DcValue child = object.get(actualPart);
+            if (!(child instanceof DcObject childObject)) {
+                return false;
+            }
+            resolvedCategory.add(actualPart);
+            object = childObject;
+        }
+        String actualOld = actualKey(object, oldKey, caseSensitive);
+        if (!object.has(actualOld)) {
+            return false;
+        }
+        if (actualOld.equals(newKey)) {
+            return true;
+        }
+        String colliding = actualKey(object, newKey, caseSensitive);
+        if (object.has(colliding) && !colliding.equals(actualOld)) {
+            throw new IllegalArgumentException("Target key already exists: " + newKey);
+        }
+        object.renameKey(actualOld, newKey);
+        List<String> oldPath = DcParser.append(resolvedCategory, actualOld);
+        List<String> newPath = DcParser.append(resolvedCategory, newKey);
+        remapRenamedPaths(oldPath, newPath);
+        return true;
+    }
+
+    private void remapRenamedPaths(List<String> oldPath, List<String> newPath) {
+        List<String> origin = renamedFrom.remove(oldPath);
+        if (origin == null) origin = oldPath;
+        if (!origin.equals(newPath)) {
+            renamedFrom.put(newPath, origin);
+        }
+        List<Map.Entry<List<String>, List<String>>> updates = new ArrayList<>();
+        var iterator = renamedFrom.entrySet().iterator();
+        while (iterator.hasNext()) {
+            var entry = iterator.next();
+            List<String> current = entry.getKey();
+            if (current.size() > oldPath.size() && current.subList(0, oldPath.size()).equals(oldPath)) {
+                List<String> rebound = new ArrayList<>(newPath.size() + current.size() - oldPath.size());
+                rebound.addAll(newPath);
+                rebound.addAll(current.subList(oldPath.size(), current.size()));
+                updates.add(Map.entry(List.copyOf(rebound), entry.getValue()));
+                iterator.remove();
+            }
+        }
+        for (var entry : updates) {
+            if (!entry.getKey().equals(entry.getValue())) {
+                renamedFrom.put(entry.getKey(), entry.getValue());
+            }
+        }
+    }
+
     public DcDocument remove(String category, String field) { return remove(List.of(category), field); }
+
     public DcDocument remove(List<String> category, String field) {
-        JsonObject object = objectAt(root, category, caseSensitive);
+        DcObject object = objectAt(root, category, caseSensitive);
         if (object != null) object.remove(actualKey(object, field, caseSensitive));
         return this;
     }
+
     public DcDocument remove(DcCategory category, DcField<?> field) {
-        JsonObject object = category(category);
+        DcObject object = category(category);
         if (object != null) object.remove(actualKey(object, field.name(), category.caseSensitive()));
         return this;
     }
-    private DcDocument setAt(List<String> path, String field, JsonElement value, boolean exact) {
+
+    private DcDocument setAt(List<String> path, String field, DcValue value, boolean exact) {
         if (field == null || field.isBlank()) throw new IllegalArgumentException("Field name is blank");
-        JsonObject object = root;
+        DcObject object = root;
         for (String part : path) {
             if (part == null || part.isBlank()) throw new IllegalArgumentException("Category name is blank");
             String actual = actualKey(object, part, exact);
-            JsonElement existing = object.get(actual);
-            if (existing != null && !existing.isJsonObject()) throw new IllegalArgumentException("Category is a value: " + part);
-            if (existing == null) object.add(actual, new JsonObject());
-            object = object.getAsJsonObject(actual);
+            DcValue existing = object.get(actual);
+            if (existing != null && !(existing instanceof DcObject)) throw new IllegalArgumentException("Category is a value: " + part);
+            if (existing == null) object.put(actual, new DcObject());
+            object = object.getObject(actual);
         }
-        object.add(actualKey(object, field, exact), value == null ? JsonNull.INSTANCE : value.deepCopy());
+        object.put(actualKey(object, field, exact), value == null ? DcNull.INSTANCE : value.deepCopy());
         return this;
     }
+
     public String toText() { return DcDocuments.writeText(this); }
     public String toText(DcWriteOptions options) { return DcDocuments.writeText(this, options); }
-    static JsonElement find(JsonObject object, String key) { return find(object, key, false); }
-    private static JsonElement find(JsonObject object, String key, boolean exact) { return object.get(actualKey(object, key, exact)); }
-    static String actualKey(JsonObject object, String key) { return actualKey(object, key, false); }
-    private static String actualKey(JsonObject object, String key, boolean exact) {
+
+    static DcValue find(DcObject object, String key) { return find(object, key, false); }
+    private static DcValue find(DcObject object, String key, boolean exact) { return object.get(actualKey(object, key, exact)); }
+    static String actualKey(DcObject object, String key) { return actualKey(object, key, false); }
+
+    private static String actualKey(DcObject object, String key, boolean exact) {
         Objects.requireNonNull(key);
         if (exact) return key;
         String match = null;
@@ -103,20 +186,23 @@ public final class DcDocument {
         }
         return match == null ? key : match;
     }
-    static JsonObject objectAt(JsonObject object, List<String> path) { return objectAt(object, path, false); }
-    private static JsonObject objectAt(JsonObject object, List<String> path, boolean exact) {
+
+    static DcObject objectAt(DcObject object, List<String> path) { return objectAt(object, path, false); }
+
+    private static DcObject objectAt(DcObject object, List<String> path, boolean exact) {
         for (String part : path) {
-            JsonElement value = find(object, part, exact);
-            if (value == null || !value.isJsonObject()) return null;
-            object = value.getAsJsonObject();
+            DcValue value = find(object, part, exact);
+            if (!(value instanceof DcObject childObject)) return null;
+            object = childObject;
         }
         return object;
     }
-    static JsonElement valueAt(JsonObject root, List<String> path) {
-        JsonElement value = root;
+
+    static DcValue valueAt(DcObject root, List<String> path) {
+        DcValue value = root;
         for (String part : path) {
-            if (!value.isJsonObject()) return null;
-            value = value.getAsJsonObject().get(part);
+            if (!(value instanceof DcObject obj)) return null;
+            value = obj.get(part);
             if (value == null) return null;
         }
         return value;

@@ -120,20 +120,21 @@ class DlcUiResources internal constructor(private val page: DlcUiPage, private v
     private fun materializePackStyles(html: String): String {
         if (packStyles.isEmpty()) return html
         val links = LINKS.matcher(maskNonMarkup(html))
-        val result = StringBuilder()
         var copied = 0
-        while (links.find()) {
-            val tag = html.substring(links.start(), links.end())
-            val rel = attribute(tag, "rel") ?: continue
-            val href = attribute(tag, "href") ?: continue
-            if (!rel.lowercase(Locale.ROOT).trim().split(Regex("\\s+")).contains("stylesheet")) continue
-            val css = packStyles[Loader.resolve(effectivePath, href)] ?: continue
-            result.append(html, copied, links.start())
-            result.append("<style>").append(Pattern.compile("(?i)</style").matcher(css).replaceAll("<\\\\/style")).append("</style>")
-            copied = links.end()
+        val result = buildString {
+            while (links.find()) {
+                val tag = html.substring(links.start(), links.end())
+                val rel = attribute(tag, "rel") ?: continue
+                val href = attribute(tag, "href") ?: continue
+                if (!rel.lowercase(Locale.ROOT).trim().split(Regex("\\s+")).contains("stylesheet")) continue
+                val css = packStyles[Loader.resolve(effectivePath, href)] ?: continue
+                append(html, copied, links.start())
+                append("<style>").append(Pattern.compile("(?i)</style").matcher(css).replaceAll("<\\\\/style")).append("</style>")
+                copied = links.end()
+            }
+            if (copied > 0) append(html, copied, html.length)
         }
-        if (copied == 0) return html
-        return result.append(html, copied, html.length).toString()
+        return if (copied == 0) html else result
     }
 
     private fun register(html: String): Boolean {
@@ -156,9 +157,14 @@ class DlcUiResources internal constructor(private val page: DlcUiPage, private v
             }
         }
         if (matches.isNotEmpty() && cssPath == fallbackCss) return html
-        val without = StringBuilder(html)
-        for (match in matches.asReversed()) without.delete(match[0], match[1])
-        val source = without.toString()
+        val source = if (matches.isEmpty()) html else buildString(html.length) {
+            var pos = 0
+            for (match in matches) {
+                append(html, pos, match[0])
+                pos = match[1]
+            }
+            append(html, pos, html.length)
+        }
         val link = "\n    <link rel=\"stylesheet\" href=\"/$cssPath\">\n"
         var close = CLOSE_BODY.matcher(maskNonMarkup(source))
         if (!close.find()) {
@@ -252,11 +258,16 @@ class DlcUiResources internal constructor(private val page: DlcUiPage, private v
 
         private fun maskNonMarkup(html: String): String {
             val matcher = NON_MARKUP.matcher(html)
-            val masked = StringBuilder(html)
-            while (matcher.find()) {
-                for (i in matcher.start() until matcher.end()) masked.setCharAt(i, ' ')
+            if (!matcher.find()) return html
+            return buildString(html.length) {
+                var pos = 0
+                do {
+                    append(html, pos, matcher.start())
+                    repeat(matcher.end() - matcher.start()) { append(' ') }
+                    pos = matcher.end()
+                } while (matcher.find())
+                append(html, pos, html.length)
             }
-            return masked.toString()
         }
     }
 }

@@ -90,4 +90,36 @@ class DlcUpdateMetaTest {
         assertEquals("2.0.0", legacy.getVersionOld());
         assertEquals("2.1.0", legacy.getVersionNew());
     }
+
+    @Test
+    void editsOnlyOwnedMetadataAndClearsOldRollbackPaths() throws Exception {
+        Path path = tempDir.resolve("meta.dc");
+        Files.writeString(path, """
+            base_old = "1.0"
+            base_new = "2.0"
+            isHidden = true
+            restore = ["old.jar"]
+            created = ["new.jar"]
+            # vendor customization
+            [vendor]
+            fileName = "keep.jar"
+            """);
+        DlcUpdateMeta meta = DlcUpdateMeta.load(path);
+        assertTrue(meta.isHidden());
+        meta.setHidden(false);
+        meta.setVersionNew(null);
+        meta.getRestorePaths().clear();
+        meta.getCreatedPaths().clear();
+        meta.save(path);
+
+        DlcUpdateMeta loaded = DlcUpdateMeta.load(path);
+        assertFalse(loaded.isHidden());
+        assertEquals("1.0", loaded.getVersionOld());
+        assertNull(loaded.getVersionNew());
+        assertTrue(loaded.getRestorePaths().isEmpty());
+        assertTrue(loaded.getCreatedPaths().isEmpty());
+        String text = Files.readString(path);
+        assertTrue(text.contains("# vendor customization"));
+        assertTrue(text.contains("fileName = \"keep.jar\""));
+    }
 }

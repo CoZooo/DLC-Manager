@@ -16,6 +16,7 @@ import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.Sync
 import org.gradle.api.tasks.TaskAction
 import org.gradle.process.CommandLineArgumentProvider
+import org.jetbrains.kotlin.gradle.dsl.KotlinVersion as KotlinApi
 import java.util.Properties
 
 plugins {
@@ -204,13 +205,16 @@ val sharedClasses = listOf(
     "client/core/DlcZipUtil",
     "client/download/DlcCurseForgeClient",
     "client/download/DlcDownloadCandidate",
+    "client/download/DlcDownloadSource",
     "client/download/DlcDownloadHeaderUtil",
     "client/download/DlcDownloadService",
     "client/download/DlcDownloadUtil",
+    "client/download/DlcDownloadWorkers",
     "client/download/DlcModrinthClient",
     "client/download/DlcSharedService",
     "client/helper/DlcFileOpsHelperClient",
     "client/notice/DlcNoticeStateStore",
+    "client/pack/DlcManifestDownloads",
     "client/pack/DlcPackArchive",
     "client/pack/DlcPackCFResolver",
     "client/pack/DlcPackDcFiles",
@@ -264,10 +268,13 @@ val sharedClasses = listOf(
     "core/DlcDcConfigIO",
     "core/DlcDcFormatUtil",
     "core/DlcDcDefinition",
+    "core/DlcDcJsonBridge",
     "core/DlcFileMatch",
     "core/DlcFileSize",
     "core/DlcItem",
     "core/DlcItemFiles",
+    "core/DlcJsonExtensions",
+    "core/DlcPathExtensions",
     "core/DlcPathUtil",
     "core/DlcPaths",
     "core/DlcResourceHistory",
@@ -383,6 +390,13 @@ if (currentTarget == null) {
         extensions.configure<org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension> {
             jvmToolchain(21)
             compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+            val api = KotlinApi.fromVersion(kotlinStdlibVersion.substringBeforeLast('.'))
+            if (api < KotlinApi.KOTLIN_2_1) {
+                compilerOptions.apiVersion.set(KotlinApi.KOTLIN_2_1)
+                compilerOptions.freeCompilerArgs.add("-Xsuppress-version-warnings")
+            } else {
+                compilerOptions.apiVersion.set(api.coerceAtLeast(KotlinApi.KOTLIN_2_2))
+            }
             sourceSets.named("main") {
                 kotlin.srcDir(syncSharedMainSources)
                 kotlin.exclude("com/cozooo/dlc_manager/client/server/**")
@@ -443,7 +457,11 @@ if (currentTarget == null) {
         val libs = (stonecutter as org.gradle.api.plugins.ExtensionAware)
             .extensions.getByType<org.gradle.accessors.dm.LibrariesForStonecutterLibs>()
         launcherJson(libs.gson)
-        if (kotlinEnabled) bootstrapLibraries("org.jetbrains.kotlin:kotlin-stdlib:$kotlinStdlibVersion") { isTransitive = false }
+        if (kotlinEnabled) {
+            bootstrapLibraries("org.jetbrains.kotlin:kotlin-stdlib:$kotlinStdlibVersion") { isTransitive = false }
+            implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:${managerProperties.getProperty("kotlin_coroutines_version")}")
+            implementation("org.jetbrains.kotlinx:kotlinx-serialization-json-jvm:${managerProperties.getProperty("kotlin_serialization_version")}")
+        }
         if (kotlinEnabled && target.minecraft == "26.1") {
             bootstrapLibraries("org.jetbrains.kotlin:kotlin-reflect:$kotlinStdlibVersion") { isTransitive = false }
         }
@@ -511,6 +529,10 @@ if (currentTarget == null) {
         relocate("com.cozooo.dlc_fileops_helper", "com.cozooo.dlc_bootstrap.internal.fileops_helper")
         relocate("com.cozooo.dclanguage", "com.cozooo.dlc_bootstrap.internal.dclanguage")
         relocate("com.google.gson", "com.cozooo.dlc_bootstrap.internal.gson")
+        if (kotlinEnabled) {
+            relocate("kotlinx.coroutines", "com.cozooo.dlc_bootstrap.internal.coroutines")
+            relocate("kotlinx.serialization", "com.cozooo.dlc_bootstrap.internal.serialization")
+        }
         exclude("META-INF/jarjar/**", "META-INF/versions/**", "META-INF/*.SF", "META-INF/*.RSA", "META-INF/*.DSA", "module-info.class", "org/jetbrains/annotations/**")
     }
     val launcherJar = tasks.register<ShadowJar>("launcherJar") {

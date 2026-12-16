@@ -14,7 +14,6 @@ import net.minecraft.network.chat.Component
 import net.minecraft.network.chat.MutableComponent
 
 object DlcConfirmUtil {
-    @JvmStatic
     fun buildConflictLine(left: String, right: String): Component {
         return DlcTextCompat.translatable(
             "dlc_manager.batch.conflicts_line_prefix",
@@ -23,7 +22,6 @@ object DlcConfirmUtil {
         ).append(DlcTextCompat.translatable("dlc_manager.conflict.word").withStyle(ChatFormatting.DARK_RED))
     }
 
-    @JvmStatic
     fun buildDependencyLine(item: String, dependency: String): Component {
         return DlcTextCompat.translatable(
             "dlc_manager.batch.dependencies_line",
@@ -32,28 +30,23 @@ object DlcConfirmUtil {
         )
     }
 
-    @JvmStatic
     fun buildConflictPromptMessage(list: String): Component {
         return DlcTextCompat.translatable("dlc_manager.conflict.prompt_prefix", DlcTextFormatter.parse(list))
             .append(DlcTextCompat.translatable("dlc_manager.conflict.word").withStyle(ChatFormatting.DARK_RED))
     }
 
-    @JvmStatic
     fun buildConflictPromptMessage(names: List<String>?): Component {
         return buildConflictPromptMessage(joinNames(names))
     }
 
-    @JvmStatic
     fun buildDependencyPromptMessage(list: String): Component {
         return DlcTextCompat.translatable("dlc_manager.dependency.prompt", DlcTextFormatter.parse(list))
     }
 
-    @JvmStatic
     fun buildDependencyPromptMessage(names: List<String>?): Component {
         return buildDependencyPromptMessage(joinNames(names, "\n"))
     }
 
-    @JvmStatic
     fun buildConflictMessage(lines: List<DlcRuntimeState.ConflictLine>): Component {
         val components = ArrayList<Component>()
         for (line in lines) {
@@ -67,7 +60,6 @@ object DlcConfirmUtil {
         return joinLines(components)
     }
 
-    @JvmStatic
     fun buildDependencyMessage(lines: List<DlcRuntimeState.DependencyLine>): Component {
         val components = ArrayList<Component>()
         for (line in lines) {
@@ -96,7 +88,6 @@ object DlcConfirmUtil {
         return DlcTextCompat.translatable("dlc_manager.pack.update_incompatible_confirm", lines.joinToString("\n"))
     }
 
-    @JvmStatic
     fun describePackBlockingPrecheck(precheck: DlcPackInstaller.PrecheckResult): String {
         val messages = ArrayList<String>()
         if (precheck.incompatibleVersions.isNotEmpty()) {
@@ -123,38 +114,31 @@ object DlcConfirmUtil {
         return "unknown"
     }
 
-    @JvmStatic
     fun confirmYes(): Component {
         return DlcTextCompat.translatable("dlc_manager.confirm_yes")
     }
 
-    @JvmStatic
     fun confirmNo(): Component {
         return DlcTextCompat.translatable("dlc_manager.confirm_no")
     }
 
-    @JvmStatic
     fun buildUpdateManagerTitle(): Component {
         return DlcTextCompat.translatable("dlc_manager.update.manager_title")
     }
 
-    @JvmStatic
     fun buildUpdateConfirmApplyMessage(): Component {
         return DlcTextCompat.translatable("dlc_manager.update.confirm_apply")
     }
 
-    @JvmStatic
     fun buildUpdateConfirmRollbackMessage(targetVersion: String?): Component {
         return DlcTextCompat.translatable("dlc_manager.update.confirm_rollback", targetVersion)
     }
 
-    @JvmStatic
     fun buildUpdateConfirmReapplyMessage(baseOld: String?, dlcOld: String?, baseNew: String?, dlcNew: String?): Component {
         val compact = compactTransition(baseOld, dlcOld, baseNew, dlcNew)
         return DlcTextCompat.translatable("dlc_manager.update.confirm_reapply", compact[0], compact[1])
     }
 
-    @JvmStatic
     fun buildUpdateConfirmReapplyMessage(
         baseOld: String?,
         dlcOld: String?,
@@ -174,7 +158,6 @@ object DlcConfirmUtil {
             .append(DlcMarkdownRenderer.renderMarkdownComponent(changelog))
     }
 
-    @JvmStatic
     fun buildHeaderConfirmMessage(enable: Boolean, activeFilterLabel: Component?): Component {
         if (activeFilterLabel == null) {
             val key = if (enable) "dlc_manager.confirm.enable_all" else "dlc_manager.confirm.disable_all"
@@ -184,27 +167,25 @@ object DlcConfirmUtil {
         return DlcTextCompat.translatable(key, activeFilterLabel)
     }
 
-    @JvmStatic
     fun buildBatchAlarmTip(alarmItems: Collection<DlcItem>?): String {
         if (alarmItems.isNullOrEmpty()) {
             return ""
         }
-        val sb = StringBuilder()
         val lang = Minecraft.getInstance().options.languageCode
-        for (item in alarmItems) {
-            if (sb.isNotEmpty()) {
-                sb.append("\n\n")
-            }
-            sb.append(DlcDisplayNameUtil.resolveDisplayName(item))
-            val tip = resolveAlarmTip(item, lang)
-            if (!tip.isNullOrBlank()) {
-                sb.append("\n").append(tip)
+        return buildString {
+            for (item in alarmItems) {
+                if (isNotEmpty()) {
+                    append("\n\n")
+                }
+                append(DlcDisplayNameUtil.resolveDisplayName(item))
+                val tip = resolveAlarmTip(item, lang)
+                if (!tip.isNullOrBlank()) {
+                    append("\n").append(tip)
+                }
             }
         }
-        return sb.toString()
     }
 
-    @JvmStatic
     fun joinLines(lines: List<Component>): MutableComponent {
         var result: MutableComponent = DlcTextCompat.empty()
         for (i in lines.indices) {

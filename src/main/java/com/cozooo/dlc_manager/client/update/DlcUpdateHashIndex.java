@@ -2,10 +2,11 @@ package com.cozooo.dlc_manager.client.update;
 
 import com.cozooo.dclanguage.DcDocument;
 import com.cozooo.dclanguage.DcDocuments;
+import com.cozooo.dclanguage.DcObject;
+import com.cozooo.dclanguage.DcString;
 import com.cozooo.dlc_manager.core.DlcDcFormatUtil;
 import com.cozooo.dlc_manager.core.DlcFileMatch;
 import com.cozooo.dlc_manager.core.DlcPathUtil;
-import com.google.gson.JsonObject;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -45,13 +46,13 @@ public final class DlcUpdateHashIndex {
             Path indexPath = indexPath(dlcRoot);
             if (!Files.exists(indexPath)) return null;
             DcDocument document = DcDocuments.read(indexPath);
-            JsonObject files = files(document);
+            DcObject files = files(document);
             boolean dirty = false;
             for (String name : new ArrayList<>(files.keySet())) {
                 Path file = gameDir.resolve("mods").resolve(name).toAbsolutePath().normalize();
                 for (Path target : targets) {
                     if (file.startsWith(target)) {
-                        files.addProperty(name, "");
+                        files.put(name, "");
                         dirty = true;
                         break;
                     }
@@ -86,7 +87,7 @@ public final class DlcUpdateHashIndex {
     private static DlcUpdateHashIndex synchronize(Path gameDir, Path dlcRoot) throws IOException {
         Path path = indexPath(dlcRoot);
         DcDocument document = Files.exists(path) ? DcDocuments.read(path) : DcDocuments.create();
-        JsonObject files = files(document);
+        DcObject files = files(document);
         Map<String, String> current = new LinkedHashMap<>();
         Path mods = gameDir.resolve("mods").toAbsolutePath().normalize();
         if (Files.isDirectory(mods, LinkOption.NOFOLLOW_LINKS)) {
@@ -95,15 +96,14 @@ public final class DlcUpdateHashIndex {
                     if (!isSafeFile(mods, file)) continue;
                     String name = mods.relativize(file).toString().replace('\\', '/');
                     var saved = files.get(name);
-                    String hash = saved != null && saved.isJsonPrimitive() && saved.getAsJsonPrimitive().isString()
-                        ? saved.getAsString() : "";
+                    String hash = saved instanceof DcString str ? str.asString() : "";
                     if (hash.isBlank()) hash = DlcFileMatch.hash(file);
                     current.put(name, hash);
                 }
             }
         }
         for (String name : new ArrayList<>(files.keySet())) if (!current.containsKey(name)) files.remove(name);
-        current.forEach(files::addProperty);
+        current.forEach(files::put);
         DlcDcFormatUtil.writeDocument(path, document);
         return new DlcUpdateHashIndex(current);
     }
@@ -116,11 +116,11 @@ public final class DlcUpdateHashIndex {
         return true;
     }
 
-    private static JsonObject files(DcDocument document) throws IOException {
+    private static DcObject files(DcDocument document) throws IOException {
         var value = document.root().get("files");
-        if (value != null && !value.isJsonObject()) throw new IOException("Invalid update hash list: files must be an object");
-        if (value == null) document.root().add("files", new JsonObject());
-        return document.root().getAsJsonObject("files");
+        if (value != null && !value.isObject()) throw new IOException("Invalid update hash list: files must be an object");
+        if (value == null) document.root().put("files", new DcObject());
+        return document.root().getObject("files");
     }
 
     private static Path indexPath(Path dlcRoot) {

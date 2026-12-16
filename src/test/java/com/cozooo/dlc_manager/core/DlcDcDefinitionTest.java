@@ -1,9 +1,9 @@
 package com.cozooo.dlc_manager.core;
 
+import com.cozooo.dclanguage.DcBoolean;
 import com.cozooo.dclanguage.DcDocuments;
 import com.cozooo.dclanguage.DcLanguageService;
 import com.cozooo.dclanguage.DcSchemaCatalog;
-import com.google.gson.JsonPrimitive;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
@@ -26,7 +26,7 @@ class DlcDcDefinitionTest {
         assertTrue(service.diagnostics("file:///update.dc", text).isEmpty());
         assertTrue(service.diagnostics("file:///update.dc", text.replace("hash = \"abc\"", "hash = 42")).stream()
             .anyMatch(issue -> issue.message().contains("hash")));
-        assertEquals(DcDocuments.readText(text).toJson(), DcDocuments.readText(DcDocuments.writeText(DcDocuments.readText(text))).toJson());
+        assertEquals(DcDocuments.readText(text).toObject(), DcDocuments.readText(DcDocuments.writeText(DcDocuments.readText(text))).toObject());
     }
 
     @Test void requiredZipOptionUsesApplicationBooleanDefaultAndEditorRules() {
@@ -35,7 +35,7 @@ class DlcDcDefinitionTest {
             .filter(category -> category.path().equals(List.of("basic"))).flatMap(category -> category.fields().stream())
             .filter(value -> value.name().equals("unzip")).findFirst().orElseThrow();
         assertEquals("boolean", field.type());
-        assertFalse(field.defaultValue().getAsBoolean());
+        assertFalse(field.defaultValue().asBoolean());
         var service = new DcLanguageService(catalog);
         String uri = "file:///instance/DLC/required/main.dc";
         assertTrue(service.diagnostics(uri, "[basic]\nunzip=false\n").isEmpty());
@@ -55,7 +55,7 @@ class DlcDcDefinitionTest {
                 .anyMatch(issue -> issue.message().contains("DisplayName.en_US")), uri);
         }
         var document = DcDocuments.readText(text);
-        assertTrue(DlcDcDefinition.register("folder_metadata", document.toJson()).validate(document).valid());
+        assertTrue(DlcDcDefinition.register("folder_metadata", document.toObject()).validate(document).valid());
     }
 
     @Test void registersApplicationFieldsThroughTheDcApi() throws Exception {
@@ -65,7 +65,7 @@ class DlcDcDefinitionTest {
         var unzip = basic.fields().get("unzip").field();
         assertEquals("boolean", unzip.type().name());
         assertTrue(unzip.hasDefault());
-        assertEquals(new JsonPrimitive(false), unzip.defaultValue());
+        assertEquals(DcBoolean.of(false), unzip.defaultValue());
         assertTrue(DcSchemaCatalog.loadDefault().profiles().isEmpty());
         assertTrue(language.validate(DcDocuments.readText("[basic]\nunzip=true\n")).valid());
         assertFalse(language.validate(DcDocuments.readText("[basic]\nunzip='true'\n")).valid());

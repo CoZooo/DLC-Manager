@@ -1,288 +1,93 @@
 package com.cozooo.dlc_manager.client.update
 
+import com.cozooo.dclanguage.DcArray
+import com.cozooo.dclanguage.DcBoolean
+import com.cozooo.dclanguage.DcNull
+import com.cozooo.dclanguage.DcNumber
+import com.cozooo.dclanguage.DcObject
+import com.cozooo.dclanguage.DcValue
 import com.cozooo.dlc_manager.core.DlcDcConfigIO
+import com.cozooo.dlc_manager.core.DlcDcFormatUtil
+import com.cozooo.dlc_manager.core.DlcDcJsonBridge
 import com.google.gson.Gson
 import com.google.gson.GsonBuilder
-import com.google.gson.JsonElement
-import com.google.gson.JsonNull
 import com.google.gson.JsonObject
 import com.google.gson.stream.JsonReader
 import java.io.IOException
-import java.nio.file.Files
+import kotlin.io.path.bufferedReader
+import kotlin.io.path.exists
 import java.nio.file.Path
 import java.util.Locale
 import java.util.regex.Pattern
 
 class DlcUpdateManifest {
-    private val unknownParameters = mutableListOf<String>()
-    private var version: VersionInfo? = null
-    private var fileOps: FileOps? = null
-    private var hidden = false
-    private var updateDLCM = false
-    private var updateDLCMVersion: String? = null
-    private var changelog: Map<String, String>? = LinkedHashMap()
-    private var updateOps: UpdateOps = UpdateOps()
+    private val unknown = mutableListOf<String>()
+    val unknownParameters: List<String> get() = unknown.toList()
+    var version: VersionInfo? = null
+        private set
+    var fileOps: FileOps? = null
+        private set
+    var isHidden = false
+        private set
+    var isUpdateDLCM = false
+        private set
+    var updateDLCMVersion: String? = null
+        private set
+    var changelog: Map<String, String> = emptyMap()
+        private set
+    var updateOps = UpdateOps()
+        private set
 
-    fun getUnknownParameters(): List<String> = unknownParameters.toList()
+    fun resolveChangelog(lang: String?): String =
+        DlcDcConfigIO.normalizeLangKey(lang)?.let(changelog::get)
+            ?: changelog["en_us"] ?: changelog.values.firstOrNull().orEmpty()
 
-    fun getVersion(): VersionInfo? {
-        return version
-    }
-
-    fun getFileOps(): FileOps? {
-        return fileOps
-    }
-
-    fun isHidden(): Boolean {
-        return hidden
-    }
-
-    fun isUpdateDLCM(): Boolean {
-        return updateDLCM
-    }
-
-    fun getUpdateDLCMVersion(): String? {
-        return updateDLCMVersion
-    }
-
-    fun getChangelog(): Map<String, String> {
-        return changelog ?: emptyMap()
-    }
-
-    fun getUpdateOps(): UpdateOps {
-        return updateOps
-    }
-
-    fun resolveChangelog(lang: String?): String {
-        val values = changelog
-        if (values.isNullOrEmpty()) {
-            return ""
-        }
-        val key = DlcDcConfigIO.normalizeLangKey(lang)
-        if (key != null && values.containsKey(key)) {
-            return values[key] ?: ""
-        }
-        if (values.containsKey("en_us")) {
-            return values["en_us"] ?: ""
-        }
-        return values.values.firstOrNull() ?: ""
-    }
-
-    class VersionInfo {
-        private var platform: String? = "universal"
-        private var base: String? = null
-        private var baseNew: String? = null
-        private var dlcOld: String? = null
-        private var dlcNew: String? = null
-
-        fun getPlatform(): String {
-            return if (platform.isNullOrBlank()) "universal" else platform!!
-        }
-
-        fun getBase(): String? {
-            return base
-        }
-
-        /** Canonical public name; getBase remains for source compatibility. */
-        fun getVersion(): String? = base
-
-        fun getBaseNew(): String? {
-            return baseNew
-        }
-
-        /** Canonical public name; getBaseNew remains for source compatibility. */
-        fun getVersionNew(): String? = baseNew
-
-        fun getDlcOld(): String? {
-            return dlcOld
-        }
-
-        fun getDlcNew(): String? {
-            return dlcNew
-        }
-
-        internal fun setPlatform(value: String?) {
-            platform = value
-        }
-
-        internal fun setBase(value: String?) {
-            base = value
-        }
-
-        internal fun setBaseNew(value: String?) {
-            baseNew = value
-        }
-
-        internal fun setDlcOld(value: String?) {
-            dlcOld = value
-        }
-
-        internal fun setDlcNew(value: String?) {
-            dlcNew = value
-        }
+    class VersionInfo(
+        val platform: String = "universal",
+        val base: String? = null,
+        val baseNew: String? = null,
+        val dlcOld: String? = null,
+        val dlcNew: String? = null,
+    ) {
+        val version get() = base
+        val versionNew get() = baseNew
     }
 
     class FileOps {
-        private val del: MutableList<String> = ArrayList()
-        private val deleteHashes: MutableMap<String, String> = LinkedHashMap()
-        private val add: MutableMap<String, AddEntry> = LinkedHashMap()
-        private val move: MutableMap<String, String> = LinkedHashMap()
-        private val modify: MutableList<ModifyEntry> = ArrayList()
-
-        fun getDel(): MutableList<String> {
-            return del
-        }
-
-        fun getDeleteHashes(): MutableMap<String, String> = deleteHashes
-
-        fun getAdd(): MutableMap<String, AddEntry> {
-            return add
-        }
-
-        fun getMove(): MutableMap<String, String> {
-            return move
-        }
-
-        fun getModify(): MutableList<ModifyEntry> {
-            return modify
-        }
+        val del = mutableListOf<String>()
+        val deleteHashes = mutableMapOf<String, String>()
+        val add = mutableMapOf<String, AddEntry>()
+        val move = mutableMapOf<String, String>()
+        val modify = mutableListOf<ModifyEntry>()
     }
 
     class UpdateOps {
-        private val info: MutableMap<String, UpdateEntry> = LinkedHashMap()
-        private val remote: MutableMap<String, UpdateEntry> = LinkedHashMap()
-        private val required: MutableMap<String, UpdateEntry> = LinkedHashMap()
-        private val preset: MutableMap<String, UpdateEntry> = LinkedHashMap()
-
-        fun getInfo(): MutableMap<String, UpdateEntry> {
-            return info
-        }
-
-        fun getRemote(): MutableMap<String, UpdateEntry> {
-            return remote
-        }
-
-        fun getRequired(): MutableMap<String, UpdateEntry> {
-            return required
-        }
-
-        fun getPreset(): MutableMap<String, UpdateEntry> {
-            return preset
-        }
+        val info = mutableMapOf<String, UpdateEntry>()
+        val remote = mutableMapOf<String, UpdateEntry>()
+        val required = mutableMapOf<String, UpdateEntry>()
+        val preset = mutableMapOf<String, UpdateEntry>()
     }
 
-    class UpdateEntry {
-        private var curseforge: String? = null
-        private var modrinth: String? = null
-        private val fields: MutableMap<String, JsonElement> = LinkedHashMap()
+    class UpdateEntry(
+        val curseforge: String? = null,
+        val modrinth: String? = null,
+        val fields: MutableMap<String, DcValue> = mutableMapOf(),
+    )
 
-        fun getCurseforge(): String? {
-            return curseforge
-        }
+    class AddEntry(
+        val sourcePath: String? = null,
+        val appliedTarget: String? = null,
+        val overrideMode: OverrideMode = OverrideMode.TRUE,
+        val isSourceDir: Boolean = false,
+    )
 
-        fun getModrinth(): String? {
-            return modrinth
-        }
-
-        fun getFields(): MutableMap<String, JsonElement> {
-            return fields
-        }
-
-        internal fun setCurseforge(value: String?) {
-            curseforge = value
-        }
-
-        internal fun setModrinth(value: String?) {
-            modrinth = value
-        }
-    }
-
-    class AddEntry {
-        private var sourcePath: String? = null
-        private var appliedTarget: String? = null
-        private var overrideMode: OverrideMode = OverrideMode.TRUE
-        private var sourceIsDir = false
-
-        fun getSourcePath(): String? {
-            return sourcePath
-        }
-
-        fun getAppliedTarget(): String? {
-            return appliedTarget
-        }
-
-        fun getOverrideMode(): OverrideMode {
-            return overrideMode
-        }
-
-        fun isSourceDir(): Boolean {
-            return sourceIsDir
-        }
-
-        internal fun setSourcePath(value: String?) {
-            sourcePath = value
-        }
-
-        internal fun setAppliedTarget(value: String?) {
-            appliedTarget = value
-        }
-
-        internal fun setOverrideMode(value: OverrideMode) {
-            overrideMode = value
-        }
-
-        internal fun setSourceIsDir(value: Boolean) {
-            sourceIsDir = value
-        }
-    }
-
-    class ModifyEntry {
-        private var targetPath: String? = null
-        private var find: String? = null
-        private var normalizedFind: String? = null
-        private var replace: String? = null
-        private var which: WhichSpec = WhichSpec.all()
-
-        fun getTargetPath(): String? {
-            return targetPath
-        }
-
-        fun getFind(): String? {
-            return find
-        }
-
-        fun getNormalizedFind(): String? {
-            return normalizedFind
-        }
-
-        fun getReplace(): String? {
-            return replace
-        }
-
-        fun getWhich(): WhichSpec {
-            return which
-        }
-
-        internal fun setTargetPath(value: String?) {
-            targetPath = value
-        }
-
-        internal fun setFind(value: String?) {
-            find = value
-        }
-
-        internal fun setNormalizedFind(value: String?) {
-            normalizedFind = value
-        }
-
-        internal fun setReplace(value: String?) {
-            replace = value
-        }
-
-        internal fun setWhich(value: WhichSpec) {
-            which = value
-        }
-    }
+    class ModifyEntry(
+        val targetPath: String? = null,
+        val find: String? = null,
+        val normalizedFind: String? = null,
+        val replace: String? = null,
+        val which: WhichSpec = WhichSpec.all(),
+    )
 
     enum class OverrideMode {
         TRUE,
@@ -291,38 +96,19 @@ class DlcUpdateManifest {
         NONE,
     }
 
-    class WhichSpec private constructor(
-        private val all: Boolean,
-        private val last: Boolean,
-        private val indexes: List<Int>,
-    ) {
-        fun isAll(): Boolean {
-            return all
-        }
+    sealed class WhichSpec {
+        val isAll get() = this === All
+        val isLast get() = this === Last
+        open val indexes: List<Int> get() = emptyList()
 
-        fun isLast(): Boolean {
-            return last
-        }
-
-        fun getIndexes(): List<Int> {
-            return indexes
-        }
+        data object All : WhichSpec()
+        data object Last : WhichSpec()
+        class Selected(override val indexes: List<Int>) : WhichSpec()
 
         companion object {
-            @JvmStatic
-            fun all(): WhichSpec {
-                return WhichSpec(true, false, emptyList())
-            }
-
-            @JvmStatic
-            fun last(): WhichSpec {
-                return WhichSpec(false, true, emptyList())
-            }
-
-            @JvmStatic
-            fun indexes(indexes: List<Int>?): WhichSpec {
-                return WhichSpec(false, false, indexes ?: emptyList())
-            }
+            @JvmStatic fun all(): WhichSpec = All
+            @JvmStatic fun last(): WhichSpec = Last
+            @JvmStatic fun indexes(indexes: List<Int>?): WhichSpec = Selected(indexes.orEmpty())
         }
     }
 
@@ -338,102 +124,78 @@ class DlcUpdateManifest {
         @JvmStatic
         @Suppress("DEPRECATION")
         fun load(updateJson: Path?): DlcUpdateManifest? {
-            if (updateJson == null || !Files.exists(updateJson)) {
+            if (updateJson == null || !updateJson.exists()) {
                 return null
             }
-            var obj: JsonObject? = null
-            val fileName = updateJson.fileName?.toString()?.lowercase(Locale.ROOT) ?: ""
-            if (fileName.endsWith(".dc")) {
-                try {
-                    val text = Files.readString(updateJson)
-                    val trimmed = text?.trimStart() ?: ""
-                    obj = if (trimmed.startsWith("{")) {
-                        GSON.fromJson(trimmed, JsonObject::class.java)
-                    } else {
-                        DlcUpdateDcParser.parse(text)
-                    }
-                } catch (_: IOException) {
-                    return null
-                } catch (_: com.google.gson.JsonParseException) {
-                    return null
-                }
-                return fromJsonObject(obj)
+            if (DlcDcFormatUtil.isDcName(updateJson.fileName?.toString())) {
+                return fromDcObject(DlcUpdateDcParser.parse(updateJson))
             }
-            if (obj == null) {
-                try {
-                    Files.newBufferedReader(updateJson).use { reader ->
-                        val jsonReader = JsonReader(reader)
-                        jsonReader.isLenient = true
-                        obj = GSON.fromJson(jsonReader, JsonObject::class.java)
-                    }
-                } catch (_: IOException) {
-                    return null
+            val obj = try {
+                updateJson.bufferedReader().use { reader ->
+                    val jsonReader = JsonReader(reader)
+                    jsonReader.isLenient = true
+                    GSON.fromJson(jsonReader, JsonObject::class.java)
                 }
+            } catch (_: IOException) {
+                return null
             }
-            return fromJsonObject(obj)
+            return fromDcObject(DlcDcJsonBridge.fromGsonObjectOrNull(obj))
         }
 
         @JvmStatic
-        fun fromJsonObject(source: JsonObject?): DlcUpdateManifest? {
+        fun fromDcObject(source: DcObject?): DlcUpdateManifest? {
             if (source == null) {
                 return null
             }
             val manifest = DlcUpdateManifest()
             DlcDcConfigIO.canonicalizeAliases(source)
-            val obj = DlcUpdateCompatibility.knownFields(source, manifest.unknownParameters)
+            val obj = DlcUpdateCompatibility.knownFields(source, manifest.unknown)
             manifest.version = parseVersion(DlcDcConfigIO.getObjectIgnoreCase(obj, "version"))
-            manifest.hidden = getBoolean(obj, "hidden", false)
+            manifest.isHidden = getBoolean(obj, "hidden", false)
             val updateDLCMConfig = parseUpdateDLCM(DlcDcConfigIO.getIgnoreCase(obj, "UpdateDLCM"))
-            manifest.updateDLCM = updateDLCMConfig.enabled
+            manifest.isUpdateDLCM = updateDLCMConfig.enabled
             manifest.updateDLCMVersion = updateDLCMConfig.version
             val fileObj = DlcDcConfigIO.getObjectIgnoreCase(obj, "file")
             manifest.fileOps = parseFileOps(fileObj)
             manifest.updateOps = parseUpdateOps(DlcDcConfigIO.getIgnoreCase(obj, "update"))
             manifest.changelog = parseChangelog(DlcDcConfigIO.getIgnoreCase(obj, "changelog"))
-            if (manifest.changelog.isNullOrEmpty() && fileObj != null && DlcDcConfigIO.hasIgnoreCase(fileObj, "changelog")) {
+            if (manifest.changelog.isEmpty() && fileObj != null && DlcDcConfigIO.hasIgnoreCase(fileObj, "changelog")) {
                 manifest.changelog = parseChangelog(DlcDcConfigIO.getIgnoreCase(fileObj, "changelog"))
             }
             return manifest
         }
 
-        private fun parseVersion(obj: JsonObject?): VersionInfo {
-            val info = VersionInfo()
-            if (obj == null) {
-                return info
-            }
-            info.setPlatform(normalizePlatform(getString(obj, "platform")))
-            info.setBase(firstNonBlank(getString(obj, "version"), getString(obj, "base")))
-            info.setBaseNew(firstNonBlank(getString(obj, "version_new"), getString(obj, "base_new")))
-            var dlc = getString(obj, "dlc")
-            if (dlc.isNullOrBlank()) {
-                dlc = getString(obj, "dlc_old")
-            }
-            info.setDlcOld(dlc)
-            info.setDlcNew(getString(obj, "dlc_new"))
-            return info
+        private fun parseVersion(obj: DcObject?): VersionInfo {
+            if (obj == null) return VersionInfo()
+            return VersionInfo(
+                platform = normalizePlatform(getString(obj, "platform")),
+                base = firstNonBlank(getString(obj, "version"), getString(obj, "base")),
+                baseNew = firstNonBlank(getString(obj, "version_new"), getString(obj, "base_new")),
+                dlcOld = firstNonBlank(getString(obj, "dlc"), getString(obj, "dlc_old")),
+                dlcNew = getString(obj, "dlc_new"),
+            )
         }
 
         private fun firstNonBlank(primary: String?, fallback: String?): String? {
             return if (primary.isNullOrBlank()) fallback else primary
         }
 
-        private fun parseChangelog(element: JsonElement?): Map<String, String> {
+        private fun parseChangelog(element: DcValue?): Map<String, String> {
             val values: MutableMap<String, String> = LinkedHashMap()
-            if (element == null || element.isJsonNull) {
+            if (element == null || element.isNull) {
                 return values
             }
-            if (element.isJsonPrimitive) {
-                val raw = element.asString
+            if (element.isScalar) {
+                val raw = element.asString()
                 if (!raw.isNullOrBlank()) {
                     values["en_us"] = raw
                 }
                 return values
             }
-            if (element.isJsonObject) {
-                val obj = element.asJsonObject
-                for ((key, value) in obj.entrySet()) {
-                    if (value != null && value.isJsonPrimitive) {
-                        val raw = value.asString
+            if (element is DcObject) {
+                for ((key, value) in element.entrySet()) {
+                    if (value != null && value.isScalar) {
+                        val raw = value.asString()
                         val normalized = DlcDcConfigIO.normalizeLangKey(key)
                         if (!raw.isNullOrBlank() && normalized != null) {
                             values[normalized] = raw
@@ -444,16 +206,16 @@ class DlcUpdateManifest {
             return values
         }
 
-        private fun parseUpdateDLCM(element: JsonElement?): UpdateDLCMConfig {
+        private fun parseUpdateDLCM(element: DcValue?): UpdateDLCMConfig {
             val config = UpdateDLCMConfig()
-            if (element == null || element.isJsonNull || !element.isJsonPrimitive) {
+            if (element == null || element.isNull || !element.isScalar) {
                 return config
             }
-            if (element.asJsonPrimitive.isBoolean) {
-                config.enabled = element.asBoolean
+            if (element is DcBoolean) {
+                config.enabled = element.value()
                 return config
             }
-            val raw = element.asString ?: return config
+            val raw = element.asString() ?: return config
             val value = raw.trim()
             if (value.isBlank() || value.equals("false", ignoreCase = true)) {
                 return config
@@ -467,89 +229,85 @@ class DlcUpdateManifest {
             return config
         }
 
-        private fun parseFileOps(obj: JsonObject?): FileOps {
+        private fun parseFileOps(obj: DcObject?): FileOps {
             val ops = FileOps()
             if (obj == null) {
                 return ops
             }
             if (DlcDcConfigIO.hasIgnoreCase(obj, "del")) {
                 val deletes = DlcDcConfigIO.getIgnoreCase(obj, "del")
-                if (deletes != null && deletes.isJsonObject) {
-                    for ((path, value) in deletes.asJsonObject.entrySet()) {
-                        ops.getDel().add(path)
-                        if (value.isJsonObject) {
-                            DlcDcConfigIO.getStringIgnoreCase(value.asJsonObject, "hash")?.let {
-                                ops.getDeleteHashes()[path] = it
+                if (deletes is DcObject) {
+                    for ((path, value) in deletes.entrySet()) {
+                        ops.del.add(path)
+                        if (value is DcObject) {
+                            DlcDcConfigIO.getStringIgnoreCase(value, "hash")?.let {
+                                ops.deleteHashes[path] = it
                             }
                         }
                     }
                 } else {
-                    ops.getDel().addAll(readStringArray(deletes))
+                    ops.del.addAll(readStringArray(deletes))
                 }
             }
             if (DlcDcConfigIO.hasIgnoreCase(obj, "add")) {
-                val addEl = DlcDcConfigIO.getIgnoreCase(obj, "add")
-                if (addEl != null && addEl.isJsonObject) {
-                    val addObj = addEl.asJsonObject
+                val addObj = DlcDcConfigIO.getObjectIgnoreCase(obj, "add")
+                if (addObj != null) {
                     for ((key, value) in addObj.entrySet()) {
                         if (key.isNullOrBlank()) {
                             continue
                         }
                         val addEntry = parseAddEntry(key, value)
                         if (addEntry != null) {
-                            ops.getAdd()[key] = addEntry
+                            ops.add[key] = addEntry
                         }
                     }
                 }
             }
             if (DlcDcConfigIO.hasIgnoreCase(obj, "move")) {
-                val moveEl = DlcDcConfigIO.getIgnoreCase(obj, "move")
-                if (moveEl != null && moveEl.isJsonObject) {
-                    val moveObj = moveEl.asJsonObject
+                val moveObj = DlcDcConfigIO.getObjectIgnoreCase(obj, "move")
+                if (moveObj != null) {
                     for ((from, value) in moveObj.entrySet()) {
-                        if (from.isNullOrBlank() || value == null || !value.isJsonPrimitive) {
+                        if (from.isNullOrBlank() || value == null || !value.isScalar) {
                             continue
                         }
-                        val to = value.asString
+                        val to = value.asString()
                         if (to.isNullOrBlank()) {
                             continue
                         }
-                        ops.getMove()[from] = to
+                        ops.move[from] = to
                     }
                 }
             }
             if (DlcDcConfigIO.hasIgnoreCase(obj, "modify")) {
                 val modEl = DlcDcConfigIO.getIgnoreCase(obj, "modify")
-                if (modEl != null && modEl.isJsonObject) {
-                    val modObj = modEl.asJsonObject
-                    for ((key, value) in modObj.entrySet()) {
-                        if (value != null && value.isJsonArray) {
-                            for (child in value.asJsonArray) {
+                if (modEl is DcObject) {
+                    for ((key, value) in modEl.entrySet()) {
+                        if (value is DcArray) {
+                            for (child in value) {
                                 val mod = parseModifyEntry(key, child)
                                 if (mod != null) {
-                                    ops.getModify().add(mod)
+                                    ops.modify.add(mod)
                                 }
                             }
                         } else {
                             val mod = parseModifyEntry(key, value)
                             if (mod != null) {
-                                ops.getModify().add(mod)
+                                ops.modify.add(mod)
                             }
                         }
                     }
-                } else if (modEl != null && modEl.isJsonArray) {
-                    for (element in modEl.asJsonArray) {
-                        if (!element.isJsonObject) {
+                } else if (modEl is DcArray) {
+                    for (element in modEl) {
+                        if (element !is DcObject) {
                             continue
                         }
-                        val modObj = element.asJsonObject
-                        val path = getString(modObj, "path")
+                        val path = getString(element, "path")
                         if (path.isNullOrBlank()) {
                             continue
                         }
-                        val mod = parseModifyEntry(path, modObj)
+                        val mod = parseModifyEntry(path, element)
                         if (mod != null) {
-                            ops.getModify().add(mod)
+                            ops.modify.add(mod)
                         }
                     }
                 }
@@ -557,73 +315,34 @@ class DlcUpdateManifest {
             return ops
         }
 
-        private fun parseUpdateOps(element: JsonElement?): UpdateOps {
+        private fun parseUpdateOps(element: DcValue?): UpdateOps {
             val ops = UpdateOps()
-            if (element == null || element.isJsonNull || !element.isJsonObject) {
+            if (element !is DcObject) {
                 return ops
             }
-            val obj = element.asJsonObject
-            val infoObj = DlcDcConfigIO.getObjectIgnoreCase(obj, "info")
-            if (infoObj != null) {
-                for ((key, value) in infoObj.entrySet()) {
-                    if (key.isNullOrBlank()) {
-                        continue
-                    }
-                    val updateEntry = parseUpdateEntry(value)
-                    if (updateEntry != null) {
-                        ops.getInfo()[key] = updateEntry
-                    }
+            fun readGroup(name: String, target: MutableMap<String, UpdateEntry>) {
+                val group = DlcDcConfigIO.getObjectIgnoreCase(element, name) ?: return
+                for ((key, value) in group.entrySet()) {
+                    if (key.isNullOrBlank()) continue
+                    target[key] = parseUpdateEntry(value) ?: continue
                 }
             }
-            val remoteObj = DlcDcConfigIO.getObjectIgnoreCase(obj, "remote")
-            if (remoteObj != null) {
-                for ((key, value) in remoteObj.entrySet()) {
-                    if (key.isNullOrBlank()) {
-                        continue
-                    }
-                    val updateEntry = parseUpdateEntry(value)
-                    if (updateEntry != null) {
-                        ops.getRemote()[key] = updateEntry
-                    }
-                }
-            }
-            val requiredObj = DlcDcConfigIO.getObjectIgnoreCase(obj, "required")
-            if (requiredObj != null) {
-                for ((key, value) in requiredObj.entrySet()) {
-                    if (key.isNullOrBlank()) {
-                        continue
-                    }
-                    val updateEntry = parseUpdateEntry(value)
-                    if (updateEntry != null) {
-                        ops.getRequired()[key] = updateEntry
-                    }
-                }
-            }
-            val presetObj = DlcDcConfigIO.getObjectIgnoreCase(obj, "preset")
-            if (presetObj != null) {
-                for ((key, value) in presetObj.entrySet()) {
-                    if (key.isNullOrBlank()) {
-                        continue
-                    }
-                    val updateEntry = parseUpdateEntry(value)
-                    if (updateEntry != null) {
-                        ops.getPreset()[key] = updateEntry
-                    }
-                }
-            }
+            readGroup("info", ops.info)
+            readGroup("remote", ops.remote)
+            readGroup("required", ops.required)
+            readGroup("preset", ops.preset)
             return ops
         }
 
-        private fun parseUpdateEntry(element: JsonElement?): UpdateEntry? {
-            if (element == null || element.isJsonNull || !element.isJsonObject) {
+        private fun parseUpdateEntry(element: DcValue?): UpdateEntry? {
+            if (element !is DcObject) {
                 return null
             }
-            val obj = element.asJsonObject
-            val curseforge = getString(obj, "curseforge")
-            val modrinth = getString(obj, "modrinth")
-            val directUrl = DlcDcConfigIO.getIgnoreCase(obj, "directUrl")
-            val extraFields: MutableMap<String, JsonElement> = LinkedHashMap()
-            for ((key, value) in obj.entrySet()) {
+            val curseforge = getString(element, "curseforge")
+            val modrinth = getString(element, "modrinth")
+            val directUrl = DlcDcConfigIO.getIgnoreCase(element, "directUrl")
+            val extraFields: MutableMap<String, DcValue> = LinkedHashMap()
+            for ((key, value) in element.entrySet()) {
                 if (key.isNullOrBlank()) {
                     continue
                 }
@@ -641,31 +360,26 @@ class DlcUpdateManifest {
             if (curseforge.isNullOrBlank() && modrinth.isNullOrBlank() && extraFields.isEmpty()) {
                 return null
             }
-            val entry = UpdateEntry()
-            entry.setCurseforge(curseforge)
-            entry.setModrinth(modrinth)
-            entry.getFields().putAll(extraFields)
-            return entry
+            return UpdateEntry(curseforge, modrinth, extraFields)
         }
 
-        private fun flattenUpdateField(key: String?, value: JsonElement?, out: MutableMap<String, JsonElement>?) {
+        private fun flattenUpdateField(key: String?, value: DcValue?, out: MutableMap<String, DcValue>?) {
             if (key.isNullOrBlank() || out == null) {
                 return
             }
-            if (value == null || value.isJsonNull) {
-                out.putIfAbsent(key, JsonNull.INSTANCE)
+            if (value == null || value.isNull) {
+                out.putIfAbsent(key, DcNull.INSTANCE)
                 return
             }
-            if (!value.isJsonObject) {
+            if (value !is DcObject) {
                 out.putIfAbsent(key, value.deepCopy())
                 return
             }
-            val obj = value.asJsonObject
-            if (obj.entrySet().isEmpty()) {
-                out.putIfAbsent(key, JsonObject())
+            if (value.isEmpty()) {
+                out.putIfAbsent(key, DcObject())
                 return
             }
-            for ((childKey, childValue) in obj.entrySet()) {
+            for ((childKey, childValue) in value.entrySet()) {
                 if (childKey.isNullOrBlank()) {
                     continue
                 }
@@ -673,36 +387,34 @@ class DlcUpdateManifest {
             }
         }
 
-        private fun parseAddEntry(key: String?, element: JsonElement?): AddEntry? {
-            if (element == null || !element.isJsonObject) {
+        private fun parseAddEntry(key: String?, element: DcValue?): AddEntry? {
+            if (element !is DcObject) {
                 return null
             }
-            val obj = element.asJsonObject
-            val entry = AddEntry()
-            entry.setSourcePath(key)
-            entry.setAppliedTarget(getString(obj, "target"))
-            entry.setOverrideMode(parseOverride(DlcDcConfigIO.getIgnoreCase(obj, "override")))
-            entry.setSourceIsDir(key != null && key.endsWith("/"))
-            return entry
+            return AddEntry(
+                sourcePath = key,
+                appliedTarget = getString(element, "target"),
+                overrideMode = parseOverride(DlcDcConfigIO.getIgnoreCase(element, "override")),
+                isSourceDir = key?.endsWith("/") == true,
+            )
         }
 
-        private fun parseModifyEntry(path: String?, element: JsonElement?): ModifyEntry? {
-            if (path.isNullOrBlank() || element == null || !element.isJsonObject) {
+        private fun parseModifyEntry(path: String?, element: DcValue?): ModifyEntry? {
+            if (path.isNullOrBlank() || element !is DcObject) {
                 return null
             }
-            val obj = element.asJsonObject
-            val find = getString(obj, "find")
-            val replace = getString(obj, "replace")
+            val find = getString(element, "find")
+            val replace = getString(element, "replace")
             if (find == null || replace == null) {
                 return null
             }
-            val entry = ModifyEntry()
-            entry.setTargetPath(path)
-            entry.setFind(find)
-            entry.setReplace(replace)
-            entry.setWhich(parseWhich(DlcDcConfigIO.getIgnoreCase(obj, "which")))
-            entry.setNormalizedFind(normalizeFind(find))
-            return entry
+            return ModifyEntry(
+                targetPath = path,
+                find = find,
+                normalizedFind = normalizeFind(find),
+                replace = replace,
+                which = parseWhich(DlcDcConfigIO.getIgnoreCase(element, "which")),
+            )
         }
 
         private fun normalizeFind(find: String?): String? {
@@ -720,134 +432,83 @@ class DlcUpdateManifest {
             return find.trim()
         }
 
-        private fun parseOverride(element: JsonElement?): OverrideMode {
-            if (element == null || element.isJsonNull) {
+        private fun parseOverride(element: DcValue?): OverrideMode {
+            if (element == null || element.isNull || !element.isScalar) {
                 return OverrideMode.TRUE
             }
-            if (element.isJsonPrimitive) {
-                if (element.asJsonPrimitive.isBoolean) {
-                    return if (element.asBoolean) OverrideMode.TRUE else OverrideMode.FALSE
-                }
-                val raw = element.asString ?: return OverrideMode.TRUE
-                return when (raw.trim().lowercase(Locale.ROOT)) {
-                    "all" -> OverrideMode.ALL
-                    "none" -> OverrideMode.NONE
-                    "false" -> OverrideMode.FALSE
-                    else -> OverrideMode.TRUE
-                }
+            if (element is DcBoolean) {
+                return if (element.value()) OverrideMode.TRUE else OverrideMode.FALSE
             }
-            return OverrideMode.TRUE
+            val raw = element.asString() ?: return OverrideMode.TRUE
+            return when (raw.trim().lowercase(Locale.ROOT)) {
+                "all" -> OverrideMode.ALL
+                "none" -> OverrideMode.NONE
+                "false" -> OverrideMode.FALSE
+                else -> OverrideMode.TRUE
+            }
         }
 
-        private fun parseWhich(element: JsonElement?): WhichSpec {
-            if (element == null || element.isJsonNull) {
-                return WhichSpec.all()
+        private fun parseWhich(element: DcValue?): WhichSpec {
+            if (element == null || element.isNull) return WhichSpec.All
+            if (element is DcNumber) {
+                val index = element.asInt()
+                return if (index == -1) WhichSpec.Last else WhichSpec.Selected(listOf(index))
             }
-            if (element.isJsonPrimitive) {
-                if (element.asJsonPrimitive.isNumber) {
-                    val value = element.asInt
-                    return if (value == -1) WhichSpec.last() else WhichSpec.indexes(listOf(value))
+            if (element.isScalar) {
+                val raw = element.asString()?.trim() ?: return WhichSpec.All
+                if (raw.equals("last", ignoreCase = true)) return WhichSpec.Last
+                val indexes = raw.split(',').mapNotNull { it.trim().toIntOrNull() }
+                return when {
+                    -1 in indexes -> WhichSpec.Last
+                    indexes.isEmpty() -> WhichSpec.All
+                    else -> WhichSpec.Selected(indexes)
                 }
-                val raw = element.asString ?: return WhichSpec.all()
-                return parseWhichString(raw)
             }
-            if (element.isJsonArray) {
-                val indexes: MutableList<Int> = ArrayList()
-                var last = false
-                for (child in element.asJsonArray) {
-                    if (child == null || child.isJsonNull) {
-                        continue
-                    }
-                    if (child.isJsonPrimitive) {
-                        if (child.asJsonPrimitive.isNumber) {
-                            val value = child.asInt
-                            if (value == -1) {
-                                last = true
-                            } else {
-                                indexes.add(value)
-                            }
-                        } else {
-                            val spec = parseWhichString(child.asString)
-                            if (spec.isAll()) {
-                                return WhichSpec.all()
-                            }
-                            if (spec.isLast()) {
-                                last = true
-                            }
-                            indexes.addAll(spec.getIndexes())
-                        }
-                    }
+            if (element !is DcArray) return WhichSpec.All
+            val indexes = mutableListOf<Int>()
+            var last = false
+            for (child in element) {
+                if (child == null || !child.isScalar) continue
+                when (val spec = parseWhich(child)) {
+                    WhichSpec.All -> return WhichSpec.All
+                    WhichSpec.Last -> last = true
+                    is WhichSpec.Selected -> indexes += spec.indexes
                 }
-                if (last) {
-                    return WhichSpec.last()
-                }
-                if (indexes.isEmpty()) {
-                    return WhichSpec.all()
-                }
-                return WhichSpec.indexes(indexes)
             }
-            return WhichSpec.all()
+            return when {
+                last -> WhichSpec.Last
+                indexes.isEmpty() -> WhichSpec.All
+                else -> WhichSpec.Selected(indexes)
+            }
         }
 
-        private fun parseWhichString(raw: String?): WhichSpec {
-            if (raw == null) {
-                return WhichSpec.all()
-            }
-            val value = raw.trim().lowercase(Locale.ROOT)
-            if (value.isBlank() || value == "all") {
-                return WhichSpec.all()
-            }
-            if (value == "-1" || value == "last") {
-                return WhichSpec.last()
-            }
-            val indexes: MutableList<Int> = ArrayList()
-            for (part in value.split(",")) {
-                val trimmed = part.trim()
-                if (trimmed.isEmpty()) {
-                    continue
-                }
-                try {
-                    val num = trimmed.toInt()
-                    if (num == -1) {
-                        return WhichSpec.last()
-                    }
-                    indexes.add(num)
-                } catch (_: NumberFormatException) {
-                }
-            }
-            if (indexes.isEmpty()) {
-                return WhichSpec.all()
-            }
-            return WhichSpec.indexes(indexes)
-        }
-
-        private fun readStringArray(element: JsonElement?): List<String> {
+        private fun readStringArray(element: DcValue?): List<String> {
             val values: MutableList<String> = ArrayList()
-            if (element == null || element.isJsonNull) {
+            if (element == null || element.isNull) {
                 return values
             }
-            if (element.isJsonPrimitive) {
-                values.add(element.asString)
+            if (element.isScalar) {
+                element.asString()?.let(values::add)
                 return values
             }
-            if (element.isJsonArray) {
-                for (child in element.asJsonArray) {
-                    if (child == null || child.isJsonNull) {
+            if (element is DcArray) {
+                for (child in element) {
+                    if (child == null || child.isNull) {
                         continue
                     }
-                    if (child.isJsonPrimitive) {
-                        values.add(child.asString)
+                    if (child.isScalar) {
+                        child.asString()?.let(values::add)
                     }
                 }
             }
             return values
         }
 
-        private fun getString(obj: JsonObject, key: String): String? {
+        private fun getString(obj: DcObject, key: String): String? {
             return DlcDcConfigIO.getStringIgnoreCase(obj, key)
         }
 
-        private fun getBoolean(obj: JsonObject, key: String, fallback: Boolean): Boolean {
+        private fun getBoolean(obj: DcObject, key: String, fallback: Boolean): Boolean {
             return DlcDcConfigIO.getBooleanIgnoreCase(obj, key, fallback)
         }
 

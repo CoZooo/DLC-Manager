@@ -3,10 +3,10 @@ import com.cozooo.dlc_manager.platform.DlcPlatformServices;
 import com.cozooo.dlc_manager.core.DlcConfig;
 import com.cozooo.dlc_manager.core.DlcPaths;
 import com.cozooo.dlc_manager.core.DlcTmpPaths;
-import com.cozooo.dlc_manager.core.DlcDcConfigIO;
 import com.cozooo.dlc_manager.client.update.DlcUpdateMeta;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import java.io.IOException;
 import java.io.InputStream;
@@ -556,33 +556,37 @@ public class DlcServerConnection {
     }
 
     public static DlcServerPackApplyStatus pausePackApply(DlcServerEntry entry, int timeoutMs) throws IOException {
-        return controlPackApply(entry, timeoutMs, "pack_apply_pause", currentPlayerName(), currentPlayerUuid());
+        return controlPackApply(entry, timeoutMs, DlcServerSession::packApplyPause, currentPlayerName(), currentPlayerUuid());
     }
 
     public static DlcServerPackApplyStatus pausePackApply(DlcServerEntry entry, int timeoutMs, String playerName, String playerUuid) throws IOException {
-        return controlPackApply(entry, timeoutMs, "pack_apply_pause", playerName, playerUuid);
+        return controlPackApply(entry, timeoutMs, DlcServerSession::packApplyPause, playerName, playerUuid);
     }
 
     public static DlcServerPackApplyStatus resumePackApply(DlcServerEntry entry, int timeoutMs) throws IOException {
-        return controlPackApply(entry, timeoutMs, "pack_apply_resume", currentPlayerName(), currentPlayerUuid());
+        return controlPackApply(entry, timeoutMs, DlcServerSession::packApplyResume, currentPlayerName(), currentPlayerUuid());
     }
 
     public static DlcServerPackApplyStatus resumePackApply(DlcServerEntry entry, int timeoutMs, String playerName, String playerUuid) throws IOException {
-        return controlPackApply(entry, timeoutMs, "pack_apply_resume", playerName, playerUuid);
+        return controlPackApply(entry, timeoutMs, DlcServerSession::packApplyResume, playerName, playerUuid);
     }
 
     public static DlcServerPackApplyStatus cancelPackApply(DlcServerEntry entry, int timeoutMs) throws IOException {
-        return controlPackApply(entry, timeoutMs, "pack_apply_cancel", currentPlayerName(), currentPlayerUuid());
+        return controlPackApply(entry, timeoutMs, DlcServerSession::packApplyCancel, currentPlayerName(), currentPlayerUuid());
     }
 
     public static DlcServerPackApplyStatus cancelPackApply(DlcServerEntry entry, int timeoutMs, String playerName, String playerUuid) throws IOException {
-        return controlPackApply(entry, timeoutMs, "pack_apply_cancel", playerName, playerUuid);
+        return controlPackApply(entry, timeoutMs, DlcServerSession::packApplyCancel, playerName, playerUuid);
     }
 
-    private static DlcServerPackApplyStatus controlPackApply(DlcServerEntry entry, int timeoutMs, String type, String playerName, String playerUuid) throws IOException {
+    private interface PackControl {
+        JsonObject request(DlcServerSession session) throws IOException;
+    }
+
+    private static DlcServerPackApplyStatus controlPackApply(DlcServerEntry entry, int timeoutMs, PackControl control, String playerName, String playerUuid) throws IOException {
         return nullOnIo(() -> {
             try (DlcServerSession session = openSession(entry, timeoutMs, playerName, playerUuid)) {
-                return readPackApplyStatus(session.rawRequest(type, null));
+                return readPackApplyStatus(control.request(session));
             }
         });
     }
@@ -1002,11 +1006,30 @@ public class DlcServerConnection {
         if (config == null) {
             return "";
         }
-        JsonObject paths = DlcDcConfigIO.getObjectIgnoreCase(config, "paths");
-        if (paths == null) {
+        JsonElement pathsEl = getJsonIgnoreCase(config, "paths");
+        if (pathsEl == null || !pathsEl.isJsonObject()) {
             return "";
         }
-        return DlcDcConfigIO.getStringIgnoreCase(paths, "dlcRoot");
+        JsonElement dlcRootEl = getJsonIgnoreCase(pathsEl.getAsJsonObject(), "dlcRoot");
+        if (dlcRootEl != null && dlcRootEl.isJsonPrimitive()) {
+            return dlcRootEl.getAsString();
+        }
+        return "";
+    }
+
+    private static JsonElement getJsonIgnoreCase(JsonObject obj, String key) {
+        if (obj == null || key == null) {
+            return null;
+        }
+        if (obj.has(key)) {
+            return obj.get(key);
+        }
+        for (var entry : obj.entrySet()) {
+            if (key.equalsIgnoreCase(entry.getKey())) {
+                return entry.getValue();
+            }
+        }
+        return null;
     }
 
     private static byte[] copyOf(byte[] input, int len) {

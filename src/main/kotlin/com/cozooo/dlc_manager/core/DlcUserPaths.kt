@@ -8,7 +8,6 @@ object DlcUserPaths {
     private const val CONFIG_DIRECTORY = "config"
     private const val STATE_DIRECTORY = "state"
 
-    @JvmStatic
     fun userDir(): Path {
         val override = System.getProperty(OVERRIDE_PROPERTY)
         if (!override.isNullOrBlank()) {
@@ -23,15 +22,11 @@ object DlcUserPaths {
         return base.resolve(DIRECTORY).toAbsolutePath().normalize()
     }
 
-    @JvmStatic
     fun configDir(): Path = userDir().resolve(CONFIG_DIRECTORY)
 
-    @JvmStatic
     fun stateDir(): Path = userDir().resolve(STATE_DIRECTORY)
 
-    @JvmStatic
     fun configFile(fileName: String): Path = configDir().resolve(fileName)
 
-    @JvmStatic
     fun stateFile(fileName: String): Path = stateDir().resolve(fileName)
 }

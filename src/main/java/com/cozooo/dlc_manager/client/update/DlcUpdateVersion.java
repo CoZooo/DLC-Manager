@@ -1,17 +1,14 @@
 package com.cozooo.dlc_manager.client.update;
 
+import com.cozooo.dclanguage.DcObject;
 import com.cozooo.dlc_manager.core.DlcDcConfigIO;
 import com.cozooo.dlc_manager.core.DlcConfig;
 import com.cozooo.dlc_manager.core.DlcPaths;
-import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
-import com.google.gson.JsonObject;
-import java.io.IOException;
+import com.cozooo.dlc_manager.core.DlcDcFormatUtil;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
 public class DlcUpdateVersion {
-    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final String DEFAULT_VERSION = "1.0.0";
 
     private String base;
@@ -32,7 +29,7 @@ public class DlcUpdateVersion {
             return version;
         }
         try {
-            JsonObject obj = DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.GENERIC);
+            DcObject obj = DlcDcFormatUtil.readObject(path);
             if (obj == null) {
                 return version;
             }
@@ -52,9 +49,11 @@ public class DlcUpdateVersion {
             }
             version.changelogShown = shown;
             if (migrateLegacy && version.base != null && !version.base.isBlank()) {
-                DlcDcConfigIO.removeIgnoreCase(obj, "base");
-                obj.addProperty("version", version.base);
-                DlcDcConfigIO.write(path, obj, DlcDcConfigIO.Layout.GENERIC);
+                DlcDcFormatUtil.editRecord(path, root -> {
+                    DcObject changes = new DcObject();
+                    changes.put("version", legacy);
+                    DlcDcFormatUtil.mergeRecord(root, changes, "base");
+                });
             }
         } catch (Exception ignored) {
         }
@@ -72,22 +71,13 @@ public class DlcUpdateVersion {
             return;
         }
         Path path = resolveVersionPath(dlcRoot);
-        try {
-            Files.createDirectories(path.getParent());
-            JsonObject obj = new JsonObject();
-            obj.addProperty("version", base == null || base.isBlank() ? DEFAULT_VERSION : base);
-            if (dlc != null && !dlc.isBlank()) {
-                obj.addProperty("dlc", dlc);
-            }
-            if (rollbackFrom != null && !rollbackFrom.isBlank()) {
-                obj.addProperty("rollback_from", rollbackFrom);
-            }
-            if (changelogShown != null && !changelogShown.isBlank()) {
-                obj.addProperty("changelog_shown", changelogShown);
-            }
-            DlcDcConfigIO.write(path, obj, DlcDcConfigIO.Layout.GENERIC);
-        } catch (IOException ignored) {
-        }
+        DcObject changes = new DcObject();
+        changes.put("version", base == null || base.isBlank() ? DEFAULT_VERSION : base);
+        changes.put("dlc", dlc == null || dlc.isBlank() ? null : dlc);
+        changes.put("rollback_from", rollbackFrom == null || rollbackFrom.isBlank() ? null : rollbackFrom);
+        changes.put("changelog_shown", changelogShown == null || changelogShown.isBlank() ? null : changelogShown);
+        DlcDcFormatUtil.editRecord(path, root ->
+            DlcDcFormatUtil.mergeRecord(root, changes, "base", "rollbackFrom", "changelogShown"));
     }
 
     private static Path resolveVersionPath(Path dlcRoot) {
@@ -98,7 +88,6 @@ public class DlcUpdateVersion {
         return base;
     }
 
-    /** Canonical public name; getBase remains for source compatibility. */
     public String getVersion() {
         return base;
     }
@@ -115,7 +104,6 @@ public class DlcUpdateVersion {
         this.base = base;
     }
 
-    /** Canonical public name; setBase remains for source compatibility. */
     public void setVersion(String version) {
         this.base = version;
     }

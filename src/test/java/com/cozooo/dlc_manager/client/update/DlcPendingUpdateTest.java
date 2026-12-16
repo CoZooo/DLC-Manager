@@ -1,6 +1,8 @@
 package com.cozooo.dlc_manager.client.update;
 
+import com.cozooo.dclanguage.DcDocument;
 import com.cozooo.dclanguage.DcDocuments;
+import com.cozooo.dclanguage.DcObject;
 import com.cozooo.dlc_manager.core.DlcConfig;
 import com.cozooo.dlc_manager.platform.PlatformServices;
 import com.cozooo.dlc_manager.test.TestPlatformProvider;
@@ -88,7 +90,7 @@ class DlcPendingUpdateTest {
         assertFalse(Files.exists(game.resolve("mods/a.jar")));
         assertEquals("2", DlcUpdateVersion.load(root).getDlc());
         assertFalse(Files.exists(root.resolve("tmp/update/pending_update.dc")));
-        assertTrue(DlcPendingUpdate.readResult().get("success").getAsBoolean());
+        assertTrue(DlcPendingUpdate.readResult().get("success").asBoolean());
         assertFalse(DlcPendingUpdate.process(ignored -> {}, false));
     }
 
@@ -103,7 +105,7 @@ class DlcPendingUpdateTest {
         assertEquals("original", Files.readString(mod));
         assertEquals(version, Files.readString(root.resolve("info/version.dc")));
         assertFalse(Files.exists(root.resolve("tmp/update/pending_update.dc")));
-        assertFalse(DlcPendingUpdate.readResult().get("success").getAsBoolean());
+        assertFalse(DlcPendingUpdate.readResult().get("success").asBoolean());
     }
 
     @Test void remainingUnknownAfterManagerUpdateFailsAndFabricSuccessRequiresRestart() throws Exception {
@@ -113,11 +115,11 @@ class DlcPendingUpdateTest {
         DlcPendingUpdate.schedule(List.of(unsupported), false);
         assertTrue(DlcPendingUpdate.process(ignored -> {}, true));
         assertEquals("1", DlcUpdateVersion.load(root).getDlc());
-        assertFalse(DlcPendingUpdate.readResult().get("success").getAsBoolean());
+        assertFalse(DlcPendingUpdate.readResult().get("success").asBoolean());
         var supported = pack("1", "2", "", null);
         DlcPendingUpdate.schedule(List.of(supported), false);
         assertTrue(DlcPendingUpdate.process(ignored -> {}, true));
-        assertTrue(DlcPendingUpdate.readResult().get("restart_required").getAsBoolean());
+        assertTrue(DlcPendingUpdate.readResult().get("restart_required").asBoolean());
     }
 
     @Test void interruptedTaskRecoversJournalWithoutReapplyingUpdate() throws Exception {
@@ -126,19 +128,19 @@ class DlcPendingUpdateTest {
         var pkg = pack("1", "2", "", null);
         DlcPendingUpdate.schedule(List.of(pkg), false);
         Path update = root.resolve("tmp/update");
-        var request = DcDocuments.read(update.resolve("pending_update.dc")).toJson();
-        Path directory = update.resolve("jobs").resolve(request.get("job").getAsString());
+        var request = DcDocuments.read(update.resolve("pending_update.dc")).toObject();
+        Path directory = update.resolve("jobs").resolve(request.get("job").asString());
         try (var journal = DlcUpdateJournal.open(game, directory)) {
             journal.capture(mod);
             Files.writeString(mod, "interrupted changes");
         }
-        var recovery = new com.google.gson.JsonObject();
-        recovery.addProperty("job", request.get("job").getAsString());
-        recovery.addProperty("committed", false);
-        DcDocuments.write(update.resolve("pending_recovery.dc"), DcDocuments.fromJson(recovery));
+        var recovery = new DcObject();
+        recovery.put("job", request.get("job").asString());
+        recovery.put("committed", false);
+        DcDocuments.write(update.resolve("pending_recovery.dc"), new DcDocument(recovery));
         assertTrue(DlcPendingUpdate.process(ignored -> {}, false));
         assertEquals("old", Files.readString(mod));
-        assertFalse(DlcPendingUpdate.readResult().get("success").getAsBoolean());
+        assertFalse(DlcPendingUpdate.readResult().get("success").asBoolean());
         assertFalse(Files.exists(update.resolve("pending_update.dc")));
     }
     @Test void updateDlcmDefersEvenWhenRequestedManagerVersionIsAlreadyInstalled() throws Exception {
@@ -190,11 +192,11 @@ class DlcPendingUpdateTest {
         var pkg = pack("1", "2", "[file]\n  [del]\n    'mods/a.jar'\n", null);
         DlcPendingUpdate.schedule(List.of(pkg), false);
         Path update = root.resolve("tmp/update");
-        var request = DcDocuments.read(update.resolve("pending_update.dc")).toJson();
-        Files.writeString(update.resolve("jobs").resolve(request.get("job").getAsString()).resolve("archive-0.zip"), "tampered");
+        var request = DcDocuments.read(update.resolve("pending_update.dc")).toObject();
+        Files.writeString(update.resolve("jobs").resolve(request.get("job").asString()).resolve("archive-0.zip"), "tampered");
         assertTrue(DlcPendingUpdate.process(ignored -> {}, false));
         assertEquals("original", Files.readString(mod));
-        assertFalse(DlcPendingUpdate.readResult().get("success").getAsBoolean());
+        assertFalse(DlcPendingUpdate.readResult().get("success").asBoolean());
         assertFalse(Files.exists(update.resolve("pending_update.dc")));
     }
 
@@ -203,8 +205,8 @@ class DlcPendingUpdateTest {
         Path mod = Files.writeString(game.resolve("mods/a.jar"), "original");
         DlcPendingUpdate.schedule(List.of(pack("1", "2", "", null)), false);
         Path update = root.resolve("tmp/update");
-        var request = DcDocuments.read(update.resolve("pending_update.dc")).toJson();
-        Path directory = update.resolve("jobs").resolve(request.get("job").getAsString());
+        var request = DcDocuments.read(update.resolve("pending_update.dc")).toObject();
+        Path directory = update.resolve("jobs").resolve(request.get("job").asString());
         Path config = game.resolve("config/dlc_manager/config.dc");
         try (var journal = DlcUpdateJournal.open(game, directory)) {
             journal.capture(config);
@@ -213,16 +215,16 @@ class DlcPendingUpdateTest {
             Files.writeString(config, "[paths]\ndlcRoot='new-root'\n");
             Files.writeString(mod, "interrupted");
         }
-        var marker = new com.google.gson.JsonObject();
-        marker.addProperty("job", request.get("job").getAsString());
-        marker.addProperty("committed", false);
-        DcDocuments.write(update.resolve("pending_recovery.dc"), DcDocuments.fromJson(marker));
+        var marker = new DcObject();
+        marker.put("job", request.get("job").asString());
+        marker.put("committed", false);
+        DcDocuments.write(update.resolve("pending_recovery.dc"), new DcDocument(marker));
         DlcConfig.setDlcRoot("new-root");
         assertTrue(DlcPendingUpdate.process(ignored -> {}, false));
         assertEquals("original", Files.readString(mod));
         assertFalse(Files.exists(config));
         assertFalse(Files.exists(update.resolve("pending_update.dc")));
-        assertFalse(DlcPendingUpdate.readResult().get("success").getAsBoolean());
+        assertFalse(DlcPendingUpdate.readResult().get("success").asBoolean());
         assertFalse(Files.exists(game.resolve(".dlc-manager/pending_update_location.dc")));
     }
 
@@ -232,7 +234,7 @@ class DlcPendingUpdateTest {
         var pkg = pack("1", "2", "[file]\n  [del]\n    'DLC/tmp/update/pending_update.dc'\n", null);
         DlcPendingUpdate.schedule(List.of(pkg), false);
         assertTrue(DlcPendingUpdate.process(ignored -> {}, false));
-        assertFalse(DlcPendingUpdate.readResult().get("success").getAsBoolean());
+        assertFalse(DlcPendingUpdate.readResult().get("success").asBoolean());
         assertEquals(original, Files.readString(root.resolve("info/version.dc")));
         assertFalse(Files.exists(root.resolve("tmp/update/pending_update.dc")));
     }
@@ -241,22 +243,22 @@ class DlcPendingUpdateTest {
         Path root = setup();
         Path mod = Files.writeString(game.resolve("mods/a.jar"), "original");
         DlcPendingUpdate.schedule(List.of(pack("1", "2", "", null)), false);
-        var locator = DcDocuments.read(game.resolve(".dlc-manager/pending_update_location.dc")).toJson();
-        assertEquals("DLC/tmp/update", locator.get("directory").getAsString());
+        var locator = DcDocuments.read(game.resolve(".dlc-manager/pending_update_location.dc")).toObject();
+        assertEquals("DLC/tmp/update", locator.get("directory").asString());
         Path update = root.resolve("tmp/update");
-        var request = DcDocuments.read(update.resolve("pending_update.dc")).toJson();
-        Path directory = update.resolve("jobs").resolve(request.get("job").getAsString());
+        var request = DcDocuments.read(update.resolve("pending_update.dc")).toObject();
+        Path directory = update.resolve("jobs").resolve(request.get("job").asString());
         try (var journal = DlcUpdateJournal.open(game, directory)) {
             journal.capture(mod);
             Files.writeString(mod, "interrupted");
         }
-        var saved = DcDocuments.read(directory.resolve("recovery.dc")).toJson();
-        for (var entry : saved.getAsJsonArray("entries")) assertFalse(Path.of(entry.getAsJsonObject().get("path").getAsString()).isAbsolute());
-        for (var entry : saved.getAsJsonArray("roots")) assertFalse(Path.of(entry.getAsString()).isAbsolute());
-        var marker = new com.google.gson.JsonObject();
-        marker.addProperty("job", request.get("job").getAsString());
-        marker.addProperty("committed", false);
-        DcDocuments.write(update.resolve("pending_recovery.dc"), DcDocuments.fromJson(marker));
+        var saved = DcDocuments.read(directory.resolve("recovery.dc")).toObject();
+        for (var entry : saved.getArray("entries")) assertFalse(Path.of(entry.asObject().get("path").asString()).isAbsolute());
+        for (var entry : saved.getArray("roots")) assertFalse(Path.of(entry.asString()).isAbsolute());
+        var marker = new DcObject();
+        marker.put("job", request.get("job").asString());
+        marker.put("committed", false);
+        DcDocuments.write(update.resolve("pending_recovery.dc"), new DcDocument(marker));
         Path relocated = relocatedBase.resolve("moved-game");
         Files.move(game, relocated);
         PlatformServices.setProvider(new TestPlatformProvider(relocated, relocated.resolve("config")));
@@ -265,7 +267,7 @@ class DlcPendingUpdateTest {
         assertEquals("original", Files.readString(relocated.resolve("mods/a.jar")));
         assertFalse(Files.exists(relocated.resolve("DLC/tmp/update/pending_update.dc")));
         assertFalse(Files.exists(relocated.resolve(".dlc-manager/pending_update_location.dc")));
-        assertFalse(DlcPendingUpdate.readResult().get("success").getAsBoolean());
+        assertFalse(DlcPendingUpdate.readResult().get("success").asBoolean());
     }
 
     @Test void newRuntimeConfigurationsRejectAbsolutePathFields() throws Exception {
@@ -273,9 +275,9 @@ class DlcPendingUpdateTest {
         assertThrows(java.io.IOException.class, () -> DlcUpdateJournal.resolveRelativePath(game, game.resolve("mods/a.jar").toString()));
         assertThrows(java.io.IOException.class, () -> DlcUpdateJournal.resolveRelativePath(game, "C:\\game\\mods"));
         Path locator = game.resolve(".dlc-manager/pending_update_location.dc");
-        var value = new com.google.gson.JsonObject();
-        value.addProperty("directory", game.resolve("DLC/tmp/update").toString());
-        DcDocuments.write(locator, DcDocuments.fromJson(value));
+        var value = new DcObject();
+        value.put("directory", game.resolve("DLC/tmp/update").toString());
+        DcDocuments.write(locator, new DcDocument(value));
         assertThrows(java.io.IOException.class, DlcPendingUpdate::hasPending);
     }
 

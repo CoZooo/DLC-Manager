@@ -11,23 +11,19 @@ import com.cozooo.dlc_manager.core.DlcCollectionSource
 import com.cozooo.dlc_manager.core.DlcItem
 import com.cozooo.dlc_manager.core.DlcScanner
 import com.cozooo.dlc_manager.core.DlcType
+import com.cozooo.dclanguage.DcObject
+import com.cozooo.dclanguage.DcString
+import com.cozooo.dclanguage.DcValue
 import com.cozooo.dlc_manager.platform.DlcPlatformServices
-import com.google.gson.Gson
-import com.google.gson.GsonBuilder
-import com.google.gson.JsonObject
-import com.google.gson.JsonPrimitive
 import java.io.IOException
-import java.nio.file.Files
 import java.nio.file.Path
 import java.util.ArrayDeque
 import java.util.Locale
+import kotlin.io.path.deleteIfExists
+import kotlin.io.path.exists
+import kotlin.io.path.useDirectoryEntries
 
 object DlcRequiredRuntime {
-    private val GSON: Gson = GsonBuilder()
-        .setPrettyPrinting()
-        .disableHtmlEscaping()
-        .create()
-
     private var promptedThisSession = false
 
     @JvmStatic
@@ -186,7 +182,7 @@ object DlcRequiredRuntime {
             if (entry == null) {
                 continue
             }
-            var fileName = normalizeFileName(entry.getRequiredFileName())
+            var fileName = normalizeFileName(entry.requiredFileName)
             if (fileName == null) {
                 fileName = normalizeFileName(resolveFileNameLocal(entry))
             }
@@ -196,12 +192,12 @@ object DlcRequiredRuntime {
             if (isTempFileName(fileName)) {
                 fileName = null
             }
-            entry.setResolvedFileName(fileName)
+            entry.resolvedFileName = fileName
             if (fileName == null) {
                 return true
             }
             val required = entry.resolveRequiredPath(fileName)
-            if (required == null || !Files.exists(required)) {
+            if (required == null || !required.exists()) {
                 return true
             }
             ensureFileNameKey(entry, fileName)
@@ -215,14 +211,14 @@ object DlcRequiredRuntime {
             if (entry == null) {
                 continue
             }
-            var fileName = normalizeFileName(entry.getRequiredFileName())
+            var fileName = normalizeFileName(entry.requiredFileName)
             if (fileName == null) {
                 fileName = normalizeFileName(resolveFileNameLocal(entry))
             }
             if (fileName == null) {
                 fileName = normalizeFileName(resolveExistingRequiredFile(entry))
             }
-            entry.setResolvedFileName(fileName)
+            entry.resolvedFileName = fileName
             if (isTempFileName(fileName)) {
                 fileName = null
             }
@@ -230,7 +226,7 @@ object DlcRequiredRuntime {
                 return true
             }
             val required = entry.resolveRequiredPath(fileName)
-            if (required == null || !Files.exists(required) || entryNeedsApply(entry)) {
+            if (required == null || !required.exists() || entryNeedsApply(entry)) {
                 return true
             }
             ensureFileNameKey(entry, fileName)
@@ -244,16 +240,16 @@ object DlcRequiredRuntime {
             if (entry == null) {
                 continue
             }
-            var fileName = normalizeFileName(entry.getRequiredFileName())
+            var fileName = normalizeFileName(entry.requiredFileName)
             if (fileName == null) {
                 fileName = normalizeFileName(resolveFileNameLocal(entry))
             }
-            entry.setResolvedFileName(fileName)
+            entry.resolvedFileName = fileName
             if (fileName == null) {
                 return true
             }
             val required = entry.resolveRequiredPath(fileName)
-            if (required == null || !Files.exists(required)) {
+            if (required == null || !required.exists()) {
                 return true
             }
             ensureFileNameKey(entry, fileName)
@@ -271,14 +267,14 @@ object DlcRequiredRuntime {
             if (entry == null) {
                 continue
             }
-            var fileName = normalizeFileName(entry.getRequiredFileName())
+            var fileName = normalizeFileName(entry.requiredFileName)
             if (fileName == null) {
                 fileName = normalizeFileName(resolveFileNameLocal(entry))
             }
             if (fileName == null) {
                 fileName = normalizeFileName(resolveExistingRequiredFile(entry))
             }
-            entry.setResolvedFileName(fileName)
+            entry.resolvedFileName = fileName
             if (isTempFileName(fileName)) {
                 fileName = null
             }
@@ -287,7 +283,7 @@ object DlcRequiredRuntime {
                 continue
             }
             val required = entry.resolveRequiredPath(fileName)
-            if (required == null || !Files.exists(required)) {
+            if (required == null || !required.exists()) {
                 missing.add(entry)
             } else {
                 ensureFileNameKey(entry, fileName)
@@ -303,14 +299,14 @@ object DlcRequiredRuntime {
             if (entry == null) {
                 continue
             }
-            var fileName = normalizeFileName(entry.getRequiredFileName())
+            var fileName = normalizeFileName(entry.requiredFileName)
             if (fileName == null) {
                 fileName = normalizeFileName(resolveFileNameLocal(entry))
             }
             if (fileName == null) {
                 fileName = normalizeFileName(resolveExistingRequiredFile(entry))
             }
-            entry.setResolvedFileName(fileName)
+            entry.resolvedFileName = fileName
             if (isTempFileName(fileName)) {
                 fileName = null
             }
@@ -319,7 +315,7 @@ object DlcRequiredRuntime {
                 continue
             }
             val required = entry.resolveRequiredPath(fileName)
-            if (required == null || !Files.exists(required) || entryNeedsApply(entry)) {
+            if (required == null || !required.exists() || entryNeedsApply(entry)) {
                 missing.add(entry)
             } else {
                 ensureFileNameKey(entry, fileName)
@@ -335,11 +331,11 @@ object DlcRequiredRuntime {
             if (entry == null) {
                 continue
             }
-            var fileName = normalizeFileName(entry.getRequiredFileName())
+            var fileName = normalizeFileName(entry.requiredFileName)
             if (fileName == null) {
                 fileName = normalizeFileName(resolveFileNameLocal(entry))
             }
-            entry.setResolvedFileName(fileName)
+            entry.resolvedFileName = fileName
             if (isTempFileName(fileName)) {
                 fileName = null
             }
@@ -348,7 +344,7 @@ object DlcRequiredRuntime {
                 continue
             }
             val required = entry.resolveRequiredPath(fileName)
-            if (required == null || !Files.exists(required) || entryNeedsApply(entry)) {
+            if (required == null || !required.exists() || entryNeedsApply(entry)) {
                 list.add(entry)
             } else {
                 ensureFileNameKey(entry, fileName)
@@ -378,7 +374,7 @@ object DlcRequiredRuntime {
         if (entry == null) {
             return null
         }
-        val directUrl = entry.getDirectUrl()
+        val directUrl = entry.directUrl
         if (!directUrl.isNullOrBlank()) {
             val name = DlcDownloadUtil.extractFileNameFromUrl(directUrl)
             if (DlcDownloadUtil.isLikelyFileName(name)) {
@@ -392,7 +388,7 @@ object DlcRequiredRuntime {
         if (entry == null) {
             return null
         }
-        for (source in entry.getDownloadPriorityList()) {
+        for (source in entry.downloadPriorityList) {
             when (source) {
                 "directurl" -> {
                     val fileName = guessFileName(entry)
@@ -407,7 +403,7 @@ object DlcRequiredRuntime {
                     }
                 }
                 "modrinth" -> {
-                    val versionId = entry.getModrinthVersionId()
+                    val versionId = entry.modrinthVersionId
                     if (!versionId.isNullOrBlank()) {
                         try {
                             val version = DlcModrinthClient.fetchVersion(versionId)
@@ -424,13 +420,13 @@ object DlcRequiredRuntime {
     }
 
     private fun fetchCurseForgeFileName(entry: DlcRequiredEntry?): String? {
-        val fileId = entry?.getCurseforgeFileId()
+        val fileId = entry?.curseforgeFileId
         if (fileId.isNullOrBlank()) {
             return null
         }
         return try {
             val file = DlcCurseForgeClient.fetchFileByIdOrVersion(
-                entry.getCurseforgeProjectId(),
+                entry.curseforgeProjectId,
                 fileId,
                 DlcPlatformServices.mcVersion(),
                 DlcPlatformServices.loaderName(),
@@ -450,13 +446,13 @@ object DlcRequiredRuntime {
         if (entry == null) {
             return null
         }
-        val base = entry.getBaseName()
-        val requiredDir = entry.getRequiredDir()
+        val base = entry.baseName
+        val requiredDir = entry.requiredDir
         if (requiredDir == null || base.isNullOrBlank()) {
             return null
         }
         try {
-            Files.newDirectoryStream(requiredDir, "$base.*").use { stream ->
+            requiredDir.useDirectoryEntries("$base.*") { stream ->
                 for (path in stream) {
                     val name = path.fileName?.toString() ?: ""
                     if (!DlcDcFormatUtil.isDcName(name) && !name.endsWith(".part")) {
@@ -475,18 +471,18 @@ object DlcRequiredRuntime {
             return
         }
         val normalized = normalizeFileName(fileName) ?: return
-        if (normalizeFileName(entry.getRequiredFileName()) != null) {
+        if (normalizeFileName(entry.requiredFileName) != null) {
             return
         }
-        val config = entry.getConfigPath()
-        if (config == null || !Files.exists(config)) {
+        val config = entry.configPath
+        if (config == null || !config.exists()) {
             return
         }
         try {
             val obj = DlcDcConfigIO.read(config, DlcDcConfigIO.Layout.DLC_STRUCTURED) ?: return
-            val reordered = reorderRequiredJson(obj, normalized)
+            val reordered = reorderRequiredObject(obj, normalized)
             writeRequiredConfig(config, reordered)
-            entry.setRequiredFileName(normalized)
+            entry.requiredFileName = normalized
         } catch (_: Exception) {
         }
     }
@@ -497,20 +493,20 @@ object DlcRequiredRuntime {
             return
         }
         val normalized = normalizeFileName(fileName) ?: return
-        val config = entry.getConfigPath()
-        if (config == null || !Files.exists(config)) {
+        val config = entry.configPath
+        if (config == null || !config.exists()) {
             return
         }
         try {
             val obj = DlcDcConfigIO.read(config, DlcDcConfigIO.Layout.DLC_STRUCTURED) ?: return
-            val reordered = reorderRequiredJson(obj, normalized)
+            val reordered = reorderRequiredObject(obj, normalized)
             writeRequiredConfig(config, reordered)
-            entry.setRequiredFileName(normalized)
+            entry.requiredFileName = normalized
         } catch (_: Exception) {
         }
     }
 
-    private fun writeRequiredConfig(config: Path?, ordered: JsonObject?): Path? {
+    private fun writeRequiredConfig(config: Path?, ordered: DcObject?): Path? {
         if (config == null || ordered == null) {
             return null
         }
@@ -520,61 +516,62 @@ object DlcRequiredRuntime {
         }
         if (target != config) {
             try {
-                Files.deleteIfExists(config)
+                config.deleteIfExists()
             } catch (_: Exception) {
             }
         }
         return target
     }
 
-    private fun reorderRequiredJson(obj: JsonObject, fileNameOverride: String?): JsonObject {
-        val ordered = JsonObject()
-        ordered.addProperty("modrinth_projectid", getString(obj, "modrinth_projectid"))
-        ordered.addProperty("modrinth_versionid", getString(obj, "modrinth_versionid"))
+    private fun reorderRequiredObject(obj: DcObject, fileNameOverride: String?): DcObject {
+        val ordered = DcObject()
+        ordered.put("modrinth_projectid", getString(obj, "modrinth_projectid"))
+        ordered.put("modrinth_versionid", getString(obj, "modrinth_versionid"))
 
         val directUrl = obj.get("directUrl")
-        if (directUrl == null || directUrl.isJsonNull) {
-            ordered.addProperty("directUrl", "")
+        if (directUrl == null || directUrl.isNull) {
+            ordered.put("directUrl", "")
         } else {
-            ordered.add("directUrl", directUrl)
+            ordered.put("directUrl", directUrl.deepCopy())
         }
 
         var priority = DlcDownloadCandidate.readPriority(obj)
         if (priority.isBlank()) {
             priority = "curseforge"
         }
-        ordered.addProperty("priority", priority)
+        ordered.put("priority", priority)
 
-        ordered.addProperty("identifier", getString(obj, "identifier"))
+        ordered.put("identifier", getString(obj, "identifier"))
 
         var fileName = fileNameOverride
         if (fileName.isNullOrBlank()) {
             fileName = getString(obj, "source")
         }
         if (!fileName.isNullOrBlank()) {
-            ordered.addProperty("source", fileName)
+            ordered.put("source", fileName)
         }
 
         val applied = getString(obj, "target")
-        ordered.addProperty("target", if (applied.isEmpty()) "" else applied)
+        ordered.put("target", if (applied.isEmpty()) "" else applied)
 
         val deps = obj.get("dependencies")
-        ordered.add("dependencies", deps ?: JsonPrimitive(""))
+        ordered.put("dependencies", deps?.deepCopy() ?: DcString.of(""))
 
         for ((key, value) in obj.entrySet()) {
             if (key == null || ordered.has(key)) {
                 continue
             }
-            ordered.add(key, value)
+            ordered.put(key, value?.deepCopy() ?: DcValue.nullValue())
         }
         return ordered
     }
 
-    private fun getString(obj: JsonObject?, key: String?): String {
-        if (obj == null || key == null || !obj.has(key) || !obj.get(key).isJsonPrimitive) {
+    private fun getString(obj: DcObject?, key: String?): String {
+        if (obj == null || key == null) {
             return ""
         }
-        return obj.get(key).asString
+        val value = obj.get(key)
+        return if (value != null && value.isScalar) value.asString() else ""
     }
 
     private fun normalizeFileName(fileName: String?): String? {

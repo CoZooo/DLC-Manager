@@ -1,17 +1,17 @@
 package com.cozooo.dlc_manager.client.download
 
 import com.cozooo.dlc_manager.core.DlcConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
-import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption
 import java.util.Locale
-import java.util.concurrent.ExecutorCompletionService
-import java.util.concurrent.Executors
-import java.util.concurrent.Future
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.io.path.deleteIfExists
+import kotlin.io.path.fileSize
+import kotlin.io.path.moveTo
 
 object DlcSharedService {
     fun interface ProgressListener {
@@ -66,15 +66,9 @@ object DlcSharedService {
         @JvmField val errors: List<EntryError<T>> = errors?.toList() ?: emptyList()
     }
 
-    class DownloadInfo(
-        @JvmField val connection: HttpURLConnection,
-        @JvmField val fileName: String?,
-        @JvmField val responseCode: Int,
-        @JvmField val totalBytes: Long,
-        @JvmField val contentMd5: String?,
-    )
+    internal class DownloadInfo(val fileName: String?, val totalBytes: Long, val contentMd5: String?)
 
-    class DownloadSwitchException(message: String?) : IOException(message)
+    private class DownloadSwitchException(message: String?) : IOException(message)
 
     class DownloadCanceledException(message: String?) : IOException(message)
 
@@ -86,224 +80,195 @@ object DlcSharedService {
         cancelChecker: CancelChecker?,
         switchChecker: SourceSwitchChecker<T>?,
         downloader: EntryDownloader<T>,
-    ): BatchResult<T> {
-        val targets = entries?.filterNotNull() ?: emptyList()
-        val total = targets.size
-        if (total == 0) {
-            return BatchResult(0, 0, emptyList())
-        }
-        var success = 0
-        val completed = java.util.concurrent.atomic.AtomicInteger()
-        val first = runDownloadBatch(targets, total, completed, listener, cancelChecker, switchChecker, downloader)
-        success += first.success
-        if (isCanceled(cancelChecker)) {
-            return BatchResult(total, success, first.errors)
-        }
-        val second = if (first.failed.isEmpty()) {
-            BatchRunResult<T>(emptyList(), emptyList(), 0)
-        } else {
-            runDownloadBatch(first.failed, total, completed, listener, cancelChecker, switchChecker, downloader)
-        }
-        success += second.success
-        return BatchResult(total, success, if (second.failed.isEmpty()) emptyList() else second.errors)
+    ): BatchResult<T> = blockingDownload {
+        downloadBatch(entries.orEmpty().filterNotNull(), listener, cancelChecker, switchChecker, downloader)
     }
 
-    @Throws(InterruptedException::class)
-    private fun <T> runDownloadBatch(
-        pending: List<T>,
-        total: Int,
-        completed: java.util.concurrent.atomic.AtomicInteger,
+    internal suspend fun <T> downloadBatch(
+        targets: List<T>,
         listener: BatchProgressListener<T>?,
         cancelChecker: CancelChecker?,
         switchChecker: SourceSwitchChecker<T>?,
         downloader: EntryDownloader<T>,
-    ): BatchRunResult<T> {
-        val failed = ArrayList<T>()
+    ): BatchResult<T> = withContext(Dispatchers.IO) {
+        val total = targets.size
+        if (total == 0) {
+            return@withContext BatchResult(0, 0, emptyList())
+        }
+        val completed = AtomicInteger()
+        val first = runDownloadBatch(targets, total, completed, listener, cancelChecker, switchChecker, downloader)
+        val errors = if (first.isEmpty() || cancelChecker?.isCanceled() == true) first else {
+            val retry = first.mapNotNull { it.entry }
+            runDownloadBatch<T>(retry, total, completed, listener, cancelChecker, switchChecker, downloader)
+        }
+        BatchResult(total, completed.get(), errors)
+    }
+
+    private suspend fun <T> runDownloadBatch(
+        pending: List<T>,
+        total: Int,
+        completed: AtomicInteger,
+        listener: BatchProgressListener<T>?,
+        cancelChecker: CancelChecker?,
+        switchChecker: SourceSwitchChecker<T>?,
+        downloader: EntryDownloader<T>,
+    ): List<EntryError<T>> {
         val errors = ArrayList<EntryError<T>>()
-        if (pending.isEmpty() || isCanceled(cancelChecker)) {
-            return BatchRunResult(failed, errors, 0)
+        if (pending.isEmpty() || cancelChecker?.isCanceled() == true) {
+            return errors
         }
         val maxConcurrentDownloads = maxOf(1, DlcConfig.getMaxConcurrentDownloads())
         if (maxConcurrentDownloads <= 1) {
-            var success = 0
             for (entry in pending) {
-                if (isCanceled(cancelChecker)) {
+                if (cancelChecker?.isCanceled() == true) {
                     break
                 }
                 listener?.onEntryStart(entry, completed.get(), total)
                 try {
                     val fileName = downloader.downloadOne(entry, BatchEntryProgress(listener, entry, completed, total), cancelChecker, switchChecker)
                     val done = completed.incrementAndGet()
-                    success++
                     listener?.onEntrySuccess(entry, fileName, done, total)
                 } catch (_: DownloadCanceledException) {
                     break
                 } catch (e: Exception) {
-                    failed.add(entry)
                     errors.add(EntryError(entry, e))
                     listener?.onEntryFailure(entry, e, completed.get(), total)
                 } finally {
                     listener?.onEntryComplete(entry)
                 }
             }
-            return BatchRunResult(failed, errors, success)
+            return errors
         }
-        val executor = Executors.newFixedThreadPool(maxConcurrentDownloads)
-        val completion = ExecutorCompletionService<DownloadResult<T>>(executor)
-        val futures = ArrayList<Future<DownloadResult<T>>>()
-        for (entry in pending) {
-            futures.add(completion.submit {
+        pending.awaitDownloadWorkers(
+            parallelism = maxConcurrentDownloads,
+            canceled = cancelChecker?.let { it::isCanceled },
+            download = { _, entry ->
                 listener?.onEntryStart(entry, completed.get(), total)
                 try {
-                    val fileName = downloader.downloadOne(entry, BatchEntryProgress(listener, entry, completed, total), cancelChecker, switchChecker)
-                    DownloadResult(entry, fileName, null, false)
-                } catch (_: DownloadCanceledException) {
-                    DownloadResult(entry, null, null, true)
-                } catch (t: Throwable) {
-                    DownloadResult(entry, null, t, false)
+                    downloader.downloadOne(entry, BatchEntryProgress(listener, entry, completed, total), cancelChecker, switchChecker)
                 } finally {
                     listener?.onEntryComplete(entry)
                 }
-            })
-        }
-        var success = 0
-        try {
-            while (success + failed.size < pending.size) {
-                if (isCanceled(cancelChecker)) {
-                    cancelPending(futures)
-                    break
-                }
-                val future = try {
-                    completion.poll(100, TimeUnit.MILLISECONDS)
-                } catch (_: InterruptedException) {
-                    cancelPending(futures)
-                    throw InterruptedException("interrupted")
-                } ?: continue
-                val result = try {
-                    future.get()
-                } catch (e: Exception) {
-                    DownloadResult(null, null, e, false)
-                }
-                if (result.canceled) {
-                    cancelPending(futures)
-                    break
-                } else if (result.error == null) {
+            },
+        ) { index, result ->
+            val entry = pending[index]
+            result.fold(
+                onSuccess = { fileName ->
                     val done = completed.incrementAndGet()
-                    success++
-                    listener?.onEntrySuccess(result.entry, result.fileName, done, total)
-                } else {
-                    result.entry?.let { failed.add(it) }
-                    errors.add(EntryError(result.entry, result.error))
-                    listener?.onEntryFailure(result.entry, result.error, completed.get(), total)
-                }
-            }
-        } finally {
-            cancelPending(futures)
-            executor.shutdownNow()
+                    listener?.onEntrySuccess(entry, fileName, done, total)
+                },
+                onFailure = { error ->
+                    if (error is DownloadCanceledException) return@awaitDownloadWorkers false
+                    errors.add(EntryError(entry, error))
+                    listener?.onEntryFailure(entry, error, completed.get(), total)
+                },
+            )
+            true
         }
-        return BatchRunResult(failed, errors, success)
+        return errors
     }
 
-    @JvmStatic
-    fun toDownloadProgress(listener: ProgressListener): DlcDownloadService.ProgressListener {
+    internal fun <T : DlcDownloadSource> downloadWithRetry(
+        entry: T,
+        listener: ProgressListener?,
+        cancel: CancelChecker?,
+        switch: SourceSwitchChecker<T>?,
+        download: (DlcDownloadCandidate, CancelChecker) -> String,
+    ): String {
+        val resolver = entry.resolver()
+        val stop = CancelChecker { cancel?.isCanceled() == true || switch?.isSwitchRequested(entry) == true }
+        var lastError: IOException? = null
+        var attemptId = 0
+        for (candidate in resolver.candidates()) {
+            val limit = DlcConfig.getMaxRetryCount().coerceAtLeast(1)
+            for (attempt in 1..limit) {
+                try {
+                    checkCanceled(cancel)
+                    attemptId++
+                    (listener as? AttemptProgressListener)?.onAttemptStart(attemptId)
+                    return download(candidate, stop)
+                } catch (error: IOException) {
+                    val failure = when {
+                        error is DlcDownloadService.DownloadCanceledException -> {
+                            if (switch?.isSwitchRequested(entry) != true) throw DownloadCanceledException("canceled")
+                            DownloadSwitchException("switch")
+                        }
+                        error is DownloadCanceledException -> throw error
+                        error.cause is DownloadCanceledException -> throw error.cause as DownloadCanceledException
+                        else -> error
+                    }
+                    lastError = failure
+                    val switching = failure is DownloadSwitchException || failure.cause is DownloadSwitchException
+                    if (switching) switch?.clearSwitchRequest(entry)
+                    val nextSource = switching || failure is DlcDownloadService.SegmentDownloadException
+                    if (nextSource || attempt == limit) listener?.onProgress(0L, 1L)
+                    if (nextSource) break
+                }
+            }
+        }
+        checkCanceled(cancel)
+        if (attemptId > 0) listener?.onProgress(0L, 1L)
+        throw lastError ?: resolver.lastError() ?: IOException("missing download url")
+    }
+
+    internal fun probe(candidate: DlcDownloadCandidate, name: String?): DownloadInfo? {
+        if (!candidate.direct && DlcDownloadUtil.isLikelyFileName(name)) return null
+        val connection = URI.create(candidate.url).toURL().openConnection() as HttpURLConnection
+        try {
+            connection.instanceFollowRedirects = true
+            connection.connectTimeout = DlcConfig.getConnectTimeoutMs().coerceAtLeast(1)
+            connection.readTimeout = DlcConfig.getTaskTimeoutMs().coerceAtLeast(1)
+            connection.setRequestProperty("User-Agent", "DLC-Manager")
+            connection.connect()
+            val name = DlcDownloadHeaderUtil.extractFileNameFromHeaders(connection)?.takeIf(String::isNotBlank)
+                ?: DlcDownloadUtil.extractFileNameFromUrl(connection.url.toString())
+            connection.responseCode
+            return DownloadInfo(name, connection.contentLengthLong, connection.getHeaderField("Content-MD5"))
+        } finally {
+            try {
+                connection.disconnect()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun ProgressListener.toDownloadProgress(): DlcDownloadService.ProgressListener {
         return object : DlcDownloadService.StatusProgressListener {
             override fun onProgress(downloadedBytes: Long, totalBytes: Long) {
-                listener.onProgress(downloadedBytes, totalBytes)
+                this@toDownloadProgress.onProgress(downloadedBytes, totalBytes)
             }
 
             override fun onStatusKey(statusKey: String) {
-                listener.onStatusKey(statusKey)
+                this@toDownloadProgress.onStatusKey(statusKey)
             }
         }
     }
 
-    @JvmStatic
-    fun notifyProgress(listener: ProgressListener?, downloadedBytes: Long, totalBytes: Long) {
-        listener?.onProgress(downloadedBytes, totalBytes)
-    }
-
-    @JvmStatic
-    @Throws(DownloadCanceledException::class)
-    fun checkCanceled(cancelChecker: CancelChecker?) {
-        if (isCanceled(cancelChecker)) {
+    internal fun checkCanceled(cancelChecker: CancelChecker?) {
+        if (cancelChecker?.isCanceled() == true) {
             throw DownloadCanceledException("canceled")
         }
     }
 
-    @JvmStatic
-    fun isCanceled(cancelChecker: CancelChecker?): Boolean {
-        return cancelChecker?.isCanceled() == true
-    }
-
-    @JvmStatic
-    fun <T> isSwitchRequested(switchChecker: SourceSwitchChecker<T>?, entry: T?): Boolean {
-        return switchChecker?.isSwitchRequested(entry) == true
-    }
-
-    @JvmStatic
-    fun <T> clearSwitchRequest(switchChecker: SourceSwitchChecker<T>?, entry: T?) {
-        switchChecker?.clearSwitchRequest(entry)
-    }
-
-    @JvmStatic
-    fun isSwitchException(ex: IOException): Boolean {
-        return ex is DownloadSwitchException || ex.cause is DownloadSwitchException
-    }
-
-    @JvmStatic
-    @Throws(IOException::class)
-    fun openDownload(url: String, offset: Long): DownloadInfo {
-        val connection = URI.create(url).toURL().openConnection() as HttpURLConnection
-        connection.instanceFollowRedirects = true
-        connection.connectTimeout = maxOf(1, DlcConfig.getConnectTimeoutMs())
-        connection.readTimeout = maxOf(1, DlcConfig.getTaskTimeoutMs())
-        connection.setRequestProperty("User-Agent", "DLC-Manager")
-        if (offset > 0) {
-            connection.setRequestProperty("Range", "bytes=$offset-")
-        }
-        connection.connect()
-        var fileName = DlcDownloadHeaderUtil.extractFileNameFromHeaders(connection)
-        if (fileName.isNullOrBlank()) {
-            fileName = DlcDownloadUtil.extractFileNameFromUrl(connection.url.toString())
-        }
-        val responseCode = connection.responseCode
-        val contentLength = connection.contentLengthLong
-        val totalBytes = if (contentLength > 0) contentLength + maxOf(0L, offset) else -1L
-        val contentMd5 = connection.getHeaderField("Content-MD5")
-        return DownloadInfo(connection, fileName, responseCode, totalBytes, contentMd5)
-    }
-
-    @JvmStatic
-    fun closeQuietly(connection: HttpURLConnection?) {
-        try {
-            connection?.disconnect()
-        } catch (_: Exception) {
-        }
-    }
-
-    @JvmStatic
-    @Throws(IOException::class, InterruptedException::class)
-    fun downloadCandidate(
+    internal fun downloadCandidate(
         candidate: DlcDownloadCandidate,
         target: Path,
         fileName: String,
         shouldProbe: Boolean,
         listener: ProgressListener?,
-        cancelChecker: CancelChecker?,
+        cancelChecker: CancelChecker,
     ): Path {
-        val progress = if (listener == null) null else toDownloadProgress(listener)
-        val cancel = if (cancelChecker == null) null else DlcDownloadService.CancelChecker { cancelChecker.isCanceled() }
+        val progress = listener?.toDownloadProgress()
+        val cancel = DlcDownloadService.CancelChecker { cancelChecker.isCanceled() }
         val downloaded = if (shouldProbe) {
             DlcDownloadService.download(candidate.url, target.parent, fileName, progress, cancel)
         } else {
             DlcDownloadService.downloadKnown(candidate.url, target.parent, fileName, candidate.expectedSize, progress, cancel)
         }
-        return if (downloaded == target) downloaded else Files.move(downloaded, target, StandardCopyOption.REPLACE_EXISTING)
+        return if (downloaded == target) downloaded else downloaded.moveTo(target, overwrite = true)
     }
 
-    @JvmStatic
-    @Throws(IOException::class)
-    fun verifyDownloadedFile(file: Path?, candidate: DlcDownloadCandidate?, info: DownloadInfo?, cancelChecker: CancelChecker?) {
+    internal fun verifyDownloadedFile(file: Path?, candidate: DlcDownloadCandidate?, info: DownloadInfo?, cancelChecker: CancelChecker?) {
         checkCanceled(cancelChecker)
         if (file == null || candidate == null) {
             return
@@ -311,19 +276,15 @@ object DlcSharedService {
         if (candidate.hashType != null && !candidate.hashValue.isNullOrBlank()) {
             val actual = DlcDownloadUtil.computeHashHex(file, mapHashAlgorithm(candidate.hashType))
             if (actual == null || !actual.equals(DlcDownloadUtil.normalizeHash(candidate.hashValue), ignoreCase = true)) {
-                Files.deleteIfExists(file)
+                file.deleteIfExists()
                 throw IOException("hash mismatch")
             }
             return
         }
         if (info != null && !info.contentMd5.isNullOrBlank()) {
             val expected = DlcDownloadUtil.normalizeHash(info.contentMd5)
-            val actualHex = DlcDownloadUtil.computeHashHex(file, "MD5")
-            val actualBase64 = DlcDownloadUtil.computeMd5Base64(file)
-            if (actualHex == null || actualBase64 == null ||
-                (!expected.equals(actualHex, ignoreCase = true) && !expected.equals(actualBase64, ignoreCase = true))
-            ) {
-                Files.deleteIfExists(file)
+            if (!DlcDownloadUtil.matchesContentMd5(file, expected)) {
+                file.deleteIfExists()
                 throw IOException("hash mismatch")
             }
             return
@@ -332,8 +293,8 @@ object DlcSharedService {
         if (expectedSize <= 0 && info != null && info.totalBytes > 0) {
             expectedSize = info.totalBytes
         }
-        if (expectedSize > 0 && Files.size(file) != expectedSize) {
-            Files.deleteIfExists(file)
+        if (expectedSize > 0 && file.fileSize() != expectedSize) {
+            file.deleteIfExists()
             throw IOException("size mismatch")
         }
     }
@@ -352,7 +313,7 @@ object DlcSharedService {
     private class BatchEntryProgress<T>(
         private val listener: BatchProgressListener<T>?,
         private val entry: T?,
-        private val completed: java.util.concurrent.atomic.AtomicInteger,
+        private val completed: AtomicInteger,
         private val total: Int,
     ) : AttemptProgressListener {
         override fun onAttemptStart(attemptId: Int) {
@@ -365,25 +326,6 @@ object DlcSharedService {
 
         override fun onStatusKey(statusKey: String) {
             listener?.onEntryStatus(entry, statusKey, completed.get(), total)
-        }
-    }
-
-    private class BatchRunResult<T>(
-        val failed: List<T>,
-        val errors: List<EntryError<T>>,
-        val success: Int,
-    )
-
-    private class DownloadResult<T>(
-        val entry: T?,
-        val fileName: String?,
-        val error: Throwable?,
-        val canceled: Boolean,
-    )
-
-    private fun <T> cancelPending(futures: List<Future<DownloadResult<T>>>) {
-        for (future in futures) {
-            future.cancel(true)
         }
     }
 }

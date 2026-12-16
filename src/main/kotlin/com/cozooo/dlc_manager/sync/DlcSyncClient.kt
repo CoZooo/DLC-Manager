@@ -3,60 +3,105 @@ package com.cozooo.dlc_manager.sync
 import com.cozooo.dlc_manager.sync.DlcSyncModel.*
 import com.google.gson.JsonObject
 import java.io.IOException
-import java.util.*
+import java.util.Base64
+import java.util.UUID
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import java.util.function.BooleanSupplier
 
 class DlcSyncClient(private val local: Peer, private val remote: Peer, private val control: Peer) {
     private val localId = UUID.randomUUID().toString()
     private val remoteId = UUID.randomUUID().toString()
-    @Volatile private var canceled = false
-    @Volatile private var sealed = false
-    @Volatile private var recoveryPending = false
-    @Volatile private var rollbackAvailable = false
-    @Volatile private var preparing = false
-    private fun prepare(peer: Peer, force: Boolean) {
-        preparing = true
-        try { val r = request("prepare"); r.addProperty("force", force); checked(peer, r) }
-        finally { preparing = false }
-    }
-    private fun poll(peer: Peer, operation: String, progress: Progress) {
-        try {
-            val r = request("status"); r.addProperty("operation", operation)
-            val response = checked(peer, r)
-            if (preparing && !canceled && response.has("progress")) {
-                val value = response.getAsJsonObject("progress")
-                if (value.has("phase") && value.get("phase").asString == "downloading") progress.update("downloading", value.get("resource").asString, value.get("done").asLong, value.get("total").asLong)
+    private enum class Stage { RUNNING, CANCELING, SEALED }
+    private enum class Recovery { NONE, AVAILABLE, PENDING }
+
+    private val stage = MutableStateFlow(Stage.RUNNING)
+    private val recovery = MutableStateFlow(Recovery.NONE)
+    private val workers = SupervisorJob()
+    private val io = CoroutineScope(workers + Dispatchers.IO)
+    private val canceled get() = stage.value == Stage.CANCELING
+
+    private fun prepare(source: Peer, progress: Progress) {
+        check()
+        val localSource = source === local
+        val peer = if (localSource) local else control
+        val operation = if (localSource) localId else remoteId
+        val monitor = io.launch {
+            delay(200)
+            while (isActive && !canceled) {
+                try {
+                    val status = checked(peer, request("status").apply { addProperty("operation", operation) })
+                    val value = status.get("progress")?.takeIf { it.isJsonObject }?.asJsonObject
+                    if (isActive && !canceled && value?.get("phase")?.asString == "downloading") {
+                        progress.update("downloading", value.get("resource")?.asString.orEmpty(), value.get("done")?.asLong ?: 0L, value.get("total")?.asLong ?: -1L)
+                    }
+                } catch (_: IOException) {}
+                delay(400)
             }
-        } catch (_: IOException) {}
-    }
-    fun canRollback() = rollbackAvailable
-    @Throws(IOException::class) fun rollback(local: Peer, remote: Peer) {
-        recoverPeer(remote, remoteId); recoverPeer(local, localId); rollbackAvailable = false; recoveryPending = false
-    }
-    fun needsRecovery() = recoveryPending
-    @Throws(IOException::class) fun recover() = rollback(local, control)
-    private fun recoverPeer(peer: Peer, operation: String) {
-        var failure: IOException? = null
-        repeat(20) {
-            try { val request = request("recover_operation"); request.addProperty("operation", operation); checked(peer, request); return }
-            catch (error: IOException) { if (!DlcSyncFailure.`is`(error, "active")) throw error; failure = error }
-            try { Thread.sleep(100) } catch (error: InterruptedException) { Thread.currentThread().interrupt(); throw DlcSyncFailure("recovery_interrupted").causedBy(error) }
         }
-        throw failure!!
+        try {
+            checked(source, request("prepare").apply { addProperty("force", false) })
+        } finally {
+            monitor.cancel()
+        }
     }
+
+    fun canRollback() = recovery.value != Recovery.NONE
+
+    @Throws(IOException::class)
+    fun rollback(local: Peer, remote: Peer) = blockingRecovery { awaitRollback(local, remote) }
+
+    internal suspend fun awaitRollback(local: Peer, remote: Peer) {
+        recoverPeer(remote, remoteId)
+        recoverPeer(local, localId)
+        recovery.value = Recovery.NONE
+    }
+
+    fun needsRecovery() = recovery.value == Recovery.PENDING
+    @Throws(IOException::class) fun recover() = rollback(local, control)
+    private fun blockingRecovery(action: suspend () -> Unit) {
+        try {
+            runBlocking { action() }
+        } catch (error: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw DlcSyncFailure("recovery_interrupted").causedBy(error)
+        }
+    }
+
+    private suspend fun recoverPeer(peer: Peer, operation: String) {
+        repeat(20) { attempt ->
+            try {
+                checked(peer, request("recover_operation").apply { addProperty("operation", operation) })
+                return
+            } catch (error: IOException) {
+                if (attempt == 19 || !DlcSyncFailure.`is`(error, "active")) throw error
+            }
+            delay(100)
+        }
+    }
+
     fun cancel(): Boolean {
-        synchronized(this) { if (sealed) return false; canceled = true }
+        if (!stage.compareAndSet(Stage.RUNNING, Stage.CANCELING)) return canceled
         DlcSyncEndpoint.cancel(localId)
-        Thread({
-            try { val r = request("cancel"); r.addProperty("operation", remoteId); checked(control, r) }
-            catch (_: IOException) { try { remote.close() } catch (_: IOException) {} }
-        }, "dlc-sync-cancel").also { it.isDaemon = true; it.start() }
+        io.launch {
+            try {
+                checked(control, request("cancel").apply { addProperty("operation", remoteId) })
+            } catch (_: IOException) {
+                try { remote.close() } catch (_: IOException) {}
+            }
+        }
         return true
     }
+
     private fun readManifest(peer: Peer) = manifest(peer) { canceled }
     @Throws(IOException::class)
     fun execute(rows: List<Row>, mode: Mode, states: Boolean, progress: Progress): Result {
-        val monitor = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { task -> Thread(task, "dlc-sync-progress").also { it.isDaemon = true } }
-        monitor.scheduleWithFixedDelay({ if (preparing) { poll(local, localId, progress); poll(control, remoteId, progress) } }, 200, 400, java.util.concurrent.TimeUnit.MILLISECONDS)
         val errors = mutableListOf<String>()
         val succeeded = mutableListOf<String>()
         var count = 0
@@ -65,7 +110,7 @@ class DlcSyncClient(private val local: Peer, private val remote: Peer, private v
         var remoteStarted = false
         try {
             check()
-            rollbackAvailable = true; localStarted = true; begin(local, localId)
+            recovery.value = Recovery.AVAILABLE; localStarted = true; begin(local, localId)
             remoteStarted = true; begin(remote, remoteId)
             val freshLocal = DlcSyncModel.index(readManifest(local))
             val freshRemote = DlcSyncModel.index(readManifest(remote))
@@ -88,7 +133,7 @@ class DlcSyncClient(private val local: Peer, private val remote: Peer, private v
                     try {
                         start(local, row.key); start(remote, row.key)
                         progress.update("preparing", row.key, count.toLong(), rows.size.toLong())
-                        if (mode == Mode.FILES) prepare(source, false)
+                        if (mode == Mode.FILES) prepare(source, progress)
                         check(); current = inspect(source, row.key)
                         if (DlcSyncModel.category(current) == Category.UPDATE && mode != Mode.FILES) throw DlcSyncFailure("update_mode")
                         val validation = request("validate"); validation.add("item", DlcSyncEndpoint.JSON.toJsonTree(current)); checked(target, validation)
@@ -103,8 +148,6 @@ class DlcSyncClient(private val local: Peer, private val remote: Peer, private v
                                 val destination = inspect(target, row.key)
                                 val files = destination.resources.associateBy { it.id }
                                 for (file in current.resources) { check(); if (!DlcSyncModel.same(file, files[file.id])) transfer(source, target, file, progress) }
-                            } else if (mode == Mode.FILES) {
-                                prepare(target, configChanged); current = inspect(target, row.key)
                             } else {
                                 current = inspect(target, row.key)
                                 targetResourcesMissing = DlcSyncModel.usesResources(current) && current.resources.any { it.size < 0 || it.hash == null }
@@ -143,25 +186,45 @@ class DlcSyncClient(private val local: Peer, private val remote: Peer, private v
                 }
                 if (applied) { count++; succeeded.add(row.key); restart = restart || itemRestart }
             }
-            synchronized(this) { check(); sealed = true }
+            if (!stage.compareAndSet(Stage.RUNNING, Stage.SEALED)) throw DlcSyncFailure("canceled")
             checked(remote, request("commit"))
             checked(local, request("commit")); remoteStarted = false; localStarted = false
             return Result(count, false, restart, errors, succeeded.toList())
         } catch (failure: Exception) {
             val error = if (failure is IOException) failure else DlcSyncFailure("invalid_response").causedBy(failure)
+            stage.compareAndSet(Stage.RUNNING, Stage.SEALED)
             if (!canceled) {
                 if (remoteStarted) try { checked(remote, request("retain")) } catch (failure: IOException) { error.addSuppressed(failure) }
                 if (localStarted) try { checked(local, request("retain")) } catch (failure: IOException) { error.addSuppressed(failure) }
                 throw error
             }
             progress.update("restoring", "", 0, rows.size.toLong())
-            var recovery: IOException? = null
-            if (remoteStarted) try { checked(remote, request("rollback")) } catch (failure: IOException) { try { recoverPeer(control, remoteId) } catch (unresolved: IOException) { recovery = unresolved } }
-            if (localStarted) try { checked(local, request("rollback")) } catch (failure: IOException) { if (recovery == null) recovery = failure else recovery.addSuppressed(failure) }
-            recovery?.let { recoveryPending = true; error.addSuppressed(it); throw DlcSyncFailure("recovery_incomplete", "${it.message}").causedBy(error) }
-            if (canceled) { rollbackAvailable = false; return Result(0, true, false, errors, emptyList()) }
-            throw error
-        } finally { sealed = true; preparing = false; monitor.shutdownNow() }
+            var unresolved: IOException? = null
+            if (remoteStarted) try {
+                checked(remote, request("rollback"))
+            } catch (_: IOException) {
+                try {
+                    blockingRecovery { recoverPeer(control, remoteId) }
+                } catch (failure: IOException) {
+                    unresolved = failure
+                }
+            }
+            if (localStarted) try {
+                checked(local, request("rollback"))
+            } catch (failure: IOException) {
+                if (unresolved == null) unresolved = failure else unresolved.addSuppressed(failure)
+            }
+            unresolved?.let {
+                recovery.value = Recovery.PENDING
+                error.addSuppressed(it)
+                throw DlcSyncFailure("recovery_incomplete", it.message).causedBy(error)
+            }
+            recovery.value = Recovery.NONE
+            return Result(0, true, false, errors, emptyList())
+        } finally {
+            stage.value = Stage.SEALED
+            workers.complete()
+        }
     }
     private fun transfer(source: Peer, target: Peer, file: File, progress: Progress) {
         check()
@@ -197,16 +260,26 @@ class DlcSyncClient(private val local: Peer, private val remote: Peer, private v
     }
     private fun check() { if (canceled) throw DlcSyncFailure("canceled") }
     companion object {
-        @JvmStatic @Throws(IOException::class) fun manifest(peer: Peer): List<Item> = manifest(peer) { false }
-        @JvmStatic @Throws(IOException::class) fun manifest(peer: Peer, canceled: java.util.function.BooleanSupplier): List<Item> {
+        @JvmStatic
+        @JvmOverloads
+        @Throws(IOException::class)
+        fun manifest(peer: Peer, canceled: BooleanSupplier = BooleanSupplier { false }): List<Item> = try {
+            runBlocking { awaitManifest(peer) { canceled.asBoolean } }
+        } catch (error: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw DlcSyncFailure("comparison_interrupted").causedBy(error)
+        }
+
+        internal suspend fun awaitManifest(peer: Peer, canceled: () -> Boolean = { false }): List<Item> {
             checked(peer, request("manifest_start"))
             while (true) {
-                if (canceled.asBoolean) throw DlcSyncFailure("canceled")
+                if (canceled()) throw DlcSyncFailure("canceled")
                 val response = checked(peer, request("manifest_poll"))
                 if (response.get("ready").asBoolean) return DlcSyncEndpoint.JSON.fromJson(response.get("items"), Array<Item>::class.java).toList()
-                try { Thread.sleep(50) } catch (error: InterruptedException) { Thread.currentThread().interrupt(); throw DlcSyncFailure("comparison_interrupted").causedBy(error) }
+                delay(50)
             }
         }
+
         private fun begin(peer: Peer, id: String) { val r = request("begin"); r.addProperty("operation", id); checked(peer, r) }
         private fun start(peer: Peer, key: String) { val r = request("item"); r.addProperty("key", key); checked(peer, r) }
         @JvmStatic fun request(action: String): JsonObject = JsonObject().also { it.addProperty("action", action) }

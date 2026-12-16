@@ -1,12 +1,16 @@
 package com.cozooo.dlc_manager.client.sync;
 
+import com.cozooo.dlc_manager.client.preset.DlcPresetStateStore;
+import com.cozooo.dlc_manager.client.preset.DlcPresetStatus;
 import com.cozooo.dlc_manager.core.*;
 import com.cozooo.dlc_manager.platform.DlcPlatformServices;
 import com.cozooo.dlc_manager.client.update.DlcUpdatePackage;
+import com.cozooo.dclanguage.DcDocuments;
+import com.cozooo.dclanguage.DcObject;
+import com.cozooo.dclanguage.DcString;
 import com.cozooo.dlc_manager.sync.DlcSyncFailure;
 import com.cozooo.dlc_manager.sync.DlcSyncModel;
 import com.cozooo.dlc_manager.sync.DlcSyncModel.*;
-import com.google.gson.JsonObject;
 import java.io.IOException;
 import java.nio.file.*;
 import java.util.*;
@@ -27,7 +31,7 @@ final class DlcSyncContent {
         result.add(item("manager:config.dc", managerPath("manager:config.dc")));
         Path canonicalVersion = DlcPaths.resolveVersionConfigPath(roots.isEmpty() ? null : roots.get(0));
         if (Files.isRegularFile(canonicalVersion)) {
-            JsonObject value = DlcDcConfigIO.read(canonicalVersion, DlcDcConfigIO.Layout.GENERIC);
+            DcObject value = DlcDcConfigIO.read(canonicalVersion, DlcDcConfigIO.Layout.GENERIC);
             String base = DlcDcConfigIO.getStringIgnoreCase(value, "version");
             if (base == null || base.isBlank()) base = DlcDcConfigIO.getStringIgnoreCase(value, "base");
             String dlc = DlcDcConfigIO.getStringIgnoreCase(value, "dlc");
@@ -37,16 +41,21 @@ final class DlcSyncContent {
                 result.add(new Item(key, "version", file(key, canonicalVersion), List.of(), null, Map.of(), Map.of(), new Update(base, normalizedDlc, base, normalizedDlc, DlcPlatformServices.isDedicatedServer() ? "server" : "client")));
             }
         }
+        Map<String, DlcPresetStatus> statuses = null;
         for (int index = 0; index < roots.size(); index++) {
             Path root = roots.get(index), presets = root.resolve("preset"), updates = root.resolve("update");
             if (Files.isDirectory(presets)) try (var paths = Files.walk(presets)) {
                 for (Path path : paths.filter(Files::isRegularFile).filter(p -> DlcDcFormatUtil.isDcName(p.getFileName().toString())).sorted().toList()) {
-                    result.add(item(index + ":" + root.relativize(path).toString().replace('\\', '/'), path));
+                    if (statuses == null) statuses = DlcPresetStateStore.loadPresetStatus();
+                    result.add(presetItem(index + ":" + root.relativize(path).toString().replace('\\', '/'), path, statuses));
                 }
             }
             if (Files.isDirectory(updates)) try (var paths = Files.list(updates)) {
                 for (Path path : paths.filter(Files::isRegularFile).filter(p -> p.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".zip")).sorted().toList()) {
-                    if (DlcUpdatePackage.fromZip(path) != null) try { result.add(item(index + ":update/" + path.getFileName(), path)); } catch (IOException ignored) {}
+                    DlcUpdatePackage pkg = DlcUpdatePackage.fromZip(path);
+                    if (pkg != null) try {
+                        result.add(updateItem(index + ":update/" + path.getFileName(), path, pkg));
+                    } catch (IOException ignored) {}
                 }
             }
         }
@@ -59,7 +68,7 @@ final class DlcSyncContent {
     }
     Item item(String key, Path path) throws IOException {
         if (key.equals("manager:version.dc")) {
-            JsonObject value = DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.GENERIC);
+            DcObject value = DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.GENERIC);
             String base = DlcDcConfigIO.getStringIgnoreCase(value, "version");
             if (base == null || base.isBlank()) base = DlcDcConfigIO.getStringIgnoreCase(value, "base");
             if (base == null || base.isBlank()) throw new DlcSyncFailure("version_missing", key);
@@ -69,18 +78,22 @@ final class DlcSyncContent {
         }
         if (key.startsWith("manager:")) return DlcSyncSettings.item(key, path);
         if (!Files.isRegularFile(path)) throw new DlcSyncFailure("file_missing", key);
-        if (configKey(key)) {
-            com.cozooo.dclanguage.DcDocuments.read(path);
-            JsonObject object = DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.GENERIC);
-            String identifier = DlcDcConfigIO.getStringIgnoreCase(DlcDcConfigIO.getObjectIgnoreCase(object, "basic"), "identifier");
-            if (identifier == null || identifier.isBlank()) identifier = DlcDcConfigIO.getStringIgnoreCase(object, "identifier");
-            if (identifier == null || identifier.isBlank()) identifier = DlcDcFormatUtil.stripConfigExtension(path.getFileName().toString());
-            identifier = identifier.trim();
-            Map<String, String> names = localized(object, "DisplayName");
-            Boolean enabled = com.cozooo.dlc_manager.client.preset.DlcPresetStateStore.loadPresetStatus().getOrDefault(identifier, com.cozooo.dlc_manager.client.preset.DlcPresetStatus.OFF).isEnabled();
-            return new Item(key, identifier, file(key, path), List.of(), enabled, names, localized(object, "tip"));
-        }
-        DlcUpdatePackage pkg = DlcUpdatePackage.fromZip(path);
+        if (configKey(key)) return presetItem(key, path, DlcPresetStateStore.loadPresetStatus());
+        return updateItem(key, path, DlcUpdatePackage.fromZip(path));
+    }
+
+    private Item presetItem(String key, Path path, Map<String, DlcPresetStatus> statuses) throws IOException {
+        DcObject object = DcDocuments.read(path).root();
+        String identifier = DlcDcConfigIO.getStringIgnoreCase(DlcDcConfigIO.getObjectIgnoreCase(object, "basic"), "identifier");
+        if (identifier == null || identifier.isBlank()) identifier = DlcDcConfigIO.getStringIgnoreCase(object, "identifier");
+        if (identifier == null || identifier.isBlank()) identifier = DlcDcFormatUtil.stripConfigExtension(path.getFileName().toString());
+        identifier = identifier.trim();
+        Map<String, String> names = localized(object, "DisplayName");
+        Boolean enabled = statuses.getOrDefault(identifier, DlcPresetStatus.OFF).isEnabled();
+        return new Item(key, identifier, file(key, path), List.of(), enabled, names, localized(object, "tip"));
+    }
+
+    private Item updateItem(String key, Path path, DlcUpdatePackage pkg) throws IOException {
         if (pkg == null || pkg.getManifest().getVersion() == null) throw new DlcSyncFailure("invalid_update", key);
         var version = pkg.getManifest().getVersion();
         String base = version.getBase(), next = version.getBaseNew(), old = version.getDlcOld(), updated = version.getDlcNew();
@@ -90,12 +103,12 @@ final class DlcSyncContent {
         if (updated == null || updated.isBlank()) updated = old;
         return new Item(key, pkg.getName(), file(key, path), List.of(), null, Map.of(), pkg.getManifest().getChangelog(), new Update(base, old, next, updated, version.getPlatform()));
     }
-    private Map<String, String> localized(JsonObject object, String category) {
-        JsonObject values = DlcDcConfigIO.getObjectIgnoreCase(object, category);
+    private Map<String, String> localized(DcObject object, String category) {
+        DcObject values = DlcDcConfigIO.getObjectIgnoreCase(object, category);
         Map<String, String> result = new LinkedHashMap<>();
         if (values != null) for (var value : values.entrySet()) {
             String language = DlcDcConfigIO.normalizeLangKey(value.getKey());
-            if (language != null && value.getValue().isJsonPrimitive() && value.getValue().getAsJsonPrimitive().isString()) result.put(language, value.getValue().getAsString());
+            if (language != null && value.getValue() instanceof DcString) result.put(language, value.getValue().asString());
         }
         return result;
     }

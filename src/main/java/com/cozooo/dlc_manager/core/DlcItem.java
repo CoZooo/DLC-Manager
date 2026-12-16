@@ -1,9 +1,9 @@
 package com.cozooo.dlc_manager.core;
 
+import com.cozooo.dclanguage.DcObject;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
-import com.google.gson.JsonObject;
 
 public class DlcItem {
     private final String id;
@@ -30,7 +30,7 @@ public class DlcItem {
     private Path groupDirectory;
     private java.util.List<String> collectionIncludeIdentifiers = java.util.List.of();
     private java.util.List<DlcItem> collectionIncludedItems = java.util.List.of();
-    private java.util.List<JsonObject> collectionRemoteEntries = java.util.List.of();
+    private java.util.List<DcObject> collectionRemoteEntries = java.util.List.of();
     private boolean includedHidden;
     private boolean dirty;
 
@@ -114,8 +114,8 @@ public class DlcItem {
     public void setCollectionIncludeIdentifiers(java.util.List<String> value) { collectionIncludeIdentifiers = value == null ? java.util.List.of() : value; }
     public java.util.List<DlcItem> getCollectionIncludedItems() { return collectionIncludedItems; }
     public void setCollectionIncludedItems(java.util.List<DlcItem> value) { collectionIncludedItems = value == null ? java.util.List.of() : value; }
-    public java.util.List<JsonObject> getCollectionRemoteEntries() { return collectionRemoteEntries; }
-    public void setCollectionRemoteEntries(java.util.List<JsonObject> value) { collectionRemoteEntries = value == null ? java.util.List.of() : value; }
+    public java.util.List<DcObject> getCollectionRemoteEntries() { return collectionRemoteEntries; }
+    public void setCollectionRemoteEntries(java.util.List<DcObject> value) { collectionRemoteEntries = value == null ? java.util.List.of() : value; }
     public boolean isIncludedHidden() { return includedHidden; }
     public void setIncludedHidden(boolean value) { includedHidden = value; }
 

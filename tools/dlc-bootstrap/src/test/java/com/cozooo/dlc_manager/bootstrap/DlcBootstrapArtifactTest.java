@@ -109,6 +109,7 @@ class DlcBootstrapArtifactTest {
                 boolean dcLanguageFound = false;
                 while ((entry = runtimeJar.getNextJarEntry()) != null) {
                     assertFalse(entry.getName().startsWith("kotlin/"));
+                    assertFalse(entry.getName().startsWith("kotlinx/"));
                     assertFalse(entry.getName().startsWith("com/cozooo/dlc_bootstrap/internal/kotlin/"));
                     assertFalse(entry.getName().startsWith("com/cozooo/dclanguage/"));
                     assertFalse(entry.getName().startsWith("jetbrains/mps/"));
@@ -197,6 +198,7 @@ class DlcBootstrapArtifactTest {
             var runtimeField = runtimeBridge.getDeclaredField("runtime");
             runtimeField.setAccessible(true);
             ClassLoader privateRuntime = (ClassLoader) runtimeField.get(null);
+            assertTimeoutPreemptively(java.time.Duration.ofSeconds(15), () -> verifyManifestDownloads(privateRuntime));
             verifyProgressBridge(privateRuntime, serviceType, environmentType, environment);
             launchTarget.set("forgeclient");
             serviceType.getMethod("initialize", environmentType).invoke(service, environment);
@@ -206,7 +208,7 @@ class DlcBootstrapArtifactTest {
             assertSame(privateRuntime, dcDocuments.getClassLoader());
             Object parsed = dcDocuments.getMethod("readText", String.class).invoke(null, "[basic]\nidentifier = \"isolated\"\n");
             assertEquals("isolated", parsed.getClass().getMethod("getString", String.class, String.class).invoke(parsed, "basic", "identifier"));
-            assertSame(privateRuntime, parsed.getClass().getMethod("toJson").invoke(parsed).getClass().getClassLoader());
+            assertSame(privateRuntime, parsed.getClass().getMethod("toObject").invoke(parsed).getClass().getClassLoader());
             Class<?> catalogType = privateRuntime.loadClass("com.cozooo.dlc_bootstrap.internal.dclanguage.DcSchemaCatalog");
             Object catalog = catalogType.getMethod("loadDefault").invoke(null);
             assertTrue(((java.util.List<?>) catalogType.getMethod("profiles").invoke(catalog)).isEmpty());
@@ -244,6 +246,24 @@ class DlcBootstrapArtifactTest {
             System.clearProperty(DlcDistributionPaths.PAYLOAD_PROPERTY);
             System.clearProperty(DlcDistributionPaths.DISTRIBUTION_PROPERTY);
         }
+    }
+
+    private void verifyManifestDownloads(ClassLoader runtime) throws Exception {
+        String prefix = "com.cozooo.dlc_bootstrap.internal.client.";
+        Path index = Files.writeString(game.resolve("modrinth.index.json"),
+            "{\"formatVersion\":1,\"game\":\"minecraft\",\"files\":[]}");
+        Class<?> manifest = runtime.loadClass(prefix + "pack.DlcPackModrinthManifest");
+        assertEquals(java.util.List.of(), manifest.getMethod("read", Path.class).invoke(null, index));
+
+        Class<?> service = runtime.loadClass(prefix + "download.DlcSharedService");
+        Class<?> downloader = runtime.loadClass(service.getName() + "$EntryDownloader");
+        Object fake = Proxy.newProxyInstance(runtime, new Class<?>[]{downloader}, (proxy, method, args) -> args[0]);
+        Object batch = service.getMethod("downloadAll", java.util.List.class,
+            runtime.loadClass(service.getName() + "$BatchProgressListener"),
+            runtime.loadClass(service.getName() + "$CancelChecker"),
+            runtime.loadClass(service.getName() + "$SourceSwitchChecker"), downloader)
+            .invoke(null, java.util.List.of("a.jar", "b.jar"), null, null, null, fake);
+        assertEquals(2, batch.getClass().getField("success").getInt(batch));
     }
 
     private void verifyProgressBridge(ClassLoader runtime, Class<?> serviceType, Class<?> environmentType, Object environment) throws Exception {

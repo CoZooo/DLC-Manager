@@ -13,9 +13,9 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 import com.sun.net.httpserver.HttpServer;
 import java.net.InetSocketAddress;
+import com.cozooo.dclanguage.DcObject;
 import com.cozooo.dlc_manager.platform.PlatformServices;
 import com.cozooo.dlc_manager.test.TestPlatformProvider;
-import com.google.gson.JsonObject;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -132,16 +132,16 @@ class DlcResourceLifecycleTest {
         install();
         assertEquals("original", Files.readString(target));
         assertFalse(Files.exists(source));
-        JsonObject history = DlcDcConfigIO.read(root.resolve("tmp/required/history.dc"), DlcDcConfigIO.Layout.GENERIC);
-        assertEquals(3, history.getAsJsonObject("backups").size());
-        for (var value : history.getAsJsonObject("backups").asMap().values()) {
-            var backup = value.getAsJsonObject();
-            assertTrue(backup.get("old").getAsBoolean());
-            assertTrue(backup.get("path").getAsString().endsWith(".old"));
-            assertTrue(Files.exists(root.resolve(backup.get("path").getAsString())));
+        DcObject history = DlcDcConfigIO.read(root.resolve("tmp/required/history.dc"), DlcDcConfigIO.Layout.GENERIC);
+        assertEquals(3, history.getObject("backups").size());
+        for (var value : history.getObject("backups").asMap().values()) {
+            var backup = value.asObject();
+            assertTrue(backup.get("old").asBoolean());
+            assertTrue(backup.get("path").asString().endsWith(".old"));
+            assertTrue(Files.exists(root.resolve(backup.get("path").asString())));
         }
-        var recorded = history.getAsJsonObject("resources").asMap().values().iterator().next().getAsJsonObject();
-        assertEquals("removed", recorded.get("status").getAsString());
+        var recorded = history.getObject("resources").asMap().values().iterator().next().asObject();
+        assertEquals("removed", recorded.get("status").asString());
         install();
         assertEquals("original", Files.readString(target));
     }
@@ -170,9 +170,9 @@ class DlcResourceLifecycleTest {
         item.setEnabled(false);
         DlcApplier.apply(List.of(item), DlcApplyMode.RESTART_ONLY);
         assertEquals("first", Files.readString(target));
-        JsonObject history = DlcDcConfigIO.read(root.resolve("tmp/dlc/history.dc"), DlcDcConfigIO.Layout.GENERIC);
-        assertEquals(2, history.getAsJsonObject("backups").size());
-        assertTrue(history.getAsJsonObject("backups").asMap().values().stream().allMatch(value -> value.getAsJsonObject().get("old").getAsBoolean()));
+        DcObject history = DlcDcConfigIO.read(root.resolve("tmp/dlc/history.dc"), DlcDcConfigIO.Layout.GENERIC);
+        assertEquals(2, history.getObject("backups").size());
+        assertTrue(history.getObject("backups").asMap().values().stream().allMatch(value -> value.asObject().get("old").asBoolean()));
         item.setEnabled(true);
         DlcApplier.apply(List.of(item), DlcApplyMode.RESTART_ONLY);
         item.setEnabled(false);
@@ -282,14 +282,14 @@ class DlcResourceLifecycleTest {
             DlcResourceHistory.replace(source, target);
         }
         DlcResourceHistory.complete(root, "required", key);
-        JsonObject history = DlcDcConfigIO.read(root.resolve("tmp/required/history.dc"), DlcDcConfigIO.Layout.GENERIC);
-        JsonObject backup = history.getAsJsonObject("backups").asMap().values().stream().map(value -> value.getAsJsonObject()).filter(value -> value.get("target").getAsString().equals(DlcResourceHistory.relativePath(second))).findFirst().orElseThrow();
-        write(root.resolve(backup.get("path").getAsString()), "corrupt");
+        DcObject history = DlcDcConfigIO.read(root.resolve("tmp/required/history.dc"), DlcDcConfigIO.Layout.GENERIC);
+        DcObject backup = history.getObject("backups").asMap().values().stream().map(value -> value.asObject()).filter(value -> value.get("target").asString().equals(DlcResourceHistory.relativePath(second))).findFirst().orElseThrow();
+        write(root.resolve(backup.get("path").asString()), "corrupt");
         assertThrows(IOException.class, () -> DlcResourceHistory.restore(root, "required", key, true));
         assertEquals("installed", Files.readString(first));
         assertEquals("installed", Files.readString(second));
         history = DlcDcConfigIO.read(root.resolve("tmp/required/history.dc"), DlcDcConfigIO.Layout.GENERIC);
-        assertTrue(history.getAsJsonObject("resources").getAsJsonObject(key).get("active").getAsBoolean());
+        assertTrue(history.getObject("resources").getObject(key).get("active").asBoolean());
     }
 
     @Test void serverRequiredListsUseHashesAndRecoverDeletedConfigurations() throws Exception {
@@ -314,10 +314,10 @@ class DlcResourceLifecycleTest {
         write(game.resolve("mods/a.jar"), "one");
         write(game.resolve("mods/b.jar"), "wrong");
         DlcStateConfig.load();
-        JsonObject first = DlcDcConfigIO.read(game.resolve("first/tmp/state.dc"), DlcDcConfigIO.Layout.GENERIC);
-        JsonObject second = DlcDcConfigIO.read(game.resolve("second/tmp/state.dc"), DlcDcConfigIO.Layout.GENERIC);
-        assertEquals(1, first.getAsJsonObject("DLC").size());
-        assertEquals(1, second.getAsJsonObject("DLC").size());
+        DcObject first = DlcDcConfigIO.read(game.resolve("first/tmp/state.dc"), DlcDcConfigIO.Layout.GENERIC);
+        DcObject second = DlcDcConfigIO.read(game.resolve("second/tmp/state.dc"), DlcDcConfigIO.Layout.GENERIC);
+        assertEquals(1, first.getObject("DLC").size());
+        assertEquals(1, second.getObject("DLC").size());
         assertTrue(DlcStateConfig.getState("mod:first|a.jar").enabled);
         assertFalse(DlcStateConfig.getState("mod:second|b.jar").enabled);
     }
@@ -430,18 +430,18 @@ class DlcResourceLifecycleTest {
         assertEquals("original", Files.readString(target));
     }
 
-    private JsonObject history(String kind) throws IOException {
-        JsonObject data = DlcDcConfigIO.read(root.resolve("tmp/" + kind + "/history.dc"), DlcDcConfigIO.Layout.GENERIC);
+    private DcObject history(String kind) throws IOException {
+        DcObject data = DlcDcConfigIO.read(root.resolve("tmp/" + kind + "/history.dc"), DlcDcConfigIO.Layout.GENERIC);
         assertNotNull(data);
-        for (var value : data.getAsJsonObject("resources").asMap().values()) {
-            JsonObject resource = value.getAsJsonObject();
-            for (String field : List.of("config", "source")) assertFalse(Path.of(resource.get(field).getAsString()).isAbsolute());
-            for (var download : resource.getAsJsonArray("downloads")) assertFalse(Path.of(download.getAsString()).isAbsolute());
-            for (var target : resource.getAsJsonObject("targets").asMap().values()) assertFalse(Path.of(target.getAsJsonObject().get("path").getAsString()).isAbsolute());
+        for (var value : data.getObject("resources").asMap().values()) {
+            DcObject resource = value.asObject();
+            for (String field : List.of("config", "source")) assertFalse(Path.of(resource.get(field).asString()).isAbsolute());
+            for (var download : resource.getArray("downloads")) assertFalse(Path.of(download.asString()).isAbsolute());
+            for (var target : resource.getObject("targets").asMap().values()) assertFalse(Path.of(target.asObject().get("path").asString()).isAbsolute());
         }
-        for (var value : data.getAsJsonObject("backups").asMap().values()) {
-            JsonObject backup = value.getAsJsonObject();
-            for (String field : List.of("target", "path")) assertFalse(Path.of(backup.get(field).getAsString()).isAbsolute());
+        for (var value : data.getObject("backups").asMap().values()) {
+            DcObject backup = value.asObject();
+            for (String field : List.of("target", "path")) assertFalse(Path.of(backup.get(field).asString()).isAbsolute());
         }
         assertFalse(data.toString().contains(game.toString()));
         return data;
@@ -458,9 +458,9 @@ class DlcResourceLifecycleTest {
         write(required, "required-second");
         install();
         String key = com.cozooo.dlc_manager.client.required.DlcRequiredLoader.load(root).get(0).getHistoryKey();
-        JsonObject before = history("required");
-        assertEquals("DLC/required/required.dc", before.getAsJsonObject("resources").getAsJsonObject(key).get("config").getAsString());
-        assertEquals("mods/required.jar", before.getAsJsonObject("resources").getAsJsonObject(key).getAsJsonObject("targets").asMap().values().iterator().next().getAsJsonObject().get("path").getAsString());
+        DcObject before = history("required");
+        assertEquals("DLC/required/required.dc", before.getObject("resources").getObject(key).get("config").asString());
+        assertEquals("mods/required.jar", before.getObject("resources").getObject(key).getObject("targets").asMap().values().iterator().next().asObject().get("path").asString());
         DlcItem item = mod(write(root.resolve("main.jar"), "dlc-first"));
         write(game.resolve("mods/main.jar"), "dlc-original");
         item.setEnabled(true);
@@ -476,10 +476,10 @@ class DlcResourceLifecycleTest {
         PlatformServices.setProvider(new TestPlatformProvider(game, game.resolve("config")));
         assertEquals(key, com.cozooo.dlc_manager.client.required.DlcRequiredLoader.load(root).get(0).getHistoryKey());
         install();
-        JsonObject after = history("required");
-        assertEquals(before.getAsJsonObject("resources").keySet(), after.getAsJsonObject("resources").keySet());
-        assertEquals(2, after.getAsJsonObject("backups").size());
-        assertEquals(1, after.getAsJsonObject("resources").getAsJsonObject(key).getAsJsonObject("targets").size());
+        DcObject after = history("required");
+        assertEquals(before.getObject("resources").keySet(), after.getObject("resources").keySet());
+        assertEquals(2, after.getObject("backups").size());
+        assertEquals(1, after.getObject("resources").getObject(key).getObject("targets").size());
         assertEquals("required-second", Files.readString(game.resolve("mods/required.jar")));
         DlcStateConfig.load();
         assertTrue(DlcStateConfig.getState(dlcId).enabled);
@@ -494,11 +494,11 @@ class DlcResourceLifecycleTest {
         DlcApplier.apply(List.of(item), DlcApplyMode.RESTART_ONLY);
         assertEquals("dlc-first", Files.readString(game.resolve("mods/main.jar")));
         for (String kind : List.of("required", "dlc")) {
-            JsonObject data = history(kind);
-            for (var value : data.getAsJsonObject("backups").asMap().values()) {
-                JsonObject backup = value.getAsJsonObject();
-                assertTrue(backup.get("old").getAsBoolean());
-                assertTrue(Files.exists(root.resolve(backup.get("path").getAsString())));
+            DcObject data = history(kind);
+            for (var value : data.getObject("backups").asMap().values()) {
+                DcObject backup = value.asObject();
+                assertTrue(backup.get("old").asBoolean());
+                assertTrue(Files.exists(root.resolve(backup.get("path").asString())));
             }
         }
     }
@@ -515,16 +515,16 @@ class DlcResourceLifecycleTest {
         DlcResourceHistory.prepare(root, "required", key, "main", config, source, target, true);
         DlcResourceHistory.replace(source, target);
         DlcResourceHistory.complete(root, "required", key);
-        JsonObject externalHistory = DlcDcConfigIO.read(root.resolve("tmp/required/history.dc"), DlcDcConfigIO.Layout.GENERIC);
-        JsonObject record = externalHistory.getAsJsonObject("resources").getAsJsonObject(key);
-        assertEquals("../external/DLC/required/main.dc", record.get("config").getAsString());
-        assertEquals("../external/DLC/downloaded/required/main.jar", record.get("source").getAsString());
-        assertEquals("../shared/main.jar", record.getAsJsonObject("targets").asMap().values().iterator().next().getAsJsonObject().get("path").getAsString());
+        DcObject externalHistory = DlcDcConfigIO.read(root.resolve("tmp/required/history.dc"), DlcDcConfigIO.Layout.GENERIC);
+        DcObject record = externalHistory.getObject("resources").getObject(key);
+        assertEquals("../external/DLC/required/main.dc", record.get("config").asString());
+        assertEquals("../external/DLC/downloaded/required/main.jar", record.get("source").asString());
+        assertEquals("../shared/main.jar", record.getObject("targets").asMap().values().iterator().next().asObject().get("path").asString());
         Files.delete(config);
         DlcResourceHistory.reconcileRequired(root, java.util.Set.of());
         assertEquals("original", Files.readString(target));
         assertFalse(Files.exists(source));
-        JsonObject finalHistory = DlcDcConfigIO.read(root.resolve("tmp/required/history.dc"), DlcDcConfigIO.Layout.GENERIC);
+        DcObject finalHistory = DlcDcConfigIO.read(root.resolve("tmp/required/history.dc"), DlcDcConfigIO.Layout.GENERIC);
         assertFalse(finalHistory.toString().contains(workspace.toString()));
     }
 }

@@ -61,15 +61,12 @@ public final class DlcPlatformServicesProvider implements DlcPlatformServices.Pr
             if (Platform.isFabric()) {
                 return "Fabric";
             }
-            //? if >=1.21.1 {
-            /*if (Platform.getOptionalMod("neoforge").isPresent()) {
+            if (Platform.isModLoaded("neoforge")) {
                 return "NeoForge";
             }
-            *///?} else {
-            if (Platform.isForge()) {
+            if (Platform.isModLoaded("forge")) {
                 return "Forge";
             }
-            //?}
         } catch (Throwable ignored) {
         }
         return "";

@@ -1,18 +1,13 @@
 package com.cozooo.dlc_manager.core
 
 import java.util.ArrayDeque
-import java.util.Collections
-import java.util.HashMap
-import java.util.HashSet
-import java.util.LinkedHashMap
-import java.util.LinkedHashSet
 
 object DlcRuntimeState {
-    private val pendingRestart: MutableSet<String> = HashSet()
-    private val pendingReload: MutableSet<String> = HashSet()
-    private val baselineEnabled: MutableMap<String, Boolean> = HashMap()
-    private val overrideEnabled: MutableMap<String, Boolean> = HashMap()
-    private val itemsByIdentifier: MutableMap<String, DlcItem> = HashMap()
+    private val pendingRestart: MutableSet<String> = hashSetOf()
+    private val pendingReload: MutableSet<String> = hashSetOf()
+    private val baselineEnabled: MutableMap<String, Boolean> = hashMapOf()
+    private val overrideEnabled: MutableMap<String, Boolean> = hashMapOf()
+    private val itemsByIdentifier: MutableMap<String, DlcItem> = hashMapOf()
     private val dependentsByIdentifier: MutableMap<String, MutableList<DlcItem>> = HashMap()
 
     @JvmStatic
@@ -78,14 +73,10 @@ object DlcRuntimeState {
     }
 
     @JvmStatic
-    fun getPendingRestartIds(): Set<String> {
-        return Collections.unmodifiableSet(pendingRestart)
-    }
+    fun getPendingRestartIds(): Set<String> = pendingRestart.toSet()
 
     @JvmStatic
-    fun getPendingReloadIds(): Set<String> {
-        return Collections.unmodifiableSet(pendingReload)
-    }
+    fun getPendingReloadIds(): Set<String> = pendingReload.toSet()
 
     @JvmStatic
     fun ensureBaseline(id: String?, enabled: Boolean) {

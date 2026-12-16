@@ -109,22 +109,16 @@ object DlcConfigClient {
         DOWNLOAD_MIRROR_MODE,
     )
 
-    @JvmStatic
     fun getPathConfigs(): List<DlcConfigValue> = PATH_CONFIGS
 
-    @JvmStatic
     fun getUiConfigs(): List<DlcConfigValue> = UI_CONFIGS
 
-    @JvmStatic
     fun getModpackConfigs(): List<DlcConfigValue> = MODPACK_CONFIGS
 
-    @JvmStatic
     fun getServerConfigs(): List<DlcConfigValue> = SERVER_CONFIGS
 
-    @JvmStatic
     fun getDownloadConfigs(): List<DlcConfigValue> = DOWNLOAD_CONFIGS
 
-    @JvmStatic
     fun syncFromConfig() {
         DLC_ROOT.setValueFromString(DlcConfig.getDlcRootRaw())
         TACZ_ROOT.setValueFromString(DlcConfig.getTaczRootRaw())
@@ -176,7 +170,6 @@ object DlcConfigClient {
         DOWNLOAD_MIRROR_MODE.setValueFromString(DlcConfig.getDownloadMirrorMode())
     }
 
-    @JvmStatic
     fun applyToConfig() {
         DlcConfig.setDlcRoot(DLC_ROOT.stringValue)
         DlcConfig.setTaczRoot(TACZ_ROOT.stringValue)

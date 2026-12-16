@@ -3,16 +3,15 @@ package com.cozooo.dlc_manager.client.screen
 import com.sighs.apricityui.init.Element
 import net.minecraft.client.gui.screens.Screen
 import net.minecraft.network.chat.Component
-import java.util.function.BooleanSupplier
-import java.util.function.DoubleSupplier
+import kotlin.math.roundToInt
 
 abstract class DlcRemotePageScreen(page: DlcUiPage, parent: Screen?, title: Component) : DlcPageScreen(page, parent, title) {
     protected constructor(parent: Screen?, title: Component) : this(DlcUiPage.PAGE, parent, title)
-    private val selections = mutableListOf<Runnable>()
+    private val selections = mutableListOf<() -> Unit>()
     private var downloadList: Element? = null
     private var scrollTop = 0.0
 
-    protected fun remoteList(selected: BooleanSupplier, enabled: BooleanSupplier, selectAll: Runnable): Element {
+    protected fun remoteList(selected: () -> Boolean, enabled: () -> Boolean, selectAll: () -> Unit): Element {
         content.parentElement.setAttribute("class", "page-shell remote-page")
         content.setAttribute("class", "remote-content")
         selections.clear()
@@ -22,15 +21,15 @@ abstract class DlcRemotePageScreen(page: DlcUiPage, parent: Screen?, title: Comp
         return node(content, "div", "remote-list").also { downloadList = it }
     }
 
-    protected fun remoteRow(list: Element, name: String, selected: BooleanSupplier, enabled: BooleanSupplier, change: Runnable): Element {
+    protected fun remoteRow(list: Element, name: String, selected: () -> Boolean, enabled: () -> Boolean, change: () -> Unit): Element {
         val row = node(list, "div", "remote-row")
         selection(row, name, selected, enabled, change)
         return row
     }
 
-    private fun selection(parent: Element, name: String, selected: BooleanSupplier, enabled: BooleanSupplier, change: Runnable) {
+    private fun selection(parent: Element, name: String, selected: () -> Boolean, enabled: () -> Boolean, change: () -> Unit) {
         val button = action(parent, "") {
-            if (enabled.asBoolean) { change.run(); updateRemoteSelections() }
+            if (enabled()) { change(); updateRemoteSelections() }
         }
         val element = button.getElement()
         element.setAttribute("class", "button remote-selection")
@@ -41,17 +40,17 @@ abstract class DlcRemotePageScreen(page: DlcUiPage, parent: Screen?, title: Comp
         box.setInnerHTML("""<svg class="remote-checkmark" viewBox="0 0 16 16"><path d="M3 8 L6.5 11.5 L13 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path></svg>""")
         rich(node(element, "span", "remote-name"), com.cozooo.dlc_manager.client.core.DlcTextFormatter.parse(name))
         var previous: Boolean? = null
-        val sync = Runnable {
-            val checked = selected.asBoolean
+        val sync: () -> Unit = {
+            val checked = selected()
             if (previous != checked) {
                 previous = checked
                 element.setAttribute("class", "button remote-selection" + if (checked) " checked" else "")
                 element.setAttribute("aria-checked", checked.toString())
             }
-            button.setEnabled(enabled.asBoolean)
+            button.setEnabled(enabled())
         }
         selections.add(sync)
-        sync.run()
+        sync()
     }
 
     protected fun remoteTip(owner: Element, name: String, tips: Map<String, String>?) {
@@ -60,16 +59,16 @@ abstract class DlcRemotePageScreen(page: DlcUiPage, parent: Screen?, title: Comp
         tip(owner) { DlcUiTooltip.Content(name, description, emptyList(), "") }
     }
 
-    protected fun updateRemoteSelections() { selections.forEach { it.run() } }
+    protected fun updateRemoteSelections() { selections.forEach { it() } }
 
     protected fun remoteStatus(): Element {
         downloadList?.setScrollTop(scrollTop)
         return node(content, "div", "remote-status")
     }
 
-    protected fun remoteProgress(parent: Element, value: DoubleSupplier) {
+    protected fun remoteProgress(parent: Element, value: () -> Double) {
         val meter = node(parent, "div", "remote-progress")
-        progress(meter, value)
-        live(meter, { "${Math.round(value.asDouble.coerceIn(0.0, 1.0) * 100)}%" }, "remote-percent")
+        progress(meter) { value() }
+        live(meter, { "${(value().coerceIn(0.0, 1.0) * 100).roundToInt()}%" }, "remote-percent")
     }
 }

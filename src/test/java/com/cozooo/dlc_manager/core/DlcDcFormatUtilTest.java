@@ -1,7 +1,9 @@
 package com.cozooo.dlc_manager.core;
 
-import com.google.gson.JsonArray;
-import com.google.gson.JsonObject;
+import com.cozooo.dclanguage.DcArray;
+import com.cozooo.dclanguage.DcDocument;
+import com.cozooo.dclanguage.DcDocuments;
+import com.cozooo.dclanguage.DcObject;
 import org.junit.jupiter.api.Test;
 
 import java.nio.file.Files;
@@ -32,7 +34,7 @@ class DlcDcFormatUtilTest {
 
     @Test
     void readGenericTextParsesScalarsNestedSectionsAndDottedSections() {
-        JsonObject object = DlcDcFormatUtil.readGenericText("""
+        DcObject object = DlcDcFormatUtil.readGenericText("""
             name = "Example"
             enabled = true
             count = 3
@@ -45,23 +47,23 @@ class DlcDcFormatUtilTest {
             """);
 
         assertNotNull(object);
-        assertEquals("Example", object.get("name").getAsString());
-        assertTrue(object.get("enabled").getAsBoolean());
-        assertEquals(3, object.get("count").getAsInt());
-        assertEquals("127.0.0.1", object.getAsJsonObject("server").get("host").getAsString());
-        assertEquals(2, object.getAsJsonObject("client").getAsJsonObject("ui").get("scale").getAsInt());
+        assertEquals("Example", object.get("name").asString());
+        assertTrue(object.get("enabled").asBoolean());
+        assertEquals(3, object.get("count").asInt());
+        assertEquals("127.0.0.1", object.getObject("server").get("host").asString());
+        assertEquals(2, object.getObject("client").getObject("ui").get("scale").asInt());
     }
 
     @Test
     void writeGenericFormatsVerticalPresetArrays() {
-        JsonObject object = new JsonObject();
-        JsonArray enable = new JsonArray();
+        DcObject object = new DcObject();
+        DcArray enable = new DcArray();
         enable.add("mods/a.jar");
         enable.add("config/a.toml");
-        object.add("enable", enable);
-        JsonArray conflicts = new JsonArray();
+        object.put("enable", enable);
+        DcArray conflicts = new DcArray();
         conflicts.add("mods/b.jar");
-        object.add("conflicts", conflicts);
+        object.put("conflicts", conflicts);
 
         String written = DlcDcFormatUtil.writeGeneric(object);
 
@@ -72,7 +74,7 @@ class DlcDcFormatUtilTest {
 
     @Test
     void readGenericTextSupportsMultilineStringsAndComments() {
-        JsonObject object = DlcDcFormatUtil.readGenericText("""
+        DcObject object = DlcDcFormatUtil.readGenericText("""
             title = "Visible" # ignored comment
             body = \"\"\"
             line1
@@ -80,8 +82,17 @@ class DlcDcFormatUtilTest {
             """);
 
         assertNotNull(object);
-        assertEquals("Visible", object.get("title").getAsString());
-        assertEquals("\nline1\nline2", object.get("body").getAsString());
+        assertEquals("Visible", object.get("title").asString());
+        assertEquals("\nline1\nline2", object.get("body").asString());
+    }
+
+    @Test
+    void renameKeyPreservesCommentsAndFormatting() throws Exception {
+        String source = "# ui settings\n[ui]\n# show on first launch\nShowOnFirstRun = true # keep inline\nWaitingTime = 5\n";
+        DcDocument document = DcDocuments.readText(source);
+        assertTrue(document.renameKey("ui", "ShowOnFirstRun", "showOnFirstRun"));
+        String updated = document.toText();
+        assertEquals(source.replace("ShowOnFirstRun", "showOnFirstRun"), updated);
     }
 
     @Test
@@ -115,24 +126,24 @@ class DlcDcFormatUtilTest {
         Path path = Files.createTempFile("dc-format-util-test", ".dc");
         Files.writeString(path, source);
 
-        JsonObject structured = DlcDcFormatUtil.read(path);
+        DcObject structured = DlcDcFormatUtil.read(path);
 
         assertNotNull(structured);
-        JsonObject dependencies = structured.getAsJsonObject("dependencies");
+        DcObject dependencies = structured.getObject("dependencies");
         assertNotNull(dependencies);
-        assertEquals("legacy_dep", dependencies.get("legacy_dep").getAsString());
-        assertEquals("identifier_dep", dependencies.get("identifier_dep").getAsString());
-        assertEquals("mods/path-dep.jar", dependencies.get("mods/path-dep.jar").getAsString());
-        assertEquals("mod1", dependencies.getAsJsonObject("mod1").get("identifier").getAsString());
-        JsonObject conflicts = structured.getAsJsonObject("conflicts");
-        assertEquals("legacy_conflict", conflicts.get("legacy_conflict").getAsString());
-        assertEquals("identifier_conflict", conflicts.get("identifier_conflict").getAsString());
+        assertEquals("legacy_dep", dependencies.get("legacy_dep").asString());
+        assertEquals("identifier_dep", dependencies.get("identifier_dep").asString());
+        assertEquals("mods/path-dep.jar", dependencies.get("mods/path-dep.jar").asString());
+        assertEquals("mod1", dependencies.getObject("mod1").get("identifier").asString());
+        DcObject conflicts = structured.getObject("conflicts");
+        assertEquals("legacy_conflict", conflicts.get("legacy_conflict").asString());
+        assertEquals("identifier_conflict", conflicts.get("identifier_conflict").asString());
 
         String written = DlcDcFormatUtil.write(structured);
         assertFalse(written.contains("dependencies ="));
         assertFalse(written.contains("conflicts ="));
         assertTrue(written.contains("[dependencies]"));
-        assertTrue(DlcDcFormatUtil.readGenericText(written).getAsJsonObject("dependencies").has("identifier_dep"));
+        assertTrue(DlcDcFormatUtil.readGenericText(written).getObject("dependencies").has("identifier_dep"));
         assertTrue(written.contains("[dependencies.mod1]"));
         assertTrue(written.contains("[conflicts]"));
     }

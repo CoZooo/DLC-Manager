@@ -1,8 +1,8 @@
 package com.cozooo.dlc_manager.core;
 
+import com.cozooo.dclanguage.DcArray;
+import com.cozooo.dclanguage.DcObject;
 import com.cozooo.dlc_manager.platform.PlatformServices;
-import com.google.gson.JsonArray;
-import com.google.gson.JsonObject;
 import com.cozooo.dlc_manager.test.TestPlatformProvider;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -157,13 +157,13 @@ class DlcApplierTest {
         item.setEnabled(true);
         DlcApplier.apply(List.of(item), DlcApplyMode.RESTART_ONLY);
 
-        JsonObject data = DlcDcConfigIO.read(dlcRoot.resolve("tmp").resolve("dlc").resolve("history.dc"), DlcDcConfigIO.Layout.GENERIC);
-        JsonObject resource = data.getAsJsonObject("resources").getAsJsonObject(DlcResourceHistory.key("unknown:recorded", "dlc"));
+        DcObject data = DlcDcConfigIO.read(dlcRoot.resolve("tmp").resolve("dlc").resolve("history.dc"), DlcDcConfigIO.Layout.GENERIC);
+        DcObject resource = data.getObject("resources").getObject(DlcResourceHistory.key("unknown:recorded", "dlc"));
         assertTrue(resource != null);
-        JsonArray created = resource.getAsJsonArray("createdDirs");
+        DcArray created = resource.getArray("createdDirs");
         assertTrue(created != null);
         List<String> directories = new java.util.ArrayList<>();
-        for (var value : created) directories.add(value.getAsString());
+        for (var value : created) directories.add(value.asString());
         assertEquals(List.of("config", "config/recorded", "config/recorded/inner"), directories);
 
         item.setEnabled(false);

@@ -34,7 +34,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -427,20 +426,10 @@ public class DlcPackManagerScreen extends DlcPackPageScreen {
         setBusy(true, DlcTextCompat.translatable("dlc_manager.pack.importing"), BusyOperation.IMPORT);
         updateOperationProgress(DlcTextCompat.translatable("dlc_manager.pack.importing"), -1f);
         new Thread(() -> {
-            Path copied = null;
             try {
-                checkCanceled();
-                copied = copyArchiveToPackRoot(zip);
-                checkCanceled();
-                finishBusy(DlcTextCompat.translatable("dlc_manager.pack.import_staged", copied.getFileName().toString()));
-            } catch (DlcDownloadService.DownloadCanceledException ex) {
-                if (copied != null) {
-                    try {
-                        Files.deleteIfExists(copied);
-                    } catch (IOException ignored) {
-                    }
-                }
-                finishBusy(DlcTextCompat.translatable("dlc_manager.pack.canceled"));
+                Path copied = DlcPackArchive.importArchive(zip, DlcPaths.dlcRoot().resolve("pack"), () -> cancelRequested);
+                finishBusy(copied == null ? DlcTextCompat.translatable("dlc_manager.pack.canceled")
+                    : DlcTextCompat.translatable("dlc_manager.pack.import_staged", copied.getFileName().toString()));
             } catch (Exception ex) {
                 finishBusy(DlcTextCompat.translatable("dlc_manager.pack.import_failed", ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage()));
             }
@@ -453,21 +442,6 @@ public class DlcPackManagerScreen extends DlcPackPageScreen {
             refreshEntries();
             rebuildPackWidgets();
         }
-    }
-
-    private Path copyArchiveToPackRoot(Path source) throws IOException {
-        Path packRoot = DlcPaths.dlcRoot().resolve("pack");
-        Files.createDirectories(packRoot);
-        String fileName = source.getFileName() == null ? "pack.zip" : source.getFileName().toString();
-        if (!com.cozooo.dlc_manager.client.pack.DlcPackArchive.isArchiveFileName(fileName)) {
-            fileName = fileName + ".zip";
-        }
-        Path target = packRoot.resolve(fileName);
-        if (source.toAbsolutePath().normalize().equals(target.toAbsolutePath().normalize())) {
-            return target;
-        }
-        Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING);
-        return target;
     }
 
     private void applyPendingChanges() {
@@ -938,6 +912,12 @@ public class DlcPackManagerScreen extends DlcPackPageScreen {
             status = operationStatus;
             pausedReinstallIdentifiers.clear();
             pausedReinstallIdentifiers.addAll(activeReinstallIdentifiers);
+            for (PackArchiveGroup group : archiveGroups) {
+                if (!pausedReinstallIdentifiers.contains(group.identifier)) continue;
+                PackArchiveEntry entry = effectiveApplyEntry(group);
+                pendingInstalls.put(group.identifier, entry);
+                selectedVersionByIdentifier.put(group.identifier, entry.key);
+            }
             refreshEntries();
             rebuildPackWidgets();
         });

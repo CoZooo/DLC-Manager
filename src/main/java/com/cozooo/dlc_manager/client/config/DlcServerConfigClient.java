@@ -1,7 +1,6 @@
 package com.cozooo.dlc_manager.client.config;
 
 import com.cozooo.dlc_manager.core.DlcConfig;
-import com.cozooo.dlc_manager.core.DlcDcConfigIO;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import java.util.List;
@@ -222,7 +221,7 @@ public final class DlcServerConfigClient {
         if (root == null) {
             return new JsonObject();
         }
-        JsonElement element = DlcDcConfigIO.getIgnoreCase(root, key);
+        JsonElement element = getIgnoreCase(root, key);
         if (element != null && element.isJsonObject()) {
             return element.getAsJsonObject();
         }
@@ -230,7 +229,7 @@ public final class DlcServerConfigClient {
     }
 
     private static boolean getBoolean(JsonObject obj, String key, boolean fallback) {
-        JsonElement element = DlcDcConfigIO.getIgnoreCase(obj, key);
+        JsonElement element = getIgnoreCase(obj, key);
         if (element != null && element.isJsonPrimitive()) {
             try {
                 return element.getAsBoolean();
@@ -242,7 +241,7 @@ public final class DlcServerConfigClient {
     }
 
     private static int getInt(JsonObject obj, String key, int fallback) {
-        JsonElement element = DlcDcConfigIO.getIgnoreCase(obj, key);
+        JsonElement element = getIgnoreCase(obj, key);
         if (element != null && element.isJsonPrimitive()) {
             try {
                 return element.getAsInt();
@@ -254,7 +253,7 @@ public final class DlcServerConfigClient {
     }
 
     private static String getString(JsonObject obj, String key, String fallback) {
-        JsonElement element = DlcDcConfigIO.getIgnoreCase(obj, key);
+        JsonElement element = getIgnoreCase(obj, key);
         if (element != null && element.isJsonPrimitive()) {
             try {
                 return element.getAsString();
@@ -263,6 +262,21 @@ public final class DlcServerConfigClient {
             }
         }
         return fallback;
+    }
+
+    private static JsonElement getIgnoreCase(JsonObject obj, String key) {
+        if (obj == null || key == null) {
+            return null;
+        }
+        if (obj.has(key)) {
+            return obj.get(key);
+        }
+        for (var entry : obj.entrySet()) {
+            if (key.equalsIgnoreCase(entry.getKey())) {
+                return entry.getValue();
+            }
+        }
+        return null;
     }
 
 }

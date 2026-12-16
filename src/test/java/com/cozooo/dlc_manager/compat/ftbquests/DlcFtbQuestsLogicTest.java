@@ -153,7 +153,6 @@ class DlcFtbQuestsLogicTest {
             com.cozooo.dlc_manager.core.control.DlcControlModels.DlcApplyOptions.defaults("test").withPrompt("none")
         ).isOk());
 
-        // Enable pendingMod (mod DLCs require restart so enabled=true, active=false)
         RewardExecutionResult enableMod = DlcFtbQuestsLogic.executeRewardLocally(new RewardRequest(
             RewardAction.ENABLE,
             List.of(pendingMod),
@@ -169,7 +168,6 @@ class DlcFtbQuestsLogicTest {
         assertTrue(DlcFtbQuestsLogic.isLocalClientPlayer(localPlayer, false));
         assertFalse(DlcFtbQuestsLogic.isLocalClientPlayer(localPlayer, true));
 
-        // Local player evaluation covers active, enabled, disabled for DLCs & presets
         assertTrue(DlcFtbQuestsLogic.evaluatePlayerStatus(TargetType.DLC, activePack, ExpectedState.ACTIVE, StatusScope.AUTO, localPlayer, true));
         assertTrue(DlcFtbQuestsLogic.evaluatePlayerStatus(TargetType.DLC, activePack, ExpectedState.ENABLED, StatusScope.AUTO, localPlayer, true));
         assertFalse(DlcFtbQuestsLogic.evaluatePlayerStatus(TargetType.DLC, activePack, ExpectedState.DISABLED, StatusScope.AUTO, localPlayer, true));
@@ -181,18 +179,15 @@ class DlcFtbQuestsLogicTest {
         assertFalse(DlcFtbQuestsLogic.evaluatePlayerStatus(TargetType.DLC, disabledPack, ExpectedState.ENABLED, StatusScope.AUTO, localPlayer, true));
         assertTrue(DlcFtbQuestsLogic.evaluatePlayerStatus(TargetType.DLC, disabledPack, ExpectedState.DISABLED, StatusScope.AUTO, localPlayer, true));
 
-        // Active preset matches by ID, fileName, and displayName
         assertTrue(DlcFtbQuestsLogic.evaluatePlayerStatus(TargetType.PRESET, presetActive, ExpectedState.ACTIVE, StatusScope.AUTO, localPlayer, true));
         assertTrue(DlcFtbQuestsLogic.evaluatePlayerStatus(TargetType.PRESET, "Active Preset Display", ExpectedState.ACTIVE, StatusScope.AUTO, localPlayer, true));
         assertTrue(DlcFtbQuestsLogic.evaluatePlayerStatus(TargetType.PRESET, presetActive + ".dc", ExpectedState.ENABLED, StatusScope.AUTO, localPlayer, true));
         assertTrue(DlcFtbQuestsLogic.evaluatePlayerStatus(TargetType.PRESET, presetPending, ExpectedState.DISABLED, StatusScope.AUTO, localPlayer, true));
 
-        // Remote multiplayer player without snapshot yet: CLIENT fails, SERVER reads server local state
         UUID remotePlayer = UUID.fromString("00000000-0000-0000-0000-000000000099");
         assertFalse(DlcFtbQuestsLogic.evaluatePlayerStatus(TargetType.DLC, activePack, ExpectedState.ACTIVE, StatusScope.CLIENT, remotePlayer, false));
         assertTrue(DlcFtbQuestsLogic.evaluatePlayerStatus(TargetType.DLC, activePack, ExpectedState.ACTIVE, StatusScope.SERVER, remotePlayer, false));
 
-        // Remote player with snapshot: AUTO uses client snapshot first when known on client, and falls back to server for server-only DLCs
         ClientDlcSnapshot remoteSnapshot = new ClientDlcSnapshot(
             Set.of("client/item.zip"),
             Set.of("client_only_dlc", activePack),
@@ -214,7 +209,6 @@ class DlcFtbQuestsLogicTest {
         DlcFtbQuestsLogic.removeSnapshot(remotePlayer);
         assertFalse(DlcFtbQuestsLogic.evaluatePlayerStatus(TargetType.DLC, "client_only_dlc", ExpectedState.ACTIVE, StatusScope.CLIENT, remotePlayer, false));
 
-        // Click behavior: open DLC UI only when enabled AND not already satisfied on the local client
         assertFalse(DlcFtbQuestsLogic.shouldOpenUiOnTaskClick(TargetType.DLC, disabledPack, ExpectedState.ACTIVE, StatusScope.AUTO, false, true));
         assertFalse(DlcFtbQuestsLogic.shouldOpenUiOnTaskClick(TargetType.DLC, activePack, ExpectedState.ACTIVE, StatusScope.AUTO, true, true));
         assertTrue(DlcFtbQuestsLogic.shouldOpenUiOnTaskClick(TargetType.DLC, disabledPack, ExpectedState.ACTIVE, StatusScope.AUTO, true, true));

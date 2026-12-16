@@ -19,16 +19,13 @@ import com.cozooo.dlc_manager.core.DlcDcFormatUtil;
 import com.cozooo.dlc_manager.core.DlcConfig;
 import com.cozooo.dlc_manager.core.DlcTooltipLoader;
 import com.cozooo.dlc_manager.core.DlcType;
+import com.cozooo.dclanguage.DcArray;
+import com.cozooo.dclanguage.DcBoolean;
+import com.cozooo.dclanguage.DcObject;
+import com.cozooo.dclanguage.DcString;
+import com.cozooo.dclanguage.DcValue;
 import com.cozooo.dlc_manager.core.DlcDcConfigIO;
 import com.cozooo.dlc_manager.platform.PlatformServices;
-import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
-import com.google.gson.JsonArray;
-import com.google.gson.JsonElement;
-import com.google.gson.JsonObject;
-import com.google.gson.JsonPrimitive;
-import com.google.gson.JsonSyntaxException;
-import com.google.gson.stream.JsonReader;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -50,8 +47,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 public final class DlcServerDownloadService {
-    private static final Gson PRETTY_GSON = new GsonBuilder().setPrettyPrinting().create();
-
     private DlcServerDownloadService() {
     }
 
@@ -77,7 +72,6 @@ public final class DlcServerDownloadService {
     private static RemoteDownloadSession remoteSession;
     private static final Object REQUIRED_LOCK = new Object();
     private static RequiredDownloadSession requiredSession;
-    private static volatile boolean requiredCancelRequested;
 
     private static void consoleInfo(String message) {
         System.out.println(message);
@@ -350,7 +344,8 @@ public final class DlcServerDownloadService {
                     markDone(item, true, null);
                     return;
                 }
-                String fileName = downloadRequiredEntryWithProgress(item.entry, (downloaded, total) -> updateProgress(item, downloaded, total));
+                String fileName = DlcRequiredService.downloadOne(item.entry,
+                    (downloaded, total) -> updateProgress(item, downloaded, total), cancelRequested::get);
                 if (fileName != null && !fileName.isBlank()) {
                     item.entry.setResolvedFileName(fileName);
                     updateRequiredFileNameKey(item.entry, fileName);
@@ -374,7 +369,7 @@ public final class DlcServerDownloadService {
                     }
                 }
                 markDone(item, true, null);
-            } catch (DownloadCanceledException ex) {
+            } catch (com.cozooo.dlc_manager.client.download.DlcSharedService.DownloadCanceledException ex) {
                 markDone(item, false, "canceled");
                 success.set(false);
                 error = "canceled";
@@ -608,7 +603,6 @@ public final class DlcServerDownloadService {
             if (requiredSession != null && requiredSession.running.get()) {
                 return requiredSession.toStatus(lang);
             }
-            requiredCancelRequested = false;
             List<DlcRequiredEntry> entries = loadAllRequiredEntries(dlcRoot);
             reconcileRequiredEntries(dlcRoot, entries);
             Map<String, DlcRequiredEntry> index = buildRequiredIndex(entries);
@@ -637,7 +631,6 @@ public final class DlcServerDownloadService {
             if (requiredSession == null || !requiredSession.running.get()) {
                 return false;
             }
-            requiredCancelRequested = true;
             requiredSession.requestCancel();
             return true;
         }
@@ -914,7 +907,7 @@ public final class DlcServerDownloadService {
                     consoleInfo("[dlc-manager] server required download start: " + name + " (" + id + ")");
                     long[] lastLogAt = new long[] {0L};
                     int[] lastPercent = new int[] {-1};
-                    fileName = downloadRequiredEntryWithProgress(entry, (downloaded, total) -> {
+                    fileName = DlcRequiredService.downloadOne(entry, (downloaded, total) -> {
                         if (total <= 0) {
                             return;
                         }
@@ -929,7 +922,7 @@ public final class DlcServerDownloadService {
                             }
                             consoleInfo("[dlc-manager] server required downloading: " + name + " (" + label + ") " + percent + "%");
                         }
-                    });
+                    }, null);
                     if (fileName != null && !fileName.isBlank()) {
                         entry.setResolvedFileName(fileName);
                         result.downloadedCount++;
@@ -1234,15 +1227,6 @@ public final class DlcServerDownloadService {
         }
     }
 
-    private static String downloadRequiredEntry(DlcRequiredEntry entry) throws IOException, InterruptedException {
-        return downloadRequiredEntryWithProgress(entry, null);
-    }
-
-    private static String downloadRequiredEntryWithProgress(DlcRequiredEntry entry, ProgressListener listener)
-        throws IOException, InterruptedException {
-        return DlcRequiredService.downloadOne(entry, listener == null ? null : listener::onProgress, DlcServerDownloadService::isRequiredCanceled);
-    }
-
     private static String downloadRemoteEntry(DlcRemoteEntry entry) throws IOException, InterruptedException {
         return downloadRemoteEntryWithProgress(entry, null, null, null);
     }
@@ -1260,7 +1244,6 @@ public final class DlcServerDownloadService {
         }
         DlcDownloadCandidate.Resolver resolver = DlcDownloadCandidate.resolver(entry);
         DlcDownloadService.checkCanceled(cancelChecker);
-        precheckDownloadSources(entry, listener);
         IOException lastError = null;
         List<DlcDownloadCandidate> candidates;
         while (!(candidates = resolver.next()).isEmpty()) {
@@ -1324,56 +1307,6 @@ public final class DlcServerDownloadService {
         throw new IOException("missing download url");
     }
 
-    private static void precheckDownloadSources(DlcRemoteEntry entry, ProgressListener listener) {
-        try {
-            List<DlcDownloadCandidate> candidates = DlcDownloadCandidate.resolve(entry);
-            if (!hasMissingHostedDownloadCandidate(entry, candidates)) {
-                return;
-            }
-            DlcDownloadService.precheckDownloadSources(candidates, progressListener(listener));
-        } catch (Exception ignored) {
-        }
-    }
-
-    private static void precheckDownloadSources(DlcRequiredEntry entry, ProgressListener listener) {
-        try {
-            List<DlcDownloadCandidate> candidates = DlcDownloadCandidate.resolve(entry);
-            if (!hasMissingHostedDownloadCandidate(entry, candidates)) {
-                return;
-            }
-            DlcDownloadService.precheckDownloadSources(candidates, progressListener(listener));
-        } catch (Exception ignored) {
-        }
-    }
-
-    private static boolean hasMissingHostedDownloadCandidate(DlcRemoteEntry entry, List<DlcDownloadCandidate> candidates) {
-        for (DlcDownloadCandidate candidate : candidates) {
-            if (candidate == null || candidate.direct) {
-                continue;
-            }
-            String fileName = finalizeFileName(candidate.fileNameOverride, entry, candidate.url);
-            Path target = entry.resolveExistingTargetPath(fileName);
-            if (target != null && !Files.exists(target)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean hasMissingHostedDownloadCandidate(DlcRequiredEntry entry, List<DlcDownloadCandidate> candidates) {
-        for (DlcDownloadCandidate candidate : candidates) {
-            if (candidate == null || candidate.direct) {
-                continue;
-            }
-            String fileName = finalizeFileName(candidate.fileNameOverride, entry, candidate.url);
-            Path target = entry.resolveRequiredPath(fileName);
-            if (target != null && !Files.exists(target)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     private static DlcDownloadService.ProgressListener progressListener(ProgressListener listener) {
         if (listener == null) {
             return null;
@@ -1389,16 +1322,6 @@ public final class DlcServerDownloadService {
                 listener.onStatusKey(statusKey);
             }
         };
-    }
-
-    private static void checkRequiredCanceled() throws DownloadCanceledException {
-        if (requiredCancelRequested || isRequiredCanceled()) {
-            throw new DownloadCanceledException("canceled");
-        }
-    }
-
-    private static boolean isRequiredCanceled() {
-        return requiredSession != null && requiredSession.cancelRequested.get();
     }
 
     private static void verifyDownloadedFile(Path tempFile, DlcDownloadCandidate candidate) throws IOException {
@@ -1434,12 +1357,6 @@ public final class DlcServerDownloadService {
             case "md5" -> "MD5";
             default -> hashType;
         };
-    }
-
-    private static final class DownloadCanceledException extends IOException {
-        private DownloadCanceledException(String message) {
-            super(message);
-        }
     }
 
     private static String finalizeFileName(String fileName, DlcRemoteEntry entry, String url) {
@@ -1497,82 +1414,82 @@ public final class DlcServerDownloadService {
         if (config == null || !Files.exists(config)) {
             return;
         }
-        JsonObject obj = DlcDcConfigIO.read(config, DlcDcConfigIO.Layout.DLC_STRUCTURED);
+        DcObject obj = DlcDcConfigIO.read(config, DlcDcConfigIO.Layout.DLC_STRUCTURED);
         if (obj == null) {
             return;
         }
-        JsonObject reordered = reorderRemoteJson(obj, normalized);
+        DcObject reordered = reorderRemoteObject(obj, normalized);
         DlcDcConfigIO.write(config, reordered, DlcDcConfigIO.Layout.DLC_STRUCTURED);
         entry.setFileNameHint(normalized);
     }
 
-    private static JsonObject reorderRemoteJson(JsonObject obj, String fileNameOverride) {
-        JsonObject ordered = new JsonObject();
-        ordered.addProperty("curseforge_projectid", getString(obj, "curseforge_projectid"));
-        ordered.addProperty("curseforge_fileid", getString(obj, "curseforge_fileid"));
-        ordered.addProperty("modrinth_projectid", getString(obj, "modrinth_projectid"));
-        ordered.addProperty("modrinth_versionid", getString(obj, "modrinth_versionid"));
+    private static DcObject reorderRemoteObject(DcObject obj, String fileNameOverride) {
+        DcObject ordered = new DcObject();
+        ordered.put("curseforge_projectid", getString(obj, "curseforge_projectid"));
+        ordered.put("curseforge_fileid", getString(obj, "curseforge_fileid"));
+        ordered.put("modrinth_projectid", getString(obj, "modrinth_projectid"));
+        ordered.put("modrinth_versionid", getString(obj, "modrinth_versionid"));
 
-        JsonElement directUrl = obj.get("directUrl");
-        if (directUrl == null || directUrl.isJsonNull()) {
-            ordered.addProperty("directUrl", "");
+        DcValue directUrl = obj.get("directUrl");
+        if (directUrl == null || directUrl.isNull()) {
+            ordered.put("directUrl", "");
         } else {
-            ordered.add("directUrl", directUrl);
+            ordered.put("directUrl", directUrl.deepCopy());
         }
-        ordered.addProperty("priority", DlcDownloadCandidate.readPriority(obj));
-        ordered.addProperty("identifier", getIdentifier(obj));
-        ordered.addProperty("type", getString(obj, "type"));
+        ordered.put("priority", DlcDownloadCandidate.readPriority(obj));
+        ordered.put("identifier", getIdentifier(obj));
+        ordered.put("type", getString(obj, "type"));
         String fileName = fileNameOverride == null || fileNameOverride.isBlank()
             ? getString(obj, "source")
             : fileNameOverride;
         if (fileName != null) {
-            ordered.addProperty("source", fileName);
+            ordered.put("source", fileName);
         } else {
-            ordered.addProperty("source", "");
+            ordered.put("source", "");
         }
-        ordered.addProperty("hidden", getBoolean(obj, "hidden", false));
-        ordered.addProperty("AllowEnableByAll", getBoolean(obj, "AllowEnableByAll", true));
-        JsonElement deps = DlcDcConfigIO.getIgnoreCase(obj, "dependencies");
-        if (deps == null || deps.isJsonNull()) {
-            ordered.addProperty("dependencies", "");
+        ordered.put("hidden", getBoolean(obj, "hidden", false));
+        ordered.put("AllowEnableByAll", getBoolean(obj, "AllowEnableByAll", true));
+        DcValue deps = DlcDcConfigIO.getIgnoreCase(obj, "dependencies");
+        if (deps == null || deps.isNull()) {
+            ordered.put("dependencies", "");
         } else {
-            ordered.add("dependencies", normalizeRelationElement(deps));
+            ordered.put("dependencies", normalizeRelationElement(deps));
         }
-        JsonElement conflicts = DlcDcConfigIO.getIgnoreCase(obj, "conflicts");
-        if (conflicts == null || conflicts.isJsonNull()) {
-            ordered.addProperty("conflicts", "");
+        DcValue conflicts = DlcDcConfigIO.getIgnoreCase(obj, "conflicts");
+        if (conflicts == null || conflicts.isNull()) {
+            ordered.put("conflicts", "");
         } else {
-            ordered.add("conflicts", normalizeRelationElement(conflicts));
+            ordered.put("conflicts", normalizeRelationElement(conflicts));
         }
-        JsonObject display = new JsonObject();
-        JsonElement displayObj = DlcDcConfigIO.getIgnoreCase(obj, "DisplayName");
+        DcObject display = new DcObject();
+        DcValue displayObj = DlcDcConfigIO.getIgnoreCase(obj, "DisplayName");
         if (displayObj != null) {
-            if (displayObj.isJsonObject()) {
-                for (var e : displayObj.getAsJsonObject().entrySet()) {
-                    if (e.getValue().isJsonPrimitive()) {
-                        display.addProperty(e.getKey(), e.getValue().getAsString());
+            if (displayObj instanceof DcObject displayDc) {
+                for (var e : displayDc.entrySet()) {
+                    if (e.getValue() != null && e.getValue().isScalar()) {
+                        display.put(e.getKey(), e.getValue().asString());
                     }
                 }
-            } else if (displayObj.isJsonPrimitive()) {
-                display.addProperty("en_us", displayObj.getAsString());
+            } else if (displayObj.isScalar()) {
+                display.put("en_us", displayObj.asString());
             }
         }
-        ordered.add("DisplayName", display);
-        ordered.addProperty("alarm", getBoolean(obj, "alarm", false));
-        JsonObject tipObj = new JsonObject();
-        JsonElement tip = DlcDcConfigIO.getIgnoreCase(obj, "tip");
+        ordered.put("DisplayName", display);
+        ordered.put("alarm", getBoolean(obj, "alarm", false));
+        DcObject tipObj = new DcObject();
+        DcValue tip = DlcDcConfigIO.getIgnoreCase(obj, "tip");
         if (tip != null) {
-            if (tip.isJsonObject()) {
-                for (var e : tip.getAsJsonObject().entrySet()) {
-                    if (e.getValue().isJsonPrimitive()) {
-                        tipObj.addProperty(e.getKey(), e.getValue().getAsString());
+            if (tip instanceof DcObject tipDc) {
+                for (var e : tipDc.entrySet()) {
+                    if (e.getValue() != null && e.getValue().isScalar()) {
+                        tipObj.put(e.getKey(), e.getValue().asString());
                     }
                 }
-            } else if (tip.isJsonPrimitive()) {
-                tipObj.addProperty("en_us", tip.getAsString());
+            } else if (tip.isScalar()) {
+                tipObj.put("en_us", tip.asString());
             }
         }
-        ordered.add("tip", tipObj);
+        ordered.put("tip", tipObj);
         return ordered;
     }
 
@@ -1588,125 +1505,119 @@ public final class DlcServerDownloadService {
         if (config == null || !Files.exists(config)) {
             return;
         }
-        JsonObject obj = DlcDcConfigIO.read(config, DlcDcConfigIO.Layout.DLC_STRUCTURED);
+        DcObject obj = DlcDcConfigIO.read(config, DlcDcConfigIO.Layout.DLC_STRUCTURED);
         if (obj == null) {
             return;
         }
-        JsonObject ordered = reorderRequiredJson(obj, normalized);
+        DcObject ordered = reorderRequiredObject(obj, normalized);
         DlcDcConfigIO.write(config, ordered, DlcDcConfigIO.Layout.DLC_STRUCTURED);
     }
 
-    private static JsonObject reorderRequiredJson(JsonObject obj, String fileNameOverride) {
-        JsonObject ordered = new JsonObject();
-        ordered.addProperty("curseforge_projectid", getString(obj, "curseforge_projectid"));
-        ordered.addProperty("curseforge_fileid", getString(obj, "curseforge_fileid"));
-        ordered.addProperty("modrinth_projectid", getString(obj, "modrinth_projectid"));
-        ordered.addProperty("modrinth_versionid", getString(obj, "modrinth_versionid"));
-        JsonElement directUrl = obj.get("directUrl");
-        if (directUrl == null || directUrl.isJsonNull()) {
-            ordered.addProperty("directUrl", "");
+    private static DcObject reorderRequiredObject(DcObject obj, String fileNameOverride) {
+        DcObject ordered = new DcObject();
+        ordered.put("curseforge_projectid", getString(obj, "curseforge_projectid"));
+        ordered.put("curseforge_fileid", getString(obj, "curseforge_fileid"));
+        ordered.put("modrinth_projectid", getString(obj, "modrinth_projectid"));
+        ordered.put("modrinth_versionid", getString(obj, "modrinth_versionid"));
+        DcValue directUrl = obj.get("directUrl");
+        if (directUrl == null || directUrl.isNull()) {
+            ordered.put("directUrl", "");
         } else {
-            ordered.add("directUrl", directUrl);
+            ordered.put("directUrl", directUrl.deepCopy());
         }
-        ordered.addProperty("priority", DlcDownloadCandidate.readPriority(obj));
-        ordered.addProperty("identifier", getString(obj, "identifier"));
+        ordered.put("priority", DlcDownloadCandidate.readPriority(obj));
+        ordered.put("identifier", getString(obj, "identifier"));
         String fileName = fileNameOverride == null || fileNameOverride.isBlank()
             ? getString(obj, "source")
             : fileNameOverride;
         if (fileName != null) {
-            ordered.addProperty("source", fileName);
+            ordered.put("source", fileName);
         } else {
-            ordered.addProperty("source", "");
+            ordered.put("source", "");
         }
-        ordered.addProperty("target", getString(obj, "target"));
-        JsonElement dependencies = DlcDcConfigIO.getIgnoreCase(obj, "dependencies");
-        ordered.add("dependencies", dependencies == null ? new JsonPrimitive("") : dependencies);
+        ordered.put("target", getString(obj, "target"));
+        DcValue dependencies = DlcDcConfigIO.getIgnoreCase(obj, "dependencies");
+        ordered.put("dependencies", dependencies == null || dependencies.isNull() ? DcString.of("") : dependencies.deepCopy());
         for (var entry : obj.entrySet()) {
             String key = entry.getKey();
-            if (!ordered.has(key)) ordered.add(key, entry.getValue());
+            if (key != null && !ordered.has(key)) {
+                ordered.put(key, entry.getValue() == null ? DcValue.nullValue() : entry.getValue().deepCopy());
+            }
         }
         return ordered;
     }
 
-    private static String getString(JsonObject obj, String key) {
+    private static String getString(DcObject obj, String key) {
         if (obj == null || key == null) {
             return "";
         }
-        JsonElement element = obj.get(key);
-        if (element == null || element.isJsonNull()) {
+        DcValue element = obj.get(key);
+        if (element == null || element.isNull() || !element.isScalar()) {
             return "";
         }
-        return element.getAsString();
+        return element.asString();
     }
 
-    private static String getIdentifier(JsonObject obj) {
+    private static String getIdentifier(DcObject obj) {
         return getString(obj, "identifier");
     }
 
-    private static JsonElement normalizeRelationElement(JsonElement element) {
-        if (element == null || element.isJsonNull()) {
-            return new JsonPrimitive("");
+    private static DcValue normalizeRelationElement(DcValue element) {
+        if (element == null || element.isNull()) {
+            return DcString.of("");
         }
-        if (element.isJsonPrimitive()) {
+        if (element.isScalar()) {
             return element.deepCopy();
         }
-        if (element.isJsonArray()) {
-            JsonArray array = new JsonArray();
-            for (JsonElement child : element.getAsJsonArray()) {
+        if (element instanceof DcArray sourceArray) {
+            DcArray array = new DcArray();
+            for (DcValue child : sourceArray) {
                 array.add(normalizeRelationElement(child));
             }
             return array;
         }
-        JsonObject obj = element.getAsJsonObject();
-        JsonObject normalized = new JsonObject();
-        for (Map.Entry<String, JsonElement> entry : obj.entrySet()) {
-            String key = entry.getKey();
-            if (key == null) {
-                continue;
+        if (element instanceof DcObject obj) {
+            DcObject normalized = new DcObject();
+            for (Map.Entry<String, DcValue> entry : obj.entrySet()) {
+                String key = entry.getKey();
+                if (key == null || normalized.has(key)) {
+                    continue;
+                }
+                normalized.put(key, normalizeRelationElement(entry.getValue()));
             }
-            String targetKey = key;
-            if (normalized.has(targetKey)) {
-                continue;
-            }
-            normalized.add(targetKey, normalizeRelationElement(entry.getValue()));
+            return normalized;
         }
-        return normalized;
+        return DcString.of("");
     }
 
-    private static boolean getBoolean(JsonObject obj, String key, boolean fallback) {
+    private static boolean getBoolean(DcObject obj, String key, boolean fallback) {
         if (obj == null || key == null) {
             return fallback;
         }
-        JsonElement element = obj.get(key);
-        if (element == null || element.isJsonNull()) {
-            return fallback;
+        DcValue element = obj.get(key);
+        if (element instanceof DcBoolean boolVal) {
+            return boolVal.value();
         }
-        return element.getAsBoolean();
+        if (element instanceof DcString strVal) {
+            return Boolean.parseBoolean(strVal.value());
+        }
+        return fallback;
     }
 
-    private static JsonObject readConfigObject(Path path) {
-        if (path == null || !Files.exists(path)) {
-            return null;
-        }
-        try (java.io.Reader reader = Files.newBufferedReader(path)) {
-            JsonReader jsonReader = new JsonReader(reader);
-            jsonReader.setLenient(true);
-            return PRETTY_GSON.fromJson(jsonReader, JsonObject.class);
-        } catch (IOException | JsonSyntaxException ignored) {
-            return null;
-        }
+    private static DcObject readConfigObject(Path path) {
+        return DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.DLC_STRUCTURED);
     }
 
-    private static Map<String, String> readLocalizedMap(JsonObject obj) {
+    private static Map<String, String> readLocalizedMap(DcObject obj) {
         Map<String, String> values = new HashMap<>();
         if (obj == null) {
             return values;
         }
-        for (Map.Entry<String, JsonElement> entry : obj.entrySet()) {
-            if (entry.getValue().isJsonPrimitive()) {
+        for (Map.Entry<String, DcValue> entry : obj.entrySet()) {
+            if (entry.getValue() != null && entry.getValue().isScalar()) {
                 String key = DlcDcConfigIO.normalizeLangKey(entry.getKey());
                 if (key != null) {
-                    values.put(key, entry.getValue().getAsString());
+                    values.put(key, entry.getValue().asString());
                 }
             }
         }
@@ -1721,9 +1632,9 @@ public final class DlcServerDownloadService {
         if (!values.isEmpty()) {
             return values;
         }
-        JsonObject obj = entry == null ? null : readConfigObject(entry.getConfigPath());
+        DcObject obj = entry == null ? null : readConfigObject(entry.getConfigPath());
         if (obj != null) {
-            JsonObject displayObj = DlcDcConfigIO.getObjectIgnoreCase(obj, "DisplayName");
+            DcObject displayObj = DlcDcConfigIO.getObjectIgnoreCase(obj, "DisplayName");
             values.putAll(readLocalizedMap(displayObj));
             if (values.isEmpty()) {
                 String display = DlcDcConfigIO.getStringIgnoreCase(obj, "DisplayName");
@@ -1746,9 +1657,9 @@ public final class DlcServerDownloadService {
         if (!values.isEmpty()) {
             return values;
         }
-        JsonObject obj = entry == null ? null : readConfigObject(entry.getConfigPath());
+        DcObject obj = entry == null ? null : readConfigObject(entry.getConfigPath());
         if (obj != null) {
-            JsonObject tipObj = DlcDcConfigIO.getObjectIgnoreCase(obj, "tip");
+            DcObject tipObj = DlcDcConfigIO.getObjectIgnoreCase(obj, "tip");
             values.putAll(readLocalizedMap(tipObj));
             if (values.isEmpty()) {
                 String tip = DlcDcConfigIO.getStringIgnoreCase(obj, "tip");

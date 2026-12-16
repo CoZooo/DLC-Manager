@@ -1,8 +1,11 @@
 package com.cozooo.dlc_manager.client.pack;
 
+import com.cozooo.dclanguage.DcArray;
+import com.cozooo.dclanguage.DcBoolean;
+import com.cozooo.dclanguage.DcObject;
+import com.cozooo.dclanguage.DcString;
+import com.cozooo.dclanguage.DcValue;
 import com.cozooo.dlc_manager.core.DlcDcConfigIO;
-import com.google.gson.JsonArray;
-import com.google.gson.JsonObject;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -92,17 +95,17 @@ public class DlcPackTransaction {
         if (path == null) {
             return false;
         }
-        JsonObject obj = new JsonObject();
-        obj.addProperty("status", status.name().toLowerCase(java.util.Locale.ROOT));
-        obj.addProperty("identifier", identifier);
-        obj.addProperty("staging", stagingId);
-        obj.add("moved", toArray(movedPaths));
-        obj.add("written", toArray(writtenPaths));
-        obj.add("enabled_dlc", toArray(enabledDlc));
-        obj.add("disabled_dlc", toArray(disabledDlc));
-        obj.add("enabled_presets", toArray(enabledPresets));
-        obj.add("disabled_presets", toArray(disabledPresets));
-        obj.addProperty("replacement", replacement);
+        DcObject obj = new DcObject();
+        obj.put("status", status.name().toLowerCase(java.util.Locale.ROOT));
+        obj.put("identifier", identifier);
+        obj.put("staging", stagingId);
+        obj.put("moved", toArray(movedPaths));
+        obj.put("written", toArray(writtenPaths));
+        obj.put("enabled_dlc", toArray(enabledDlc));
+        obj.put("disabled_dlc", toArray(disabledDlc));
+        obj.put("enabled_presets", toArray(enabledPresets));
+        obj.put("disabled_presets", toArray(disabledPresets));
+        obj.put("replacement", replacement);
         return DlcPackDcFiles.writeAtomic(path, obj);
     }
 
@@ -114,7 +117,7 @@ public class DlcPackTransaction {
         if (path == null || !Files.exists(path)) {
             return null;
         }
-        JsonObject obj = DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.GENERIC);
+        DcObject obj = DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.GENERIC);
         if (obj == null) {
             return null;
         }
@@ -173,40 +176,40 @@ public class DlcPackTransaction {
         }
     }
 
-    private static JsonArray toArray(List<String> paths) {
-        JsonArray array = new JsonArray();
+    private static DcArray toArray(List<String> paths) {
+        DcArray array = new DcArray();
         for (String path : paths) {
             array.add(path);
         }
         return array;
     }
 
-    private static List<String> readArray(JsonArray array) {
+    private static List<String> readArray(DcArray array) {
         if (array == null) {
             return List.of();
         }
         List<String> out = new ArrayList<>();
-        array.forEach(element -> {
-            if (element != null && element.isJsonPrimitive()) {
-                String normalized = DlcPackMeta.normalizeRelativePath(element.getAsString());
+        for (DcValue element : array) {
+            if (element != null && element.isScalar()) {
+                String normalized = DlcPackMeta.normalizeRelativePath(element.asString());
                 if (normalized != null) {
                     out.add(normalized);
                 }
             }
-        });
+        }
         return out;
     }
 
-    private static List<String> readTokenArray(JsonArray array) {
+    private static List<String> readTokenArray(DcArray array) {
         if (array == null) {
             return List.of();
         }
         List<String> out = new ArrayList<>();
-        array.forEach(element -> {
-            if (element != null && element.isJsonPrimitive()) {
+        for (DcValue element : array) {
+            if (element != null && element.isScalar()) {
                 String value;
                 try {
-                    value = trim(element.getAsString());
+                    value = trim(element.asString());
                 } catch (Exception ex) {
                     value = null;
                 }
@@ -214,7 +217,7 @@ public class DlcPackTransaction {
                     out.add(value);
                 }
             }
-        });
+        }
         return out;
     }
 
@@ -222,16 +225,15 @@ public class DlcPackTransaction {
         return value == null ? null : value.trim();
     }
 
-    private static boolean getBoolean(JsonObject obj, String key) {
+    private static boolean getBoolean(DcObject obj, String key) {
         var value = DlcDcConfigIO.getIgnoreCase(obj, key);
-        if (value == null || !value.isJsonPrimitive()) {
-            return false;
+        if (value instanceof DcBoolean bool) {
+            return bool.value();
         }
-        try {
-            return value.getAsBoolean();
-        } catch (Exception ignored) {
-            return false;
+        if (value instanceof DcString str) {
+            return Boolean.parseBoolean(str.value());
         }
+        return false;
     }
 
     public enum Status {

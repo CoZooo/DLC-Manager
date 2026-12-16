@@ -179,7 +179,6 @@ public final class DlcFxServerConnection {
         }
     }
 
-    /** Runs blocking protocol work off the UI thread and returns callbacks on the FX thread. */
     public <T> void runAsync(AsyncAction<T> action,
                              Consumer<T> onSuccess, Consumer<Throwable> onError) {
         DlcServerSession f = session;

@@ -1,9 +1,11 @@
 package com.cozooo.dlc_manager.client.remote;
 
-import com.google.gson.JsonParser;
+import com.cozooo.dclanguage.DcArray;
+import com.cozooo.dclanguage.DcString;
 import org.junit.jupiter.api.Test;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -18,7 +20,7 @@ class DlcRedirectEntryTest {
         entry.setAvailable(null);
         assertTrue(entry.isAvailableFor("zh_cn"));
 
-        entry.setAvailable(JsonParser.parseString("[\"zh_cn\", \"en_us\"]"));
+        entry.setAvailable(DcArray.ofStrings(List.of("zh_cn", "en_us")));
         assertTrue(entry.isAvailableFor("zh_CN"));
         assertTrue(entry.isAvailableFor("en_us"));
         assertFalse(entry.isAvailableFor("ja_jp"));
@@ -29,7 +31,7 @@ class DlcRedirectEntryTest {
     void hiddenAvailabilityOverridesLanguages() {
         DlcRedirectEntry entry = new DlcRedirectEntry();
 
-        entry.setAvailable(JsonParser.parseString("\"zh_cn, hidden, en_us\""));
+        entry.setAvailable(DcString.of("zh_cn, hidden, en_us"));
 
         assertTrue(entry.isHidden());
         assertFalse(entry.isAvailableFor("zh_cn"));

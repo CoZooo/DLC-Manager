@@ -203,7 +203,6 @@ public final class DlcDownloadService {
     }
 
     public static void precheckDownloadSources(List<DlcDownloadCandidate> candidates, ProgressListener listener) {
-        // Smart source preselection has been removed; keep this entry point for callers.
     }
 
     public static void checkCanceled(CancelChecker cancelChecker) throws DownloadCanceledException {
@@ -869,8 +868,9 @@ public final class DlcDownloadService {
                         }
                         int len = in.read(buffer);
                         if (len < 0) {
-                            return new InitialRangeResult(read, true, false);
+                            throw new IOException("download incomplete");
                         }
+                        if (len > totalBytes - read) throw new IOException("invalid range length");
                         raf.write(buffer, 0, len);
                         read += len;
                         windowBytes += len;
@@ -1210,6 +1210,7 @@ public final class DlcDownloadService {
                                 if (Thread.currentThread().isInterrupted() || (cancelChecker != null && cancelChecker.isCanceled())) {
                                     throw new DownloadCanceledException("canceled");
                                 }
+                                if (len > segmentTotal - segmentRead) throw new IOException("invalid range length");
                                 raf.write(buffer, 0, len);
                                 segmentRead += len;
                                 speedTracker.record(len);

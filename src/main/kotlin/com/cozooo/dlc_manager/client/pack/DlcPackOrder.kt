@@ -1,63 +1,109 @@
 package com.cozooo.dlc_manager.client.pack
 
+import com.cozooo.dclanguage.DcArray
+import com.cozooo.dclanguage.DcObject
 import com.cozooo.dlc_manager.core.DlcDcConfigIO
+import com.cozooo.dlc_manager.core.DlcDcFormatUtil
 import java.io.IOException
-import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption
+import kotlin.io.path.deleteIfExists
+import kotlin.io.path.exists
+import kotlin.io.path.useLines
 
 object DlcPackOrder {
+    private const val ORDER_KEY = "order"
+
     @JvmStatic
     fun load(path: Path?): List<String> {
-        if (path == null || !Files.exists(path)) {
-            return emptyList()
-        }
-        val out = ArrayList<String>()
-        try {
-            Files.readAllLines(path).forEach { line ->
-                normalize(line)?.let { value ->
-                    if (!out.contains(value)) {
-                        out.add(value)
-                    }
+        if (path == null || !path.exists()) return emptyList()
+        val obj = DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.GENERIC)
+        if (obj != null) {
+            val orderEl = DlcDcConfigIO.getIgnoreCase(obj, ORDER_KEY)
+            if (orderEl != null) {
+                return when {
+                    orderEl is DcArray -> orderEl
+                        .mapNotNull { item -> if (item.isScalar) normalize(item.asString()) else null }
+                        .distinct()
+                    orderEl.isScalar -> listOfNotNull(normalize(orderEl.asString()))
+                    else -> emptyList()
                 }
             }
-        } catch (_: IOException) {
+            if (obj.entrySet().all { (_, value) -> value is DcObject && value.isEmpty }) {
+                return obj.keySet().mapNotNull(::normalize).distinct()
+            }
+            return emptyList()
         }
-        return out
+        return try {
+            path.useLines { lines -> lines.mapNotNull(::normalize).distinct().toList() }
+        } catch (_: IOException) {
+            emptyList()
+        }
     }
 
     @JvmStatic
     fun save(path: Path?, order: Collection<String>?): Boolean {
-        if (path == null) {
-            return false
+        if (path == null) return false
+        val normalized = order.orEmpty().mapNotNull(::normalize).distinct()
+        val array = DcArray().apply { normalized.forEach(::add) }
+        val root = DcObject().apply { put(ORDER_KEY, array) }
+        val target = DlcDcConfigIO.toDcPath(path) ?: return false
+        if (DlcDcConfigIO.write(path, root, DlcDcConfigIO.Layout.GENERIC)) {
+            return true
         }
-        val lines = ArrayList<String>()
-        order?.forEach { key ->
-            normalize(key)?.let { lines.add(it) }
+        if (target.exists() &&
+            DlcDcConfigIO.read(target, DlcDcConfigIO.Layout.GENERIC) == null &&
+            DlcDcFormatUtil.writeGenericFresh(target, root)
+        ) {
+            if (target.toAbsolutePath().normalize() != path.toAbsolutePath().normalize()) {
+                try {
+                    path.deleteIfExists()
+                } catch (_: IOException) {
+                }
+            }
+            return true
         }
-        return writeAtomicLines(path, lines)
+        return false
     }
 
     @JvmStatic
     fun normalizeOrder(savedOrder: Collection<String>?, currentKeys: Collection<String>?): List<String> {
-        val out = ArrayList<String>()
-        if (savedOrder != null) {
-            for (key in savedOrder) {
-                val value = normalize(key) ?: continue
-                if (currentKeys != null && currentKeys.contains(value) && !out.contains(value)) {
-                    out.add(value)
-                }
+        val current = currentKeys.orEmpty().toSet()
+        return buildSet {
+            savedOrder.orEmpty().forEach { key -> normalize(key)?.takeIf { it in current }?.let(::add) }
+            current.mapNotNullTo(this, ::normalize)
+        }.toList()
+    }
+
+    internal fun <T> reorderedConflicts(
+        entries: List<T>,
+        previous: List<String>,
+        key: (T) -> String,
+        files: (T) -> Set<String>,
+    ): Set<T> {
+        if (entries.size < 2) return emptySet()
+        val positions = previous.withIndex().associate { it.value to it.index }
+        val ranks = entries.map { positions[key(it)] }
+        val paths = entries.map(files)
+        val affected = mutableSetOf<T>()
+        val highest = mutableMapOf<String, Int>()
+        for (index in entries.indices) {
+            val rank = ranks[index]
+            for (path in paths[index]) {
+                val before = highest[path]
+                if (before != null && (rank == null || rank < before)) affected += entries[index]
+                highest[path] = maxOf(before ?: -1, rank ?: Int.MAX_VALUE)
             }
         }
-        if (currentKeys != null) {
-            for (key in currentKeys) {
-                val value = normalize(key) ?: continue
-                if (!out.contains(value)) {
-                    out.add(value)
-                }
+        val lowest = mutableMapOf<String, Int>()
+        for (index in entries.indices.reversed()) {
+            val rank = ranks[index]
+            for (path in paths[index]) {
+                val after = lowest[path]
+                if (after != null && (rank == null || rank > after)) affected += entries[index]
+                lowest[path] = minOf(after ?: Int.MAX_VALUE, rank ?: -1)
             }
         }
-        return out
+        return affected
     }
 
     private fun normalize(value: String?): String? {
@@ -69,32 +115,5 @@ object DlcPackOrder {
             return null
         }
         return normalized
-    }
-
-    private fun writeAtomicLines(path: Path, lines: List<String>): Boolean {
-        return try {
-            val dcPath = DlcDcConfigIO.toDcPath(path) ?: return false
-            val target = dcPath.toAbsolutePath().normalize()
-            val original = path.toAbsolutePath().normalize()
-            val parent = target.parent ?: return false
-            Files.createDirectories(parent)
-            val temp = Files.createTempFile(parent, target.fileName.toString() + ".", ".tmp")
-            try {
-                Files.write(temp, lines)
-                try {
-                    Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-                } catch (_: IOException) {
-                    Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING)
-                }
-                if (target != original) {
-                    Files.deleteIfExists(original)
-                }
-                true
-            } finally {
-                Files.deleteIfExists(temp)
-            }
-        } catch (_: IOException) {
-            false
-        }
     }
 }

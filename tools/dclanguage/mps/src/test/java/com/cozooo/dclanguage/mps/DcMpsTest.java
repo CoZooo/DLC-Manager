@@ -4,7 +4,6 @@ import static org.junit.jupiter.api.Assertions.*;
 import static com.cozooo.dclanguage.mps.DcConcepts.*;
 import com.cozooo.dclanguage.*;
 import com.cozooo.dclanguage.mps.persistence.*;
-import com.google.gson.JsonParser;
 import jetbrains.mps.tool.environment.*;
 import jetbrains.mps.smodel.language.LanguageRegistry;
 import jetbrains.mps.openapi.editor.descriptor.EditorAspectDescriptor;
@@ -69,7 +68,7 @@ class DcMpsTest {
         String source = "# title\r\n[custom.\"with.dots\"]\r\na = [true, null, 1.2300e20, {\"a\": [\"中😀\", false]}]\r\n";
         var root = DcModelCodec.read("test", source);
         assertEquals(source, DcModelCodec.write(root));
-        assertEquals(DcDocuments.readText(source).toJson(), DcModelCodec.document(root).toJson());
+        assertEquals(DcDocuments.readText(source).toObject(), DcModelCodec.document(root).toObject());
     }
     @Test void editedPropertyKeepsCommentsAndOtherFormatting() throws Exception {
         String source = "# retained\r\n[basic] # category\r\nidentifier   = 'old' # retained inline\r\nunknown=42\r\n";
@@ -161,8 +160,10 @@ class DcMpsTest {
         root.removeChild(root.getChildren(ROOT_MEMBERS).iterator().next());
         var added = DcModelCodec.read("other", "[new]\narray=[1,2]\n").getChildren(ROOT_MEMBERS).iterator().next();
         added.getParent().removeChild(added);root.addChild(ROOT_MEMBERS,added);
-        assertEquals(JsonParser.parseString("{\"new\":{\"array\":[1,2]}}"), DcModelCodec.document(root).toJson());
-        assertEquals(DcModelCodec.document(root).toJson(), DcDocuments.readText(DcModelCodec.write(root)).toJson());
+        var array = new DcArray().add(1).add(2);
+        var expected = new DcObject().put("new", new DcObject().put("array", array));
+        assertEquals(expected, DcModelCodec.document(root).toObject());
+        assertEquals(DcModelCodec.document(root).toObject(), DcDocuments.readText(DcModelCodec.write(root)).toObject());
     }
     @Test void registeredFactoryDiscoversSandboxDcModel() {
         project.getModelAccess().runReadAction(() -> {

@@ -4,30 +4,28 @@ import io.netty.buffer.ByteBuf
 import io.netty.buffer.Unpooled
 import io.netty.channel.ChannelHandlerContext
 import io.netty.channel.ChannelInboundHandlerAdapter
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import java.io.IOException
-import java.io.InputStream
-import java.io.OutputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
-import java.util.Arrays
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
-import java.util.concurrent.LinkedBlockingQueue
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 class DlcPortMultiplexerHandler : ChannelInboundHandlerAdapter() {
-    private val probe = ByteArray(PREFACE.size)
-    private val toBackend = LinkedBlockingQueue<ByteArray>()
-    private val io: ExecutorService = Executors.newCachedThreadPool { runnable ->
-        Thread(runnable, "dlc-manager-port-multiplexer-connection").apply { isDaemon = true }
-    }
-    private var probeSize = 0
-    private var mode = Mode.PROBING
-    @Volatile private var closed = false
-    @Volatile private var backend: Socket? = null
-    @Volatile private var backendOutput: OutputStream? = null
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val toBackend = Channel<ByteArray>(Channel.UNLIMITED)
+    private val closed = AtomicBoolean(false)
+    private val backendRef = AtomicReference<Socket?>(null)
+    private var mode: Mode = Mode.Probing()
 
     override fun channelRead(context: ChannelHandlerContext, message: Any) {
         if (message !is ByteBuf) {
@@ -35,107 +33,99 @@ class DlcPortMultiplexerHandler : ChannelInboundHandlerAdapter() {
             return
         }
         try {
-            when (mode) {
-                Mode.MINECRAFT -> context.fireChannelRead(message.retain())
-                Mode.PROBING -> {
-                    if (!consumeProbe(message)) return
-                    if (!Arrays.equals(probe, PREFACE)) {
-                        mode = Mode.MINECRAFT
+            when (val current = mode) {
+                Mode.Minecraft -> context.fireChannelRead(message.retain())
+                is Mode.Probing -> {
+                    if (!current.consume(message)) return
+                    if (!current.probe.contentEquals(PREFACE)) {
+                        mode = Mode.Minecraft
                         removeSelf(context)
-                        val replay = context.alloc().buffer(probe.size + message.readableBytes())
-                        replay.writeBytes(probe)
+                        val replay = context.alloc().buffer(current.probe.size + message.readableBytes())
+                        replay.writeBytes(current.probe)
                         replay.writeBytes(message, message.readerIndex(), message.readableBytes())
                         context.fireChannelRead(replay)
                         return
                     }
-                    mode = Mode.DLC
+                    mode = Mode.Dlc
                     startBackend(context)
-                    if (message.isReadable) {
-                        val bytes = ByteArray(message.readableBytes())
-                        message.readBytes(bytes)
-                        enqueue(bytes)
-                    }
+                    enqueueReadable(message)
                 }
-                Mode.DLC -> {
-                    if (message.isReadable) {
-                        val bytes = ByteArray(message.readableBytes())
-                        message.readBytes(bytes)
-                        enqueue(bytes)
-                    }
-                }
+                Mode.Dlc -> enqueueReadable(message)
             }
         } finally {
             message.release()
         }
     }
 
-    private fun consumeProbe(input: ByteBuf): Boolean {
-        val count = minOf(PREFACE.size - probeSize, input.readableBytes())
-        input.readBytes(probe, probeSize, count)
-        probeSize += count
-        return probeSize == PREFACE.size
+    private fun enqueueReadable(message: ByteBuf) {
+        if (closed.get() || !message.isReadable) return
+        val bytes = ByteArray(message.readableBytes())
+        message.readBytes(bytes)
+        if (bytes.isNotEmpty()) toBackend.trySend(bytes)
     }
 
     private fun startBackend(context: ChannelHandlerContext) {
-        io.execute {
+        scope.launch {
             var listener: ServerSocket? = null
+            var client: Socket? = null
+            var accepted: Socket? = null
             try {
-                listener = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
-                val client = Socket()
-                client.connect(InetSocketAddress(InetAddress.getLoopbackAddress(), listener.localPort), CONNECT_TIMEOUT_MILLIS)
-                val accepted = listener.accept()
-                listener.close()
+                val serverSocket = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
+                listener = serverSocket
+                val openedClient = Socket()
+                client = openedClient
+                runInterruptible {
+                    openedClient.connect(
+                        InetSocketAddress(InetAddress.getLoopbackAddress(), serverSocket.localPort),
+                        CONNECT_TIMEOUT_MILLIS,
+                    )
+                }
+                val acceptedSocket = runInterruptible { serverSocket.accept() }
+                accepted = acceptedSocket
+                serverSocket.close()
                 listener = null
-                backend = client
-                backendOutput = client.getOutputStream()
-                io.execute { DlcServerService.handleClient(accepted) }
-                io.execute { writeBackendLoop() }
-                readBackendLoop(context, client)
+                if (closed.get() || !isActive || !backendRef.compareAndSet(null, openedClient)) {
+                    return@launch
+                }
+                val serverJob = launch { runInterruptible { DlcServerService.handleClient(acceptedSocket) } }
+                val writerJob = launch { writeBackendLoop(openedClient) }
+                readBackendLoop(context, openedClient)
+                writerJob.cancel()
+                serverJob.cancel()
             } catch (_: IOException) {
                 closeChannel(context)
             } finally {
                 try { listener?.close() } catch (_: IOException) {}
+                try { accepted?.close() } catch (_: IOException) {}
+                try { client?.close() } catch (_: IOException) {}
                 closeBackend()
             }
         }
     }
 
-    private fun enqueue(bytes: ByteArray) {
-        if (!closed && bytes.isNotEmpty()) toBackend.offer(bytes)
-    }
-
-    private fun writeBackendLoop() {
+    private suspend fun writeBackendLoop(socket: Socket) {
         try {
-            while (!closed) {
-                val bytes = toBackend.poll(1, TimeUnit.SECONDS) ?: continue
-                if (bytes === CLOSE_MARKER) return
-                val output = backendOutput
-                if (output == null) {
-                    toBackend.offer(bytes)
-                    Thread.sleep(10)
-                    continue
+            val output = socket.getOutputStream()
+            for (bytes in toBackend) {
+                runInterruptible {
+                    output.write(bytes)
+                    output.flush()
                 }
-                output.write(bytes)
-                output.flush()
             }
         } catch (_: IOException) {
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
         }
     }
 
-    private fun readBackendLoop(context: ChannelHandlerContext, socket: Socket) {
+    private suspend fun readBackendLoop(context: ChannelHandlerContext, socket: Socket) {
         try {
-            socket.getInputStream().use { input: InputStream ->
+            socket.getInputStream().use { input ->
                 val buffer = ByteArray(16 * 1024)
-                while (!closed) {
-                    val count = input.read(buffer)
+                while (!closed.get()) {
+                    val count = runInterruptible { input.read(buffer) }
                     if (count < 0) break
                     if (count == 0) continue
                     val bytes = buffer.copyOf(count)
-                    context.executor().execute {
-                        writeRaw(context, bytes)
-                    }
+                    context.executor().execute { writeRaw(context, bytes) }
                 }
             }
         } catch (_: IOException) {
@@ -161,14 +151,10 @@ class DlcPortMultiplexerHandler : ChannelInboundHandlerAdapter() {
     }
 
     private fun closeBackend() {
-        if (closed) return
-        closed = true
-        toBackend.offer(CLOSE_MARKER)
-        try { backendOutput?.close() } catch (_: IOException) {}
-        backendOutput = null
-        try { backend?.close() } catch (_: IOException) {}
-        backend = null
-        io.shutdownNow()
+        if (!closed.compareAndSet(false, true)) return
+        toBackend.close()
+        try { backendRef.getAndSet(null)?.close() } catch (_: IOException) {}
+        scope.cancel()
     }
 
     override fun channelInactive(context: ChannelHandlerContext) {
@@ -186,11 +172,25 @@ class DlcPortMultiplexerHandler : ChannelInboundHandlerAdapter() {
         context.close()
     }
 
-    private enum class Mode { PROBING, MINECRAFT, DLC }
+    private sealed interface Mode {
+        class Probing : Mode {
+            val probe = ByteArray(PREFACE.size)
+            var size = 0
+
+            fun consume(input: ByteBuf): Boolean {
+                val count = minOf(PREFACE.size - size, input.readableBytes())
+                input.readBytes(probe, size, count)
+                size += count
+                return size == PREFACE.size
+            }
+        }
+
+        object Minecraft : Mode
+        object Dlc : Mode
+    }
 
     companion object {
         @JvmField val PREFACE = byteArrayOf('D'.code.toByte(), 'L'.code.toByte(), 'C'.code.toByte(), 'M'.code.toByte(), 1)
-        private val CLOSE_MARKER = ByteArray(0)
         private const val CONNECT_TIMEOUT_MILLIS = 5000
     }
 }

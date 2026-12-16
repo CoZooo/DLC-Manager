@@ -20,6 +20,8 @@ import net.minecraft.network.chat.Component
 abstract class DlcManagerPageScreen(page: DlcUiPage = DlcUiPage.MANAGER) : DlcApricityScreen(page) {
     protected var searchClearButton: DlcUiButton? = null
     protected var searchQuery = ""
+    private var searchLanguage: String? = null
+    private var cachedEntries: List<DlcUiAsyncSearch.Entry<String>>? = null
     internal var tooltip: DlcUiTooltip? = null
     private var layoutDocument: Document? = null
     private var layoutGeneration = -1L
@@ -58,11 +60,24 @@ abstract class DlcManagerPageScreen(page: DlcUiPage = DlcUiPage.MANAGER) : DlcAp
         document.getElementById("category-label").setTextContent(layoutTranslate("dlc_manager.ui.categories"))
         document.getElementById("tools-label").setTextContent(layoutTranslate("dlc_manager.ui.tools"))
         if (layoutDocument !== document || layoutGeneration != document.refreshGeneration) {
+            invalidateSearchEntries()
             layoutDocument = document
             layoutGeneration = document.refreshGeneration
             tooltip = DlcUiTooltip(document)
             bindSidebar(document)
             bindSearch(document)
+        }
+    }
+
+    protected fun invalidateSearchEntries() {
+        cachedEntries = null
+    }
+
+    protected fun searchEntries(language: String, build: () -> List<DlcUiAsyncSearch.Entry<String>>): List<DlcUiAsyncSearch.Entry<String>> {
+        if (language == searchLanguage) cachedEntries?.let { return it }
+        return build().also {
+            cachedEntries = it
+            searchLanguage = language
         }
     }
 
@@ -93,7 +108,7 @@ abstract class DlcManagerPageScreen(page: DlcUiPage = DlcUiPage.MANAGER) : DlcAp
         return DlcUiRows.managerRow(document, entry, name, enabled, pending)
     }
 
-    protected fun managerToggle(document: Document, entry: Element, enabled: Boolean, action: Runnable): DlcUiButton {
+    protected fun managerToggle(document: Document, entry: Element, enabled: Boolean, action: () -> Unit): DlcUiButton {
         val toggle = button(document, entry, layoutTranslate(if (enabled) "dlc_manager.toggle.on" else "dlc_manager.toggle.off"), action)
         toggle.getElement().setAttribute("class", "button toggle" + if (enabled) " on" else "")
         toggle.getElement().setAttribute("aria-pressed", enabled.toString())
@@ -162,10 +177,11 @@ abstract class DlcManagerPageScreen(page: DlcUiPage = DlcUiPage.MANAGER) : DlcAp
         searchClearButton = button(document, actions, "×") {
             input.setValue("")
             searchBinding.run()
+        }.also {
+            it.getElement().setAttribute("class", "button clear-search")
+            it.getElement().setAttribute("aria-label", layoutTranslate("dlc_manager.ui.clear_search"))
+            it.setEnabled(searchQuery.isNotBlank())
         }
-        searchClearButton!!.getElement().setAttribute("class", "button clear-search")
-        searchClearButton!!.getElement().setAttribute("aria-label", layoutTranslate("dlc_manager.ui.clear_search"))
-        searchClearButton!!.setEnabled(searchQuery.isNotBlank())
     }
 
     protected fun updateAnimations(document: Document, now: Long) {

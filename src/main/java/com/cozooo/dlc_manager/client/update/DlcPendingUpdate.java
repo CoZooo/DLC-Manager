@@ -1,6 +1,12 @@
 package com.cozooo.dlc_manager.client.update;
 
+import com.cozooo.dclanguage.DcArray;
+import com.cozooo.dclanguage.DcBoolean;
 import com.cozooo.dclanguage.DcDocuments;
+import com.cozooo.dclanguage.DcNumber;
+import com.cozooo.dclanguage.DcObject;
+import com.cozooo.dclanguage.DcString;
+import com.cozooo.dclanguage.DcValue;
 import com.cozooo.dlc_manager.client.pack.DlcPackUpdateCoordinator;
 import com.cozooo.dlc_manager.client.pack.DlcPackRecovery;
 import com.cozooo.dlc_manager.core.DlcConfig;
@@ -8,8 +14,6 @@ import com.cozooo.dlc_manager.core.DlcDcFormatUtil;
 import com.cozooo.dlc_manager.core.DlcFileMatch;
 import com.cozooo.dlc_manager.core.DlcPaths;
 import com.cozooo.dlc_manager.core.DlcStateConfig;
-import com.google.gson.JsonArray;
-import com.google.gson.JsonObject;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -36,30 +40,30 @@ public final class DlcPendingUpdate {
         String id = UUID.randomUUID().toString();
         Path directory = update.resolve("jobs").resolve(id);
         Files.createDirectories(directory);
-        JsonArray archives = new JsonArray();
+        DcArray archives = new DcArray();
         boolean uninstall = false;
         for (int index = 0; index < packages.size(); index++) {
             DlcUpdatePackage pkg = packages.get(index);
             String name = "archive-" + index + ".zip";
             Path copy = directory.resolve(name);
             Files.copy(pkg.getArchivePath(), copy, StandardCopyOption.COPY_ATTRIBUTES);
-            JsonObject archive = new JsonObject();
-            archive.addProperty("file", name);
-            archive.addProperty("hash", DlcFileMatch.hash(copy));
-            archive.addProperty("ignore_unknown", pkg.getCompatibilityAction() == DlcUpdatePackage.CompatibilityAction.IGNORE);
-            JsonArray worlds = new JsonArray();
+            DcObject archive = new DcObject();
+            archive.put("file", name);
+            archive.put("hash", DlcFileMatch.hash(copy));
+            archive.put("ignore_unknown", pkg.getCompatibilityAction() == DlcUpdatePackage.CompatibilityAction.IGNORE);
+            DcArray worlds = new DcArray();
             for (String world : pkg.getBackupWorlds()) worlds.add(world);
-            archive.add("backup_worlds", worlds);
-            archive.addProperty("restore_worlds", pkg.isRestoreWorldsAfterReapply());
+            archive.put("backup_worlds", worlds);
+            archive.put("restore_worlds", pkg.isRestoreWorldsAfterReapply());
             archives.add(archive);
             uninstall |= pkg.isAllowUninstallPacks();
         }
-        JsonObject request = new JsonObject();
-        request.addProperty("format", 1);
-        request.addProperty("job", id);
-        request.addProperty("force_missing", forceMissing);
-        request.addProperty("uninstall_incompatible_packs", uninstall);
-        request.add("archives", archives);
+        DcObject request = new DcObject();
+        request.put("format", 1);
+        request.put("job", id);
+        request.put("force_missing", forceMissing);
+        request.put("uninstall_incompatible_packs", uninstall);
+        request.put("archives", archives);
         write(update.resolve("pending_update.dc"), request);
         try { locate(update); }
         catch (IOException exception) {
@@ -86,9 +90,9 @@ public final class DlcPendingUpdate {
         try {
             locate(update);
             if (Files.exists(recovery)) {
-                JsonObject previous = DcDocuments.read(recovery).toJson();
-                directory = job(update, previous.get("job").getAsString());
-                if (!previous.has("committed") || !previous.get("committed").getAsBoolean()) {
+                DcObject previous = DcDocuments.read(recovery).toObject();
+                directory = job(update, previous.getString("job"));
+                if (!readBoolean(previous, "committed")) {
                     journal = DlcUpdateJournal.open(DlcPaths.gameDir(), directory);
                     DlcPackRecovery.recover(DlcPaths.gameDir(), root);
                     journal.rollback();
@@ -97,34 +101,36 @@ public final class DlcPendingUpdate {
                 saveResult(true, "OK", restartRequired);
                 return true;
             }
-            JsonObject request = DcDocuments.read(pending).toJson();
-            if (!request.has("format") || request.get("format").getAsInt() != 1) throw new IOException("Unsupported pending update format");
-            directory = job(update, request.get("job").getAsString());
+            DcObject request = DcDocuments.read(pending).toObject();
+            if (readInt(request, "format") != 1) throw new IOException("Unsupported pending update format");
+            directory = job(update, request.getString("job"));
             List<DlcUpdatePackage> packages = new ArrayList<>();
-            for (var value : request.getAsJsonArray("archives")) {
-                JsonObject archive = value.getAsJsonObject();
-                Path path = directory.resolve(archive.get("file").getAsString()).normalize();
+            DcArray requestArchives = request.getArray("archives");
+            for (var value : requestArchives == null ? new DcArray() : requestArchives) {
+                DcObject archive = value.asObject();
+                Path path = directory.resolve(archive.getString("file")).normalize();
                 if (!path.startsWith(directory) || !Files.isRegularFile(path) || Files.isSymbolicLink(path)) throw new IOException("Invalid pending update archive");
-                if (!DlcFileMatch.hash(path).equals(archive.get("hash").getAsString())) throw new IOException("Pending update archive changed: " + path.getFileName());
+                if (!DlcFileMatch.hash(path).equals(archive.getString("hash"))) throw new IOException("Pending update archive changed: " + path.getFileName());
                 DlcUpdatePackage pkg = DlcUpdatePackage.fromZip(path);
                 if (pkg == null) throw new IOException("Invalid pending update package");
-                boolean ignore = archive.has("ignore_unknown") && archive.get("ignore_unknown").getAsBoolean();
+                boolean ignore = readBoolean(archive, "ignore_unknown");
                 if (!ignore && !pkg.getManifest().getUnknownParameters().isEmpty()) {
                     throw new IOException("Unknown update parameters: " + String.join(", ", pkg.getManifest().getUnknownParameters()));
                 }
                 pkg.setCompatibilityAction(ignore ? DlcUpdatePackage.CompatibilityAction.IGNORE : DlcUpdatePackage.CompatibilityAction.RESUME);
-                if (archive.has("backup_worlds")) {
+                DcArray backupWorlds = archive.getArray("backup_worlds");
+                if (backupWorlds != null) {
                     List<String> worlds = new ArrayList<>();
-                    for (var world : archive.getAsJsonArray("backup_worlds")) worlds.add(world.getAsString());
+                    for (var world : backupWorlds) worlds.add(world.asString());
                     pkg.setBackupWorlds(worlds);
                 }
-                pkg.setRestoreWorldsAfterReapply(archive.has("restore_worlds") && archive.get("restore_worlds").getAsBoolean());
+                pkg.setRestoreWorldsAfterReapply(readBoolean(archive, "restore_worlds"));
                 packages.add(pkg);
             }
             if (packages.isEmpty()) throw new IOException("Pending update contains no packages");
-            JsonObject marker = new JsonObject();
-            marker.addProperty("job", request.get("job").getAsString());
-            marker.addProperty("committed", false);
+            DcObject marker = new DcObject();
+            marker.put("job", request.getString("job"));
+            marker.put("committed", false);
             write(recovery, marker);
             journal = DlcUpdateJournal.open(DlcPaths.gameDir(), directory);
             journal.capture(DlcPaths.gameDir().resolve("config/dlc_manager"));
@@ -142,13 +148,13 @@ public final class DlcPendingUpdate {
             packSession = coordinator.prepareForUpdate(
                 version.getBaseNew() == null ? version.getBase() : version.getBaseNew(),
                 version.getDlcNew() == null ? version.getDlcOld() : version.getDlcNew(),
-                request.has("uninstall_incompatible_packs") && request.get("uninstall_incompatible_packs").getAsBoolean());
+                readBoolean(request, "uninstall_incompatible_packs"));
             DlcUpdateService.UpdateApplyResult result = DlcUpdateService.resumeUpdates(packages,
-                request.has("force_missing") && request.get("force_missing").getAsBoolean(), (status, progress) -> log.accept(status));
+                readBoolean(request, "force_missing"), (status, progress) -> log.accept(status));
             if (!result.isSuccess() || result.isHelperScheduled()) throw new IOException(result.getMessage());
             packSession.finishAfterSuccessfulUpdate();
             DlcConfig.reloadFromDisk(com.cozooo.dlc_manager.platform.DlcPlatformServices.isDedicatedServer());
-            marker.addProperty("committed", true);
+            marker.put("committed", true);
             write(recovery, marker);
             saveResult(true, "OK", restartRequired);
             log.accept(restartRequired ? "Pending hot update completed; restart required to reload mods" : "Pending hot update completed");
@@ -192,9 +198,9 @@ public final class DlcPendingUpdate {
         return Files.exists(directory.resolve("pending_update.dc")) || Files.exists(directory.resolve("pending_recovery.dc"));
     }
 
-    public static JsonObject readResult() throws IOException {
+    public static DcObject readResult() throws IOException {
         Path path = resultPath();
-        return Files.exists(path) ? DcDocuments.read(path).toJson() : null;
+        return Files.exists(path) ? DcDocuments.read(path).toObject() : null;
     }
 
     public static void acknowledgeResult() throws IOException { Files.deleteIfExists(resultPath()); }
@@ -204,20 +210,20 @@ public final class DlcPendingUpdate {
     private static Path locatorPath() { return DlcPaths.gameDir().resolve(".dlc-manager/pending_update_location.dc"); }
 
     private static void locate(Path update) throws IOException {
-        JsonObject locator = new JsonObject();
-        locator.addProperty("directory", DlcUpdateJournal.relativePath(DlcPaths.gameDir(), update));
+        DcObject locator = new DcObject();
+        locator.put("directory", DlcUpdateJournal.relativePath(DlcPaths.gameDir(), update));
         write(locatorPath(), locator);
     }
 
     private static Path locateUpdate(Path root) throws IOException {
         if (!Files.exists(locatorPath())) return root.resolve("tmp/update").toAbsolutePath().normalize();
-        Path path = DlcUpdateJournal.resolveRelativePath(DlcPaths.gameDir(), DcDocuments.read(locatorPath()).toJson().get("directory").getAsString());
+        Path path = DlcUpdateJournal.resolveRelativePath(DlcPaths.gameDir(), DcDocuments.read(locatorPath()).toObject().getString("directory"));
         if (!path.endsWith(Path.of("tmp/update"))) throw new IOException("Invalid pending update location");
         return path;
     }
 
     private static Path job(Path update, String id) throws IOException {
-        if (!id.matches("[0-9a-fA-F-]{36}")) throw new IOException("Invalid pending update job");
+        if (id == null || !id.matches("[0-9a-fA-F-]{36}")) throw new IOException("Invalid pending update job");
         Path directory = update.resolve("jobs").resolve(id).toAbsolutePath().normalize();
         for (Path part = directory; part != null && part.startsWith(update.toAbsolutePath().normalize()); part = part.getParent()) {
             if (Files.isSymbolicLink(part)) throw new IOException("Invalid pending update job link");
@@ -230,15 +236,33 @@ public final class DlcPendingUpdate {
     }
 
     private static void saveResult(boolean success, String message, boolean restart, boolean rollbackComplete) throws IOException {
-        JsonObject result = new JsonObject();
-        result.addProperty("success", success);
-        result.addProperty("rollback_complete", rollbackComplete);
-        result.addProperty("message", message);
-        result.addProperty("restart_required", restart);
+        DcObject result = new DcObject();
+        result.put("success", success);
+        result.put("rollback_complete", rollbackComplete);
+        result.put("message", message);
+        result.put("restart_required", restart);
         write(resultPath(), result);
     }
 
-    private static void write(Path path, JsonObject value) throws IOException {
-        DlcDcFormatUtil.writeDocument(path, DcDocuments.fromJson(value));
+    private static void write(Path path, DcObject value) throws IOException {
+        DlcDcFormatUtil.writeDocument(path, DcDocuments.fromObject(value));
+    }
+
+    private static boolean readBoolean(DcObject obj, String key) {
+        if (obj == null) return false;
+        DcValue value = obj.get(key);
+        if (value instanceof DcBoolean b) return b.value();
+        if (value instanceof DcString s) return Boolean.parseBoolean(s.value());
+        return false;
+    }
+
+    private static int readInt(DcObject obj, String key) {
+        if (obj == null) return -1;
+        DcValue value = obj.get(key);
+        if (value instanceof DcNumber n) return n.asInt();
+        if (value instanceof DcString s) {
+            try { return Integer.parseInt(s.value().trim()); } catch (NumberFormatException ignored) { }
+        }
+        return -1;
     }
 }

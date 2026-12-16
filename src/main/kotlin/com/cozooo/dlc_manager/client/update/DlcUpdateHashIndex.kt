@@ -2,125 +2,137 @@ package com.cozooo.dlc_manager.client.update
 
 import com.cozooo.dclanguage.DcDocument
 import com.cozooo.dclanguage.DcDocuments
+import com.cozooo.dclanguage.DcObject
 import com.cozooo.dlc_manager.core.DlcDcFormatUtil
 import com.cozooo.dlc_manager.core.DlcFileMatch
 import com.cozooo.dlc_manager.core.DlcPathUtil
-import com.google.gson.JsonObject
 import java.io.IOException
-import java.nio.file.Files
-import java.nio.file.LinkOption
+import java.nio.file.FileVisitResult.CONTINUE
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
-import java.util.Locale
-import java.util.concurrent.Callable
-import java.util.concurrent.ExecutionException
-import java.util.concurrent.Executors
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.io.path.ExperimentalPathApi
+import kotlin.io.path.exists
+import kotlin.io.path.isDirectory
+import kotlin.io.path.isRegularFile
+import kotlin.io.path.isSymbolicLink
+import kotlin.io.path.visitFileTree
 
-class DlcUpdateHashIndex private constructor(private val hashes: Map<String, String>) {
+class DlcUpdateHashIndex private constructor(hashes: Map<String, String>) {
+    private val namesByHash by lazy {
+        hashes.entries.groupBy({ it.value.lowercase() }, { it.key })
+    }
+
     fun findDeleteMatches(gameDir: Path, raw: String, expectedHash: String?): List<Path> {
         val named = DlcPathUtil.findMatches(gameDir, raw)
         if (named.isNotEmpty()) return named
-        val pattern = DlcPathUtil.normalizePattern(raw) ?: return emptyList()
-        if (!pattern.startsWith("mods/") || expectedHash == null) return emptyList()
-        val expected = expectedHash.trim().lowercase(Locale.ROOT)
-        if (!expected.matches(Regex("[0-9a-f]{64}"))) return emptyList()
+        val pattern = DlcPathUtil.normalizePattern(raw)?.takeIf { it.startsWith("mods/") } ?: return emptyList()
+        val expected = expectedHash?.trim()?.lowercase()?.takeIf(sha256::matches) ?: return emptyList()
         val parentPattern = pattern.substringBeforeLast('/')
-        val mods = gameDir.resolve("mods").toAbsolutePath().normalize()
-        return hashes.entries.mapNotNull { (name, hash) ->
-            val file = mods.resolve(name).normalize()
-            val parent = "mods" + if (name.contains('/')) "/" + name.substringBeforeLast('/') else ""
-            file.takeIf { expected.equals(hash, true) && DlcPathUtil.matches(parentPattern, parent) &&
-                file.startsWith(mods) && isSafeFile(mods, file) }
+        val mods = gameDir.modsDirectory()
+        return namesByHash[expected].orEmpty().mapNotNull { name ->
+            if (!DlcPathUtil.matches(parentPattern, "mods/$name".substringBeforeLast('/'))) return@mapNotNull null
+            mods.resolve(name).normalize().takeIf { isSafeFile(mods, it) }
         }.sorted()
     }
 
     companion object {
-        private val WORKER = Executors.newSingleThreadExecutor { task ->
-            Thread(task, "dlc-update-hashes").apply { isDaemon = true }
-        }
+        private val sha256 = Regex("[0-9a-f]{64}")
+        private val indexLock = ReentrantLock(true)
 
         @JvmStatic
         @Throws(IOException::class)
-        fun prepare(gameDir: Path, dlcRoot: Path): DlcUpdateHashIndex = onWorker { synchronize(gameDir, dlcRoot) }
+        fun prepare(gameDir: Path, dlcRoot: Path): DlcUpdateHashIndex = withIndexLock {
+            val path = dlcRoot.indexPath()
+            val document = if (path.exists()) DcDocuments.read(path) else DcDocuments.create()
+            var dirty = !document.root().has("files")
+            val files = document.files()
+            val mods = gameDir.modsDirectory()
+            val current = buildMap {
+                for (file in mods.regularFiles()) {
+                    if (!isSafeFile(mods, file)) continue
+                    val name = mods.relativize(file).toString().replace('\\', '/')
+                    val cached = files.getDcString(name)?.value()
+                    val hash = cached?.takeIf(String::isNotBlank) ?: DlcFileMatch.hashOutsideScan(file).also {
+                        files.put(name, it)
+                        dirty = true
+                    }
+                    put(name, hash)
+                }
+            }
+            if (files.keySet().retainAll(current.keys)) dirty = true
+            if (dirty) DlcDcFormatUtil.writeDocument(path, document)
+            DlcUpdateHashIndex(current)
+        }
 
         @JvmStatic
         @Throws(IOException::class)
         fun invalidate(gameDir: Path, dlcRoot: Path, changed: List<String>) {
-            val mods = gameDir.resolve("mods").toAbsolutePath().normalize()
-            val targets = changed.map { gameDir.resolve(it).toAbsolutePath().normalize() }
-                .filter { it.startsWith(mods) || mods.startsWith(it) }
+            val mods = gameDir.modsDirectory()
+            val targets = changed.mapNotNullTo(hashSetOf()) { name ->
+                val path = gameDir.resolve(name).toAbsolutePath().normalize()
+                path.takeIf { it.startsWith(mods) || mods.startsWith(it) }
+            }
             if (targets.isEmpty()) return
-            onWorker {
-                val indexPath = indexPath(dlcRoot)
-                if (Files.exists(indexPath)) {
-                    val document = DcDocuments.read(indexPath)
-                    val files = files(document)
-                    var dirty = false
-                    for (name in files.keySet().toList()) {
-                        val file = gameDir.resolve("mods").resolve(name).toAbsolutePath().normalize()
-                        if (targets.any { file.startsWith(it) }) {
-                            files.addProperty(name, "")
-                            dirty = true
-                        }
-                    }
-                    if (dirty) DlcDcFormatUtil.writeDocument(indexPath, document)
-                }
-            }
-        }
-
-        private fun synchronize(gameDir: Path, dlcRoot: Path): DlcUpdateHashIndex {
-            val path = indexPath(dlcRoot)
-            val document = if (Files.exists(path)) DcDocuments.read(path) else DcDocuments.create()
-            val files = files(document)
-            val current = linkedMapOf<String, String>()
-            val mods = gameDir.resolve("mods").toAbsolutePath().normalize()
-            if (Files.isDirectory(mods, LinkOption.NOFOLLOW_LINKS)) {
-                Files.walk(mods).use { stream ->
-                    for (file in stream.filter { Files.isRegularFile(it, LinkOption.NOFOLLOW_LINKS) }.sorted().toList()) {
-                        if (!isSafeFile(mods, file)) continue
-                        val name = mods.relativize(file).toString().replace('\\', '/')
-                        val saved = files.get(name)
-                        var hash = if (saved != null && saved.isJsonPrimitive && saved.asJsonPrimitive.isString) saved.asString else ""
-                        if (hash.isBlank()) hash = DlcFileMatch.hash(file)
-                        current[name] = hash
+            withIndexLock {
+                val path = dlcRoot.indexPath()
+                if (!path.exists()) return@withIndexLock
+                val document = DcDocuments.read(path)
+                val files = document.files()
+                var dirty = false
+                for (name in files.keySet()) {
+                    val file = mods.resolve(name).normalize()
+                    if (file.ancestors().any(targets::contains)) {
+                        files.put(name, "")
+                        dirty = true
                     }
                 }
+                if (dirty) DlcDcFormatUtil.writeDocument(path, document)
             }
-            for (name in files.keySet().toList()) if (!current.containsKey(name)) files.remove(name)
-            current.forEach { (name, hash) -> files.addProperty(name, hash) }
-            DlcDcFormatUtil.writeDocument(path, document)
-            return DlcUpdateHashIndex(current.toMap())
         }
 
-        private fun isSafeFile(mods: Path, file: Path): Boolean {
-            if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) return false
-            var part: Path? = file
-            while (part != null && part.startsWith(mods)) {
-                if (Files.isSymbolicLink(part)) return false
-                part = part.parent
+        @OptIn(ExperimentalPathApi::class)
+        private fun Path.regularFiles(): List<Path> {
+            if (!isDirectory(NOFOLLOW_LINKS)) return emptyList()
+            val paths = mutableListOf<Path>()
+            visitFileTree {
+                onVisitFile { path, attributes ->
+                    if (attributes.isRegularFile) paths.add(path)
+                    CONTINUE
+                }
             }
-            return true
+            paths.sort()
+            return paths
         }
 
-        private fun files(document: DcDocument): JsonObject {
-            val value = document.root().get("files")
-            if (value != null && !value.isJsonObject) throw IOException("Invalid update hash list: files must be an object")
-            if (value == null) document.root().add("files", JsonObject())
-            return document.root().getAsJsonObject("files")
+        private fun Path.ancestors() = generateSequence(this) { it.parent }
+
+        private fun isSafeFile(mods: Path, file: Path) =
+            file.startsWith(mods) && file.isRegularFile(NOFOLLOW_LINKS) &&
+                file.ancestors().takeWhile { it.startsWith(mods) }.none { it.isSymbolicLink() }
+
+        private fun DcDocument.files() = caseSensitive(true).run {
+            if (!root().has("files")) root().put("files", DcObject())
+            category("files") ?: throw IOException("Invalid update hash list: files must be an object")
         }
 
-        private fun indexPath(dlcRoot: Path): Path = dlcRoot.resolve("tmp/update/hash_list.dc")
+        private fun Path.modsDirectory() = resolve("mods").toAbsolutePath().normalize()
+        private fun Path.indexPath() = resolve("tmp/update/hash_list.dc")
 
-        private fun <T> onWorker(work: Callable<T>): T {
+        private inline fun <T> withIndexLock(work: () -> T): T = try {
+            indexLock.lockInterruptibly()
             try {
-                return WORKER.submit(work).get()
-            } catch (exception: InterruptedException) {
-                Thread.currentThread().interrupt()
-                throw IOException("Interrupted while organizing update resources", exception)
-            } catch (exception: ExecutionException) {
-                val cause = exception.cause
-                if (cause is IOException) throw cause
-                throw IOException("Failed to organize update resources", cause)
+                work()
+            } finally {
+                indexLock.unlock()
             }
+        } catch (error: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw IOException("Interrupted while organizing update resources", error)
+        } catch (error: IOException) {
+            throw error
+        } catch (error: Exception) {
+            throw IOException("Failed to organize update resources", error)
         }
     }
 }

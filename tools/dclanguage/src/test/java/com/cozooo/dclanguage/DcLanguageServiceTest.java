@@ -1,16 +1,19 @@
 package com.cozooo.dclanguage;
 
-import com.google.gson.*;
 import org.junit.jupiter.api.Test;
-import java.io.InputStreamReader;
-import java.nio.charset.StandardCharsets;
+import java.io.IOException;
 import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class DcLanguageServiceTest {
     private DcLanguageService service() {
-        return new DcLanguageService(DcSchemaCatalog.fromJson(JsonParser.parseReader(new InputStreamReader(getClass().getResourceAsStream("/service/language-definition.json"), StandardCharsets.UTF_8)).getAsJsonObject()));
+        try (var input = getClass().getResourceAsStream("/service/language-definition.json")) {
+            return new DcLanguageService(DcSchemaCatalog.fromJson(input));
+        } catch (IOException exception) {
+            throw new IllegalStateException(exception);
+        }
     }
+
     @Test
     void usesGeneratedSchemaForRequiredTypesEnumsAndConstraints() {
         var service = service();
@@ -22,6 +25,7 @@ class DcLanguageServiceTest {
         assertTrue(issues.stream().anyMatch(issue -> issue.message().contains("boolean")));
         assertTrue(issues.stream().anyMatch(issue -> issue.message().contains("constraints")));
     }
+
     @Test
     void optionalCategoryRequiresItsFieldsOnlyWhenPresent() {
         var service = service();
@@ -29,6 +33,7 @@ class DcLanguageServiceTest {
         assertEquals(1, service.diagnostics("file:///test.dc", "[basic]\nidentifier='x'\n[optional]\n").size());
         assertTrue(service.diagnostics("file:///test.dc", "").get(0).message().contains("Required category"));
     }
+
     @Test
     void syntaxDiagnosticsHaveUtf16Ranges() {
         var issues = service().diagnostics("file:///test.dc", "[basic]\nidentifier = \"😀\" trailing\n");
@@ -36,6 +41,7 @@ class DcLanguageServiceTest {
         assertEquals(1, issues.get(0).range().start().line());
         assertEquals(18, issues.get(0).range().start().character());
     }
+
     @Test
     void completesCategoriesFieldsAndEnumValuesInIncompleteBuffers() {
         var service = service();
@@ -46,12 +52,14 @@ class DcLanguageServiceTest {
         assertEquals("\"hash\"", completions.get(0).insertText());
         assertEquals(7, completions.get(0).range().start().character());
     }
+
     @Test
     void doesNotCompleteInsideCommentsOrMultilineValues() {
         var service = service();
         assertTrue(service.completions("file:///test.dc", "[basic]\n# iden", new DcLanguageService.Position(1, 6)).isEmpty());
         assertTrue(service.completions("file:///test.dc", "[basic]\nidentifier = \"\"\"\niden", new DcLanguageService.Position(2, 4)).isEmpty());
     }
+
     @Test
     void hoverDescribesFieldAndAllowedValues() {
         var hover = service().hover("file:///test.dc", "[basic]\nidentifier='x'\nmode='hash'\n", new DcLanguageService.Position(2, 2));
@@ -60,6 +68,7 @@ class DcLanguageServiceTest {
         assertTrue(hover.markdown().contains("`hash`"));
         assertEquals(2, hover.range().start().line());
     }
+
     @Test
     void formattingChangesWhitespaceWithoutDeletingCommentsOrValues() throws Exception {
         String source = "\uFEFF# heading\r\n[ basic ] # category\r\nidentifier= '😀' # name\r\nunknown  = {\"data\": 2}\r\nbody = \"\"\"\r\n  [ untouched ]\r\n\"\"\"\r\n";
@@ -69,13 +78,15 @@ class DcLanguageServiceTest {
         assertTrue(written.contains("[basic] # category\r\n"));
         assertTrue(written.contains("identifier = '😀' # name\r\n"));
         assertTrue(written.contains("  [ untouched ]\r\n"));
-        assertEquals(DcDocuments.readText(source).toJson(), DcDocuments.readText(written).toJson());
+        assertEquals(DcDocuments.readText(source).toObject(), DcDocuments.readText(written).toObject());
         assertTrue(service().format(written, 2, true).isEmpty());
     }
+
     @Test
     void invalidSyntaxIsNeverFormattedAway() {
         assertTrue(service().format("identifier = \"broken", 4, true).isEmpty());
     }
+
     @Test
     void utf16CoordinatesHandleAstralCharactersAndAllNewlineStyles() {
         String text = "a😀b\r\nsecond\rlast\n";
@@ -86,29 +97,30 @@ class DcLanguageServiceTest {
         assertEquals(4, DcLanguageService.offset(text, new DcLanguageService.Position(0, 900)));
         assertEquals(4, DcLanguageService.offset(text, new DcLanguageService.Position(0, Integer.MAX_VALUE)));
     }
+
     @Test
     void choosesProfilesUsingMetadataRatherThanHardCodedDirectoryNames() throws Exception {
-        JsonObject definition = JsonParser.parseString("""
+        var catalog = DcSchemaCatalog.fromJson("""
             {"profiles":[
               {"id":"a","filePatterns":["**/special/*.dc"],"categories":[{"path":["a"],"fields":[{"name":"flag","type":"boolean"}]}]},
               {"id":"b","filePatterns":["**/other/*.dc"],"categories":[{"path":["b"],"fields":[{"name":"count","type":"number"}]}]}
             ]}
-            """).getAsJsonObject();
-        var catalog = DcSchemaCatalog.fromJson(definition);
+            """);
         assertEquals("a", catalog.select("file:///project/special/file.dc", null, null).id());
         assertEquals("b", catalog.select("C:\\project\\other\\file.dc", null, null).id());
         assertEquals("b", catalog.select("untitled:document", DcDocuments.readText("[b]\ncount=3").root(), null).id());
         assertThrows(IllegalArgumentException.class, () -> catalog.select("file:///file.dc", null, "missing"));
     }
+
     @Test
     void wildcardMetadataValidatesDynamicFieldsWithoutOverridingExplicitRules() {
-        var definition = JsonParser.parseString("""
+        var catalog = DcSchemaCatalog.fromJson("""
             {"profiles":[{"id":"dynamic","filePatterns":["**/*.dc"],"categories":[
               {"path":["translations"],"fields":[{"name":"enabled","type":"boolean"},{"name":"*","type":"string"}]},
               {"path":["entries","*"],"fields":[{"name":"identifier","type":"string","required":true}]}
             ]}]}
-            """).getAsJsonObject();
-        var service = new DcLanguageService(DcSchemaCatalog.fromJson(definition));
+            """);
+        var service = new DcLanguageService(catalog);
         var issues = service.diagnostics("file:///example.dc", "[translations]\nenabled=true\nzh_cn=123\n[entries.one]\nidentifier='ok'\n[entries.two]\nidentifier=false\n");
         assertEquals(2, issues.size());
         assertTrue(issues.stream().anyMatch(issue -> issue.message().contains("translations.zh_cn")));
@@ -118,13 +130,13 @@ class DcLanguageServiceTest {
 
     @Test
     void ambiguousOrUntitledDocumentsStillOfferMetadataCompletionsWithoutGuessingValidationRules() {
-        var definition = JsonParser.parseString("""
+        var catalog = DcSchemaCatalog.fromJson("""
             {"profiles":[
               {"id":"first","categories":[{"path":["basic"],"fields":[{"name":"identifier","type":"string","required":true}]}]},
               {"id":"second","categories":[{"path":["basic"],"fields":[{"name":"identifier","type":"string","required":true}]}]}
             ]}
-            """).getAsJsonObject();
-        var service = new DcLanguageService(DcSchemaCatalog.fromJson(definition));
+            """);
+        var service = new DcLanguageService(catalog);
         assertTrue(service.diagnostics("untitled:new", "[basic]\n").isEmpty());
         var completions = service.completions("untitled:new", "[basic]\niden", new DcLanguageService.Position(1, 4));
         assertEquals(1, completions.size());
@@ -141,19 +153,20 @@ class DcLanguageServiceTest {
         assertEquals("[basic]\nidentifier = 'existing' # keep\n", completed);
     }
 
-    @org.junit.jupiter.api.Test
+    @Test
     void completionNeverInsertsRootOrWildcardCategories() {
-        var service = new DcLanguageService(DcSchemaCatalog.fromJson(com.google.gson.JsonParser.parseString("""
+        var service = new DcLanguageService(DcSchemaCatalog.fromJson("""
             {"profiles":[{"id":"example","categories":[
               {"path":[],"fields":[]},
               {"path":["entries","*"],"fields":[]},
               {"path":["basic"],"fields":[]}
             ]}]}
-            """).getAsJsonObject()));
-        var completions = service.completions("untitled:test", "[", new DcLanguageService.Position(0,1), "example");
-        org.junit.jupiter.api.Assertions.assertEquals(1, completions.size());
-        org.junit.jupiter.api.Assertions.assertEquals("[basic]", completions.get(0).insertText());
+            """));
+        var completions = service.completions("untitled:test", "[", new DcLanguageService.Position(0, 1), "example");
+        assertEquals(1, completions.size());
+        assertEquals("[basic]", completions.get(0).insertText());
     }
+
     @Test
     void defaultLanguageDoesNotRegisterApplicationFields() {
         var catalog = DcSchemaCatalog.loadDefault();
@@ -167,17 +180,15 @@ class DcLanguageServiceTest {
 
     @Test
     void explicitDefinitionsRegisterDefaultsUsingThePublicFieldApi() {
-        var definition = JsonParser.parseString("""
+        var catalog = DcSchemaCatalog.fromJson("""
             {"profiles":[{"id":"application","categories":[{"path":["options"],"fields":[
               {"name":"enabled","type":"boolean","defaultValue":false}
             ]}]}]}
-            """).getAsJsonObject();
-        var catalog = DcSchemaCatalog.fromJson(definition);
+            """);
         var language = catalog.language(catalog.profile("application"));
         var field = language.categories().get("options").fields().get("enabled").field();
         assertTrue(field.hasDefault());
-        assertEquals(new JsonPrimitive(false), field.defaultValue());
+        assertEquals(DcBoolean.FALSE, field.defaultValue());
         assertTrue(DcSchemaCatalog.loadDefault().profiles().isEmpty());
     }
-
 }

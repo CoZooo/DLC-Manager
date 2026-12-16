@@ -102,8 +102,8 @@ class DlcRequiredInstallerTest {
         assertEquals("keep", Files.readString(game.resolve("config/unrelated.txt")));
         assertFalse(Files.exists(game.resolve("config/added.txt")));
         var history = DlcDcFormatUtil.readGeneric(root.resolve("tmp/required/history.dc"));
-        var item = history.getAsJsonObject("resources").getAsJsonObject(entry.getHistoryKey());
-        assertEquals("DLC/required/bundle.ZIP", item.get("source").getAsString());
+        var item = history.getObject("resources").getObject(entry.getHistoryKey());
+        assertEquals("DLC/required/bundle.ZIP", item.get("source").asString());
     }
 
     @Test void unzipControlsExtractionRegardlessOfTargetSuffixAndSupportsMultipleDirectories() throws Exception {
@@ -160,7 +160,7 @@ class DlcRequiredInstallerTest {
         assertTrue(reloaded.isUnzip());
         assertTrue(reloaded.getDependencies().get(0).getEntry().isUnzip());
         assertTrue(Files.readString(config).contains("# keep unzip setting"));
-        assertEquals("keep", DlcDcFormatUtil.read(config).get("future").getAsString());
+        assertEquals("keep", DlcDcFormatUtil.read(config).get("future").asString());
     }
 
     @Test void modeNameStillChecksExtractedMembersWithoutRequiringTheirContentHash() throws Exception {

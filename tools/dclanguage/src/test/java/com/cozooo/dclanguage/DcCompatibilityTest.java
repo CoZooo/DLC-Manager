@@ -1,7 +1,5 @@
 package com.cozooo.dclanguage;
 
-import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -20,28 +18,28 @@ class DcCompatibilityTest {
     @ValueSource(strings = {"remote", "relations", "history", "state", "update", "notice"})
     void readsExistingSyntaxAndRoundTripsIt(String name) throws Exception {
         String text = fixture(name + ".dc");
-        JsonObject expected = JsonParser.parseString(fixture(name + ".json")).getAsJsonObject();
+        DcObject expected = DcJsonCodec.parseObject(fixture(name + ".json"));
         DcDocument document = DcDocuments.readText(text);
 
-        assertEquals(expected, document.toJson());
+        assertEquals(expected, document.toObject());
         assertEquals(text, DcDocuments.writeText(document));
         assertEquals(expected, DcDocuments.readText(
-            DcDocuments.writeText(document, DcWriteOptions.NORMALIZE)).toJson());
+            DcDocuments.writeText(document, DcWriteOptions.NORMALIZE)).toObject());
     }
 
     @Test
     void changesOneKnownFieldWithoutRemovingUnknownValuesOrFormatting() throws Exception {
         String text = fixture("remote.dc");
         DcDocument document = DcDocuments.readText(text);
-        JsonObject vendor = document.category("basic").getAsJsonObject("vendor").deepCopy();
+        DcObject vendor = document.category("basic").getObject("vendor").deepCopy();
 
         document.set("basic", "mode", "name");
         String written = DcDocuments.writeText(document);
 
         assertEquals(text.replace("mode = \"hash\"", "mode = \"name\""), written);
         DcDocument reread = DcDocuments.readText(written);
-        assertEquals(vendor, reread.category("basic").getAsJsonObject("vendor"));
-        assertTrue(reread.get("basic", "optional").isJsonNull());
+        assertEquals(vendor, reread.category("basic").getObject("vendor"));
+        assertTrue(reread.get("basic", "optional").isNull());
         assertEquals("主要内容", reread.getString("DisplayName", "zh_cn"));
     }
 
@@ -49,12 +47,12 @@ class DcCompatibilityTest {
     void mutableHistoryRootPreservesResourceIdentityAndUnchangedTargets() throws Exception {
         String text = fixture("history.dc");
         DcDocument document = DcDocuments.readText(text);
-        JsonObject snapshot = document.toJson();
-        JsonObject backup = document.root().getAsJsonObject("backups")
-            .getAsJsonObject("original.1791500000000");
+        DcObject snapshot = document.toObject();
+        DcObject backup = document.root().getObject("backups")
+            .getObject("original.1791500000000");
 
-        backup.addProperty("old", true);
-        backup.addProperty("path", "tmp/required/required.example.1791500000000.old");
+        backup.put("old", true);
+        backup.put("path", "tmp/required/required.example.1791500000000.old");
         String written = DcDocuments.writeText(document);
         DcDocument reread = DcDocuments.readText(written);
 
@@ -62,10 +60,10 @@ class DcCompatibilityTest {
             .replace("path = \"tmp/required/required.example.1791500000000\"",
                 "path = \"tmp/required/required.example.1791500000000.old\""), written);
         assertEquals(snapshot.get("resources"), reread.root().get("resources"));
-        assertFalse(snapshot.getAsJsonObject("backups")
-            .getAsJsonObject("original.1791500000000").get("old").getAsBoolean());
-        assertTrue(reread.root().getAsJsonObject("backups")
-            .getAsJsonObject("original.1791500000000").get("old").getAsBoolean());
+        assertFalse(snapshot.getObject("backups")
+            .getObject("original.1791500000000").get("old").asBoolean());
+        assertTrue(reread.root().getObject("backups")
+            .getObject("original.1791500000000").get("old").asBoolean());
     }
 
     @Test
@@ -74,12 +72,12 @@ class DcCompatibilityTest {
         DcDocument document = DcDocuments.readText(text);
 
         document.category("dependencies", "extra", "dependencies", "library.with.dots", "tip")
-            .addProperty("en_us", "Updated nested dependency");
+            .put("en_us", "Updated nested dependency");
         String written = DcDocuments.writeText(document);
 
         assertEquals(text.replace("Nested dependency", "Updated nested dependency"), written);
         DcDocument reread = DcDocuments.readText(written);
-        assertEquals(document.toJson(), reread.toJson());
+        assertEquals(document.toObject(), reread.toObject());
         assertNotNull(reread.category("conflicts", "mods/old.jar"));
         assertNotNull(reread.category("dependencies", "mods/path-dep.jar"));
     }
@@ -93,7 +91,7 @@ class DcCompatibilityTest {
         String written = DcDocuments.writeText(document);
 
         assertEquals(text.replace("Release notes", "Information"), written);
-        assertEquals(document.toJson(), DcDocuments.readText(written).toJson());
+        assertEquals(document.toObject(), DcDocuments.readText(written).toObject());
     }
 
     private static String fixture(String name) throws IOException {

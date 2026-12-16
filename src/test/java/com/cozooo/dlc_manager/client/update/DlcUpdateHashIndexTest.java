@@ -30,13 +30,13 @@ class DlcUpdateHashIndexTest {
         Files.writeString(mods.resolve("missing-hash.jar"), "fill");
         Files.writeString(mods.resolve("new.jar"), "new");
         DlcUpdateHashIndex.prepare(game, root);
-        var document = DcDocuments.read(index).toJson();
-        var files = document.getAsJsonObject("files");
+        var document = DcDocuments.read(index).toObject();
+        var files = document.getObject("files");
         assertEquals(3, files.size());
-        assertEquals("cached", files.get("existing.jar").getAsString());
-        assertEquals(DlcFileMatch.hash(mods.resolve("missing-hash.jar")), files.get("missing-hash.jar").getAsString());
-        assertEquals(DlcFileMatch.hash(mods.resolve("new.jar")), files.get("new.jar").getAsString());
-        assertEquals("keep", document.get("vendor").getAsString());
+        assertEquals("cached", files.get("existing.jar").asString());
+        assertEquals(DlcFileMatch.hash(mods.resolve("missing-hash.jar")), files.get("missing-hash.jar").asString());
+        assertEquals(DlcFileMatch.hash(mods.resolve("new.jar")), files.get("new.jar").asString());
+        assertEquals("keep", document.get("vendor").asString());
         assertTrue(Files.readString(index).contains("# keep this comment"));
     }
 
@@ -71,7 +71,20 @@ class DlcUpdateHashIndexTest {
         var index = DlcUpdateHashIndex.prepare(game, game.resolve("DLC"));
         assertEquals(List.of(first, second), index.findDeleteMatches(game, "mods/missing.jar", DlcFileMatch.hash(first)));
         assertTrue(index.findDeleteMatches(game, "mods/linked/missing.jar", DlcFileMatch.hash(first)).isEmpty());
-        assertFalse(DcDocuments.read(game.resolve("DLC/tmp/update/hash_list.dc")).toJson().getAsJsonObject("files").has("linked/external.jar"));
+        assertFalse(DcDocuments.read(game.resolve("DLC/tmp/update/hash_list.dc")).toObject().getObject("files").has("linked/external.jar"));
+    }
+
+    @Test
+    void rechecksSymlinksWhenUsingACachedHashMatch() throws Exception {
+        Path mods = Files.createDirectories(game.resolve("mods"));
+        Path nested = Files.createDirectory(mods.resolve("nested"));
+        Path file = Files.writeString(nested.resolve("renamed.jar"), "payload");
+        String hash = DlcFileMatch.hash(file);
+        var index = DlcUpdateHashIndex.prepare(game, game.resolve("DLC"));
+        assertEquals(List.of(file), index.findDeleteMatches(game, "mods/*/missing.jar", hash));
+        Path outside = Files.move(nested, game.resolve("outside"));
+        Files.createSymbolicLink(nested, outside);
+        assertTrue(index.findDeleteMatches(game, "mods/*/missing.jar", hash).isEmpty());
     }
 
     @Test
@@ -88,8 +101,8 @@ class DlcUpdateHashIndexTest {
         var index = DlcUpdateHashIndex.prepare(game, root);
         assertTrue(index.findDeleteMatches(game, "mods/missing.jar", old).isEmpty());
         assertEquals(List.of(file), index.findDeleteMatches(game, "mods/missing.jar", DlcFileMatch.hash(file)));
-        var files = DcDocuments.read(root.resolve("tmp/update/hash_list.dc")).toJson().getAsJsonObject("files");
-        assertNotEquals(DlcFileMatch.hash(other), files.get("b.jar").getAsString());
+        var files = DcDocuments.read(root.resolve("tmp/update/hash_list.dc")).toObject().getObject("files");
+        assertNotEquals(DlcFileMatch.hash(other), files.get("b.jar").asString());
     }
 
     @Test

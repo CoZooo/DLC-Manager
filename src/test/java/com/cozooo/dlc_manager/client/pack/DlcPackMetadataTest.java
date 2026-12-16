@@ -223,6 +223,26 @@ class DlcPackMetadataTest {
         assertEquals(List.of(), result.metadata.dlcVersions);
         assertTrue(DlcPackMetadata.anyStringMatches(result.metadata.modpacks, "MainPack", result.metadata.modpackAnyWildcard));
         assertTrue(DlcPackMetadata.anyVersionMatches(result.metadata.baseVersions, "1.0.0"));
+
+        Path quotedPack = tempDir.resolve("quoted.dc");
+        Files.writeString(quotedPack, """
+            [basic]
+            identifier = "example"
+            version = "1.0.0"
+            gameVersion = "1.20.1"
+            modLoader = "fabric"
+
+            [modpack]
+            modpack = ["any"]
+            base = "1.0.x"
+            """);
+        DlcPackMetadata.Result quotedResult = DlcPackMetadata.read(quotedPack);
+        assertTrue(quotedResult.valid);
+        assertEquals("1.20.1", quotedResult.metadata.gameVersion);
+        assertEquals("fabric", quotedResult.metadata.modLoader);
+        assertEquals(List.of("any"), quotedResult.metadata.modpacks);
+        assertFalse(quotedResult.metadata.modpackAnyWildcard);
+        assertEquals(List.of("1.0.x"), quotedResult.metadata.baseVersions);
     }
 
     @Test

@@ -1,13 +1,14 @@
 package com.cozooo.dlc_manager.client.server;
 
+import com.cozooo.dclanguage.DcArray;
+import com.cozooo.dclanguage.DcNull;
+import com.cozooo.dclanguage.DcNumber;
+import com.cozooo.dclanguage.DcObject;
+import com.cozooo.dclanguage.DcValue;
 import com.cozooo.dlc_manager.core.DlcConfig;
 import com.cozooo.dlc_manager.core.DlcDcConfigIO;
 import com.cozooo.dlc_manager.core.DlcPaths;
 import com.cozooo.dlc_manager.core.DlcUserPaths;
-import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
-import com.google.gson.JsonArray;
-import com.google.gson.JsonObject;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -17,7 +18,6 @@ import java.util.Collections;
 import java.util.List;
 
 public class DlcServerList {
-    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final String STORE_FILE = "servers.dc";
     private static final String PACKS_KEY = "packs";
     private static final String ID_KEY = "id";
@@ -33,7 +33,7 @@ public class DlcServerList {
         entries = new ArrayList<>();
         lastSelectedKey = null;
         activeKey = identityKey();
-        JsonObject data = findProfile(activeKey);
+        DcObject data = findProfile(activeKey);
         if (data != null) {
             apply(data);
             return;
@@ -46,18 +46,16 @@ public class DlcServerList {
         writeCurrent();
     }
 
-    private static JsonObject findProfile(String key) {
-        JsonArray packs = DlcDcConfigIO.getArrayIgnoreCase(
+    private static DcObject findProfile(String key) {
+        DcArray packs = DlcDcConfigIO.getArrayIgnoreCase(
             DlcDcConfigIO.read(storePath(), DlcDcConfigIO.Layout.GENERIC), PACKS_KEY);
         if (packs == null) {
             return null;
         }
-        for (var element : packs) {
-            if (element != null && element.isJsonObject()) {
-                JsonObject profile = element.getAsJsonObject();
-                if (key.equals(DlcDcConfigIO.getStringIgnoreCase(profile, ID_KEY))) {
-                    return profile;
-                }
+        for (DcValue element : packs) {
+            if (element instanceof DcObject profile
+                && key.equals(DlcDcConfigIO.getStringIgnoreCase(profile, ID_KEY))) {
+                return profile;
             }
         }
         return null;
@@ -82,7 +80,7 @@ public class DlcServerList {
         if (source == null) {
             return;
         }
-        JsonObject legacy = DlcDcConfigIO.read(source, DlcDcConfigIO.Layout.GENERIC);
+        DcObject legacy = DlcDcConfigIO.read(source, DlcDcConfigIO.Layout.GENERIC);
         if (legacy == null) {
             return;
         }
@@ -95,45 +93,89 @@ public class DlcServerList {
         }
     }
 
-    private static void apply(JsonObject data) {
-        DlcServerListData parsed = GSON.fromJson(data, DlcServerListData.class);
-        if (parsed == null) {
+    private static void apply(DcObject data) {
+        if (data == null) {
             return;
         }
         entries = new ArrayList<>();
-        if (parsed.servers != null) {
-            entries.addAll(parsed.servers);
+        DcArray servers = DlcDcConfigIO.getArrayIgnoreCase(data, "servers");
+        if (servers != null) {
+            for (DcValue element : servers) {
+                if (element instanceof DcObject item) {
+                    DlcServerEntry entry = new DlcServerEntry();
+                    entry.name = DlcDcConfigIO.getStringIgnoreCase(item, "name");
+                    entry.host = DlcDcConfigIO.getStringIgnoreCase(item, "host");
+                    entry.port = readInt(item, "port", 0);
+                    entry.password = DlcDcConfigIO.getStringIgnoreCase(item, "password");
+                    entry.rconPort = readInt(item, "rconPort", 25575);
+                    if (DlcDcConfigIO.getIgnoreCase(item, "rconPassword") instanceof DcNull) {
+                        entry.rconPassword = null;
+                    } else {
+                        String rconPassword = DlcDcConfigIO.getStringIgnoreCase(item, "rconPassword");
+                        if (rconPassword != null) {
+                            entry.rconPassword = rconPassword;
+                        }
+                    }
+                    entries.add(entry);
+                }
+            }
         }
-        lastSelectedKey = parsed.lastSelected;
+        lastSelectedKey = DlcDcConfigIO.getStringIgnoreCase(data, "lastSelected");
+    }
+
+    private static int readInt(DcObject obj, String key, int fallback) {
+        DcValue value = DlcDcConfigIO.getIgnoreCase(obj, key);
+        if (value instanceof DcNumber number) {
+            return number.intValue();
+        }
+        if (value != null && value.isScalar()) {
+            try {
+                return Integer.parseInt(value.asString().trim());
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return fallback;
     }
 
     private static boolean writeCurrent() {
         if (activeKey == null || activeKey.isBlank()) {
             return false;
         }
-        JsonObject root = DlcDcConfigIO.read(storePath(), DlcDcConfigIO.Layout.GENERIC);
+        DcObject root = DlcDcConfigIO.read(storePath(), DlcDcConfigIO.Layout.GENERIC);
         if (root == null) {
-            root = new JsonObject();
+            root = new DcObject();
         }
-        JsonArray packs = DlcDcConfigIO.getArrayIgnoreCase(root, PACKS_KEY);
+        DcArray packs = DlcDcConfigIO.getArrayIgnoreCase(root, PACKS_KEY);
         if (packs == null) {
-            packs = new JsonArray();
-            root.add(PACKS_KEY, packs);
+            packs = new DcArray();
+            root.put(PACKS_KEY, packs);
         }
-        JsonObject data = new JsonObject();
-        data.addProperty(ID_KEY, activeKey);
-        DlcServerListData list = new DlcServerListData();
-        list.servers = entries;
-        list.lastSelected = lastSelectedKey;
-        JsonObject serialized = GSON.toJsonTree(list).getAsJsonObject();
-        for (var entry : serialized.entrySet()) {
-            data.add(entry.getKey(), entry.getValue());
+        DcObject data = new DcObject();
+        data.put(ID_KEY, activeKey);
+        DcArray serializedServers = new DcArray();
+        for (DlcServerEntry entry : entries) {
+            if (entry == null) {
+                serializedServers.add(DcNull.INSTANCE);
+                continue;
+            }
+            DcObject obj = new DcObject();
+            if (entry.name != null) obj.put("name", entry.name);
+            if (entry.host != null) obj.put("host", entry.host);
+            obj.put("port", entry.port);
+            if (entry.password != null) obj.put("password", entry.password);
+            obj.put("rconPort", entry.rconPort);
+            if (entry.rconPassword != null) obj.put("rconPassword", entry.rconPassword);
+            serializedServers.add(obj);
+        }
+        data.put("servers", serializedServers);
+        if (lastSelectedKey != null) {
+            data.put("lastSelected", lastSelectedKey);
         }
         boolean replaced = false;
         for (int i = 0; i < packs.size(); i++) {
-            var element = packs.get(i);
-            if (element != null && element.isJsonObject()
-                && activeKey.equals(DlcDcConfigIO.getStringIgnoreCase(element.getAsJsonObject(), ID_KEY))) {
+            DcValue element = packs.get(i);
+            if (element instanceof DcObject existing
+                && activeKey.equals(DlcDcConfigIO.getStringIgnoreCase(existing, ID_KEY))) {
                 packs.set(i, data);
                 replaced = true;
                 break;
@@ -145,7 +187,7 @@ public class DlcServerList {
         return write(root);
     }
 
-    private static boolean write(JsonObject root) {
+    private static boolean write(DcObject root) {
         try {
             Path parent = storePath().getParent();
             if (parent != null) {
@@ -185,10 +227,5 @@ public class DlcServerList {
 
     public static void setLastSelectedKey(String key) {
         lastSelectedKey = key;
-    }
-
-    private static class DlcServerListData {
-        List<DlcServerEntry> servers;
-        String lastSelected;
     }
 }

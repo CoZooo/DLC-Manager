@@ -1,13 +1,12 @@
 package com.cozooo.dlc_manager.client.preset;
 
-import com.cozooo.dlc_manager.core.DlcDcConfigIO;
+import com.cozooo.dclanguage.DcArray;
 import com.cozooo.dclanguage.DcDocument;
-import com.cozooo.dclanguage.DcDocuments;
+import com.cozooo.dclanguage.DcObject;
+import com.cozooo.dclanguage.DcValue;
+import com.cozooo.dlc_manager.core.DlcDcConfigIO;
 import com.cozooo.dlc_manager.core.DlcDcFormatUtil;
 import com.cozooo.dlc_manager.core.DlcConfig;
-import com.google.gson.JsonElement;
-import com.google.gson.JsonObject;
-import com.google.gson.JsonPrimitive;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -73,12 +72,13 @@ public final class DlcPresetLoader {
     }
 
     private static DlcPresetEntry readEntry(Path path, boolean migrate) {
-        JsonObject obj = DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.GENERIC);
-        if (obj == null) {
+        DcDocument document = DlcDcFormatUtil.readDocument(path);
+        if (document == null) {
             return null;
         }
+        DcObject obj = document.root();
 
-        JsonObject basic = DlcDcConfigIO.getObjectIgnoreCase(obj, "basic");
+        DcObject basic = DlcDcConfigIO.getObjectIgnoreCase(obj, "basic");
         Map<String, String> displayName = readLangMap(DlcDcConfigIO.getObjectIgnoreCase(obj, "DisplayName"));
         Map<String, String> tip = readLangMap(DlcDcConfigIO.getObjectIgnoreCase(obj, "tip"));
         List<String> enable = readRelationList(DlcDcConfigIO.getIgnoreCase(obj, "dependencies"), DlcDcConfigIO.getIgnoreCase(obj, "enable"));
@@ -89,21 +89,21 @@ public final class DlcPresetLoader {
 
         String fileName = stripExtension(path.getFileName().toString());
         String id = readIdentifier(basic, obj, fileName);
-        if (migrate) migrateIfNeeded(path, obj, id, alarm, enable, conflicts);
+        if (migrate) migrateIfNeeded(path, document, id, alarm, enable, conflicts);
         return new DlcPresetEntry(id, fileName, path, displayName, tip, alarmTip, enable, conflicts, alarm, DlcPresetStatus.OFF);
     }
 
-    private static Map<String, String> readLangMap(JsonObject obj) {
-        if (obj == null || obj.isJsonNull()) {
+    private static Map<String, String> readLangMap(DcObject obj) {
+        if (obj == null || obj.isEmpty()) {
             return Map.of();
         }
         Map<String, String> map = new HashMap<>();
-        for (Map.Entry<String, JsonElement> entry : obj.entrySet()) {
-            if (entry.getValue() == null || entry.getValue().isJsonNull()) {
+        for (Map.Entry<String, DcValue> entry : obj.entrySet()) {
+            if (entry.getValue() == null || !entry.getValue().isScalar()) {
                 continue;
             }
             try {
-                String value = entry.getValue().getAsString();
+                String value = entry.getValue().asString();
                 if (value != null) {
                     String key = DlcDcConfigIO.normalizeLangKey(entry.getKey());
                     if (key != null) {
@@ -116,35 +116,34 @@ public final class DlcPresetLoader {
         return map;
     }
 
-    private static List<String> readRelationList(JsonElement primary, JsonElement legacy) {
+    private static List<String> readRelationList(DcValue primary, DcValue legacy) {
         java.util.LinkedHashSet<String> result = new java.util.LinkedHashSet<>();
         collectRelationNames(primary, result);
         collectRelationNames(legacy, result);
         return new ArrayList<>(result);
     }
 
-    private static void collectRelationNames(JsonElement element, java.util.Set<String> result) {
-        if (element == null || element.isJsonNull()) {
+    private static void collectRelationNames(DcValue element, java.util.Set<String> result) {
+        if (element == null || element.isNull()) {
             return;
         }
-        if (element.isJsonPrimitive()) {
-            addSplitNames(element.getAsString(), result);
+        if (element.isScalar()) {
+            addSplitNames(element.asString(), result);
             return;
         }
-        if (element.isJsonArray()) {
-            for (JsonElement child : element.getAsJsonArray()) {
+        if (element instanceof DcArray array) {
+            for (DcValue child : array) {
                 collectRelationNames(child, result);
             }
             return;
         }
-        if (element.isJsonObject()) {
-            JsonObject obj = element.getAsJsonObject();
+        if (element instanceof DcObject obj) {
             String identifier = DlcDcConfigIO.getStringIgnoreCase(obj, "identifier");
             if (identifier != null && !identifier.isBlank()) {
                 result.add(identifier.trim());
                 return;
             }
-            for (Map.Entry<String, JsonElement> entry : obj.entrySet()) {
+            for (Map.Entry<String, DcValue> entry : obj.entrySet()) {
                 int before = result.size();
                 collectRelationNames(entry.getValue(), result);
                 if (result.size() == before && entry.getKey() != null && !entry.getKey().isBlank()) {
@@ -166,7 +165,7 @@ public final class DlcPresetLoader {
         }
     }
 
-    private static String readIdentifier(JsonObject basic, JsonObject obj, String fallback) {
+    private static String readIdentifier(DcObject basic, DcObject obj, String fallback) {
         String identifier = DlcDcConfigIO.getStringIgnoreCase(basic, "identifier");
         if (identifier != null && !identifier.isBlank()) {
             return identifier.trim();
@@ -178,64 +177,49 @@ public final class DlcPresetLoader {
         return fallback;
     }
 
-    private static void migrateIfNeeded(Path path, JsonObject obj, String identifier, boolean alarm, List<String> enable, List<String> conflicts) {
-        JsonObject basic = DlcDcConfigIO.getObjectIgnoreCase(obj, "basic");
-        boolean hasMissingIdentifier = DlcDcConfigIO.getStringIgnoreCase(basic, "identifier") == null
-            || DlcDcConfigIO.getStringIgnoreCase(basic, "identifier").isBlank();
-        boolean hasRootIdentifier = DlcDcConfigIO.hasIgnoreCase(obj, "identifier");
-        boolean hasRootAlarm = DlcDcConfigIO.hasIgnoreCase(obj, "alarm");
-        boolean hasLegacyEnable = DlcDcConfigIO.hasIgnoreCase(obj, "enable");
-        JsonElement conflictsElement = DlcDcConfigIO.getIgnoreCase(obj, "conflicts");
-        boolean hasLegacyConflicts = conflictsElement != null && !conflictsElement.isJsonObject();
-        if (!hasMissingIdentifier && !hasRootIdentifier && !hasRootAlarm && !hasLegacyEnable && !hasLegacyConflicts) {
-            return;
+    private static void migrateIfNeeded(Path path, DcDocument document, String identifier, boolean alarm,
+                                        List<String> enable, List<String> conflicts) {
+        DcObject root = document.root();
+        DcObject basic = DlcDcConfigIO.getObjectIgnoreCase(root, "basic");
+        String id = DlcDcConfigIO.getStringIgnoreCase(basic, "identifier");
+        boolean rootAlarm = DlcDcConfigIO.getBooleanIgnoreCase(root, "alarm") != null;
+        DcValue conflict = DlcDcConfigIO.getIgnoreCase(root, "conflicts");
+        if (id != null && !id.isBlank() && !DlcDcConfigIO.hasIgnoreCase(root, "identifier") && !rootAlarm
+            && !DlcDcConfigIO.hasIgnoreCase(root, "enable") && (conflict == null || conflict.isObject())) return;
+
+        DlcDcConfigIO.removeIgnoreCase(root, "identifier");
+        DlcDcConfigIO.removeIgnoreCase(root, "enable");
+        if (rootAlarm) DlcDcConfigIO.removeIgnoreCase(root, "alarm");
+        if (basic == null) {
+            basic = new DcObject();
+            DlcDcConfigIO.removeIgnoreCase(root, "basic");
+            root.put("basic", basic);
         }
-        JsonObject migrated = new JsonObject();
-        JsonObject migratedBasic = new JsonObject();
-        migratedBasic.addProperty("identifier", identifier);
-        migratedBasic.addProperty("alarm", alarm);
-        if (basic != null) {
-            for (Map.Entry<String, JsonElement> entry : basic.entrySet()) {
-                String key = entry.getKey();
-                if ("identifier".equalsIgnoreCase(key) || "alarm".equalsIgnoreCase(key)) {
-                    continue;
-                }
-                migratedBasic.add(key, entry.getValue());
-            }
-        }
-        migrated.add("basic", migratedBasic);
-        migrated.add("dependencies", relationObject(enable));
-        migrated.add("conflicts", relationObject(conflicts));
-        for (Map.Entry<String, JsonElement> entry : obj.entrySet()) {
-            String key = entry.getKey();
-            if ("basic".equalsIgnoreCase(key)
-                || "identifier".equalsIgnoreCase(key)
-                || "alarm".equalsIgnoreCase(key)
-                || "enable".equalsIgnoreCase(key)
-                || "dependencies".equalsIgnoreCase(key)
-                || "conflicts".equalsIgnoreCase(key)) {
-                continue;
-            }
-            migrated.add(key, entry.getValue());
-        }
+        var changes = new DcObject();
+        changes.put("identifier", identifier);
+        changes.put("alarm", alarm);
+        DlcDcFormatUtil.mergeRecord(basic, changes);
+        migrateRelations(root, "dependencies", enable);
+        if (conflict == null || !conflict.isObject()) migrateRelations(root, "conflicts", conflicts);
         try {
-            DcDocument document = DcDocuments.read(path);
-            document.root().entrySet().clear();
-            for (var entry : migrated.entrySet()) document.root().add(entry.getKey(), entry.getValue().deepCopy());
             document.asSection("basic").asSection("dependencies").asSection("conflicts");
             DlcDcFormatUtil.writeDocument(path, document);
         } catch (IOException | IllegalArgumentException | IllegalStateException ignored) {
         }
     }
 
-    private static JsonObject relationObject(List<String> values) {
-        JsonObject out = new JsonObject();
-        for (String value : values) {
-            if (value != null && !value.isBlank()) {
-                out.add(value.trim(), new JsonPrimitive(value.trim()));
-            }
+    private static void migrateRelations(DcObject root, String key, List<String> values) {
+        var table = DlcDcConfigIO.getObjectIgnoreCase(root, key);
+        if (table == null) {
+            DlcDcConfigIO.removeIgnoreCase(root, key);
+            table = new DcObject();
+            root.put(key, table);
         }
-        return out;
+        Set<String> existing = new HashSet<>();
+        collectRelationNames(table, existing);
+        for (String value : values) {
+            if (!existing.contains(value) && !table.has(value)) table.put(value, value);
+        }
     }
 
     private static String stripExtension(String name) {

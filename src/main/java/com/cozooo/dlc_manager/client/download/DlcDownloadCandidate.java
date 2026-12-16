@@ -1,12 +1,12 @@
 package com.cozooo.dlc_manager.client.download;
 
+import com.cozooo.dclanguage.DcArray;
+import com.cozooo.dclanguage.DcObject;
+import com.cozooo.dclanguage.DcValue;
 import com.cozooo.dlc_manager.client.remote.DlcRemoteEntry;
 import com.cozooo.dlc_manager.client.required.DlcRequiredEntry;
 import com.cozooo.dlc_manager.core.DlcDcConfigIO;
 import com.cozooo.dlc_manager.platform.DlcPlatformServices;
-import com.google.gson.JsonArray;
-import com.google.gson.JsonElement;
-import com.google.gson.JsonObject;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
@@ -210,37 +210,37 @@ public final class DlcDownloadCandidate {
         }
     }
 
-    public static String readPriority(JsonObject obj) {
-        JsonElement element = DlcDcConfigIO.getIgnoreCase(obj, "priority");
+    public static String readPriority(DcObject obj) {
+        DcValue element = DlcDcConfigIO.getIgnoreCase(obj, "priority");
         return parsePriority(element);
     }
 
-    public static String parsePriority(JsonElement element) {
-        if (element == null || element.isJsonNull()) {
+    public static String parsePriority(DcValue element) {
+        if (element == null || element.isNull()) {
             return "";
         }
-        if (element.isJsonPrimitive()) {
+        if (element.isScalar()) {
             try {
-                return element.getAsString();
+                return element.asString();
             } catch (Exception ignored) {
                 return "";
             }
         }
-        if (!element.isJsonArray()) {
+        if (!(element instanceof DcArray array)) {
             return "";
         }
-        return parsePriorityArray(element.getAsJsonArray());
+        return parsePriorityArray(array);
     }
 
-    private static String parsePriorityArray(JsonArray array) {
+    private static String parsePriorityArray(DcArray array) {
         List<String> values = new ArrayList<>();
-        for (JsonElement item : array) {
-            if (item == null || !item.isJsonPrimitive()) {
+        for (DcValue item : array) {
+            if (item == null || !item.isScalar()) {
                 continue;
             }
             String value;
             try {
-                value = item.getAsString();
+                value = item.asString();
             } catch (Exception ignored) {
                 continue;
             }

@@ -4,7 +4,6 @@ import net.minecraft.network.chat.Component
 import net.minecraft.server.MinecraftServer
 
 object DlcServerCompat {
-    @JvmStatic
     fun executeCommand(server: MinecraftServer?, command: String?): Boolean {
         if (server == null || command == null || command.isBlank()) return false
         return try {
@@ -32,7 +31,6 @@ object DlcServerCompat {
         }
     }
 
-    @JvmStatic
     fun setStatusDescription(server: MinecraftServer?, description: Component?): Boolean {
         if (server == null || description == null) {
             return false

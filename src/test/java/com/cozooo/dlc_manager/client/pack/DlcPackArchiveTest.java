@@ -11,12 +11,42 @@ import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 
 class DlcPackArchiveTest {
     @TempDir
     Path tempDir;
+
+    @Test
+    void canceledOrFailedImportKeepsExistingArchiveAndCleansStaging() throws Exception {
+        Path directory = Files.createDirectory(tempDir.resolve("pack"));
+        Path target = Files.writeString(directory.resolve("example.zip"), "original");
+        Path source = Files.writeString(tempDir.resolve("example.zip"), "replacement");
+        var checks = new java.util.concurrent.atomic.AtomicInteger();
+        assertNull(DlcPackArchive.importArchive(source, directory, () -> checks.incrementAndGet() > 1));
+        assertEquals("original", Files.readString(target));
+        assertEquals("replacement", Files.readString(source));
+        assertThrows(java.io.IOException.class, () ->
+            DlcPackArchive.importArchive(tempDir.resolve("absent/example.zip"), directory, () -> false));
+        assertEquals("original", Files.readString(target));
+        try (var files = Files.list(directory)) {
+            assertEquals(java.util.List.of(target), files.toList());
+        }
+    }
+
+    @Test
+    void importingInPlacePreservesSourceAndCompletedImportReplacesIt() throws Exception {
+        Path directory = Files.createDirectory(tempDir.resolve("pack"));
+        Path target = Files.writeString(directory.resolve("example.mrpack"), "original");
+        assertEquals(target, DlcPackArchive.importArchive(target, directory, () -> false));
+        assertEquals("original", Files.readString(target));
+        Path source = Files.writeString(tempDir.resolve("example.mrpack"), "replacement");
+        assertEquals(target, DlcPackArchive.importArchive(source, directory, () -> false));
+        assertEquals("replacement", Files.readString(target));
+    }
 
     @Test
     void extractsStandardPackZipToIdentifierStagingAndCanInspectIt() throws Exception {
@@ -80,6 +110,14 @@ class DlcPackArchiveTest {
                 assertFalse(Files.exists(preview.pack.manifestFile));
                 assertEquals("icon", Files.readString(preview.pack.iconFile));
                 assertFalse(Files.exists(preview.pack.installRoot.resolve("mods/a.jar")));
+
+                var inspection = DlcPackArchive.extractPreviewToStaging(zip, dlc, true);
+                var server = DlcPackPackage.inspect(inspection.stagingDir);
+                assertTrue(server.valid);
+                assertEquals(1, server.pack.manifestFiles.size());
+                assertEquals(full.pack.format, server.pack.format);
+                assertEquals(full.pack.metadata.identifier, server.pack.metadata.identifier);
+                assertFalse(Files.exists(server.pack.installRoot.resolve("mods/a.jar")));
             }
         }
     }

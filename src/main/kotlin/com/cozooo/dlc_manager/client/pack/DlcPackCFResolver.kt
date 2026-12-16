@@ -4,15 +4,14 @@ import com.cozooo.dlc_manager.client.download.DlcCurseForgeClient
 import com.cozooo.dlc_manager.client.download.DlcDownloadCandidate
 import com.cozooo.dlc_manager.client.download.DlcDownloadService
 import com.cozooo.dlc_manager.client.download.DlcDownloadUtil
-import com.cozooo.dlc_manager.core.DlcConfig
+import com.cozooo.dlc_manager.client.download.DlcSharedService
 import java.io.IOException
-import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption
-import java.util.Locale
-import java.util.concurrent.Executors
-import java.util.concurrent.Future
-import java.util.concurrent.atomic.AtomicReferenceArray
+import kotlin.io.path.createDirectories
+import kotlin.io.path.deleteIfExists
+import kotlin.io.path.exists
+import kotlin.io.path.isRegularFile
+import kotlin.io.path.moveTo
 
 object DlcPackCFResolver {
     private const val SELECTING_SOURCE_STATUS = "dlc_manager.pack.selecting_source"
@@ -23,14 +22,11 @@ object DlcPackCFResolver {
         if (pack == null || pack.format != DlcPackPackage.Format.CURSEFORGE || pack.manifestFiles.isEmpty()) {
             return emptyList()
         }
-        val entries = ArrayList<DlcPackInstallPlan.FileEntry>()
-        for (ref in pack.manifestFiles) {
-            val target = resolveManifestTarget(pack, ref)
-            if (target != null && entries.none { it.relativePath == target.relativePath }) {
-                entries.add(DlcPackInstallPlan.FileEntry(pack.manifestFile ?: pack.root, target.relativePath))
-            }
-        }
-        return entries
+        return pack.manifestFiles.asSequence()
+            .mapNotNull { resolveManifestTarget(pack, it) }
+            .distinctBy { it.relativePath }
+            .map { DlcPackInstallPlan.FileEntry(pack.manifestFile ?: pack.root, it.relativePath) }
+            .toList()
     }
 
     @JvmStatic
@@ -39,12 +35,10 @@ object DlcPackCFResolver {
         if (pack == null || pack.format != DlcPackPackage.Format.CURSEFORGE || pack.manifestFiles.isEmpty()) {
             return emptyList()
         }
-        val result = ArrayList<ManifestRequirement>()
-        for (ref in pack.manifestFiles) {
-            val target = resolveManifestTarget(pack, ref) ?: continue
-            result.add(ManifestRequirement(ref.projectId, ref.fileId, target.fileName, target.relativePath))
+        return pack.manifestFiles.mapNotNull { ref ->
+            val target = resolveManifestTarget(pack, ref) ?: return@mapNotNull null
+            ManifestRequirement(ref.projectId, ref.fileId, target.fileName, target.relativePath)
         }
-        return result
     }
 
     @JvmStatic
@@ -77,7 +71,7 @@ object DlcPackCFResolver {
         val seenRelative = LinkedHashSet<String>()
         progressListener?.onProgress(SELECTING_SOURCE_STATUS, -1f)
         for (ref in pack.manifestFiles) {
-            if (cancelChecker != null && cancelChecker.isCanceled()) {
+            if (cancelChecker?.isCanceled() == true) {
                 throw DlcDownloadService.DownloadCanceledException("canceled")
             }
             val target = resolveManifestTarget(pack, ref) ?: continue
@@ -86,9 +80,9 @@ object DlcPackCFResolver {
             }
             val candidates = DlcDownloadCandidate.curseForgeCandidates(target.file)
             val candidate = candidates.firstOrNull() ?: continue
-            val cached = cacheFile(cacheRoot, target.targetDirectory, target.fileName)
+            val cached = cacheRoot.resolve(target.targetDirectory).resolve(target.fileName)
             if (!isUsableCachedFile(cached, candidate)) {
-                Files.deleteIfExists(cached)
+                cached.deleteIfExists()
                 val outputDir = downloadRoot.resolve(target.targetDirectory).resolve(safeSegment(ref.projectId)).resolve(safeSegment(ref.fileId))
                 downloads.add(ManifestDownload(target, candidates, cached, outputDir))
             } else {
@@ -107,72 +101,61 @@ object DlcPackCFResolver {
         cancelChecker: DlcDownloadService.CancelChecker?,
         progressListener: DlcPackInstaller.ProgressListener?,
     ): List<DlcPackInstallPlan.FileEntry> {
-        val total = downloads.size
-        val maxConcurrent = maxOf(1, minOf(DlcConfig.getMaxConcurrentDownloads(), total))
-        val perFileProgress = AtomicReferenceArray<Float>(total)
-        for (i in 0 until total) {
-            perFileProgress.set(i, 0f)
-        }
-        val executor = Executors.newFixedThreadPool(maxConcurrent)
-        val futures = ArrayList<Future<DlcPackInstallPlan.FileEntry?>>()
-        try {
-            for ((index, download) in downloads.withIndex()) {
-                futures.add(executor.submit<DlcPackInstallPlan.FileEntry?> {
-                    if (cancelChecker != null && cancelChecker.isCanceled()) {
-                        throw DlcDownloadService.DownloadCanceledException("canceled")
-                    }
-                    val downloaded = downloadManifestFile(download, index, perFileProgress, total, cancelChecker, progressListener)
-                    Files.createDirectories(download.cached.parent)
-                    Files.move(downloaded, download.cached, StandardCopyOption.REPLACE_EXISTING)
-                    perFileProgress.set(index, 1f)
-                    progressListener?.onProgress("Resolved ${download.target.fileName}", aggregateProgress(perFileProgress, total))
-                    DlcPackInstallPlan.FileEntry(download.cached, download.target.relativePath)
-                })
+        val progress = ManifestProgress(downloads.size)
+        return downloads.downloadInOrder(finishAll = false) { index, download ->
+            try {
+                val downloaded = downloadManifestFile(download, index, progress, cancelChecker, progressListener)
+                download.cached.parent.createDirectories()
+                downloaded.moveTo(download.cached, overwrite = true)
+                val fraction = progress.update(index, 1f)
+                progressListener?.onProgress("Resolved ${download.target.fileName}", fraction)
+                DlcPackInstallPlan.FileEntry(download.cached, download.target.relativePath)
+            } catch (error: IOException) {
+                throw error
+            } catch (error: InterruptedException) {
+                throw error
+            } catch (error: Exception) {
+                throw IOException(error)
             }
-            val entries = ArrayList<DlcPackInstallPlan.FileEntry>()
-            for (future in futures) {
-                val entry = try {
-                    future.get()
-                } catch (ex: java.util.concurrent.ExecutionException) {
-                    val cause = ex.cause
-                    when (cause) {
-                        is DlcDownloadService.DownloadCanceledException -> throw cause
-                        is IOException -> throw cause
-                        is InterruptedException -> throw cause
-                        else -> throw IOException(cause ?: ex)
-                    }
-                }
-                if (entry != null && entries.none { it.relativePath == entry.relativePath }) {
-                    entries.add(entry)
-                }
-            }
-            return entries
-        } finally {
-            executor.shutdownNow()
         }
+    }
+
+    private class ManifestProgress(size: Int) {
+        private val fractions = FloatArray(size)
+        private var sum = 0.0
+
+        @Synchronized
+        fun update(index: Int, fraction: Float): Float {
+            val next = fraction.coerceIn(0f, 1f)
+            sum += next.toDouble() - fractions[index]
+            fractions[index] = next
+            return (sum / fractions.size).toFloat().coerceIn(0f, 1f)
+        }
+
+        @Synchronized
+        fun hasProgress() = sum > 0.0
     }
 
     private fun downloadManifestFile(
         download: ManifestDownload,
         index: Int,
-        perFileProgress: AtomicReferenceArray<Float>,
-        total: Int,
+        progress: ManifestProgress,
         cancelChecker: DlcDownloadService.CancelChecker?,
         progressListener: DlcPackInstaller.ProgressListener?,
     ): Path {
         var lastError: IOException? = null
         for (candidate in download.candidates) {
-            if (cancelChecker != null && cancelChecker.isCanceled()) {
+            if (cancelChecker?.isCanceled() == true) {
                 throw DlcDownloadService.DownloadCanceledException("canceled")
             }
-            perFileProgress.set(index, 0f)
+            progress.update(index, 0f)
             try {
                 val downloaded = DlcDownloadService.downloadKnown(
                     candidate.url,
                     download.outputDir,
                     download.target.fileName,
                     candidate.expectedSize,
-                    manifestProgressListener(download.target.fileName, index, perFileProgress, total, progressListener),
+                    manifestProgressListener(download.target.fileName, index, progress, progressListener),
                     cancelChecker,
                 )
                 verifyDownloaded(downloaded, candidate)
@@ -189,36 +172,24 @@ object DlcPackCFResolver {
     private fun manifestProgressListener(
         fileName: String,
         index: Int,
-        perFileProgress: AtomicReferenceArray<Float>,
-        total: Int,
+        progress: ManifestProgress,
         progressListener: DlcPackInstaller.ProgressListener?,
     ): DlcDownloadService.ProgressListener {
         return object : DlcDownloadService.StatusProgressListener {
             override fun onProgress(downloadedBytes: Long, totalBytes: Long) {
                 val fileProgress = if (totalBytes > 0) downloadedBytes / totalBytes.toFloat() else 0f
-                perFileProgress.set(index, fileProgress.coerceIn(0f, 1f))
-                progressListener?.onProgress("Downloading $fileName", aggregateProgress(perFileProgress, total))
+                val fraction = progress.update(index, fileProgress)
+                progressListener?.onProgress("Downloading $fileName", fraction)
             }
 
             override fun onStatusKey(statusKey: String) {
-                if (statusKey == "selecting_source" && aggregateProgress(perFileProgress, total) <= 0f) {
+                if (statusKey == "selecting_source" && !progress.hasProgress()) {
                     progressListener?.onProgress(SELECTING_SOURCE_STATUS, -1f)
-                } else if (statusKey == "downloading" && aggregateProgress(perFileProgress, total) <= 0f) {
+                } else if (statusKey == "downloading" && !progress.hasProgress()) {
                     progressListener?.onProgress("Downloading $fileName", 0f)
                 }
             }
         }
-    }
-
-    private fun aggregateProgress(perFileProgress: AtomicReferenceArray<Float>, total: Int): Float {
-        if (total <= 0) {
-            return 1f
-        }
-        var progress = 0f
-        for (i in 0 until total) {
-            progress += perFileProgress.get(i).coerceIn(0f, 1f)
-        }
-        return (progress / total).coerceIn(0f, 1f)
     }
 
     private fun resolveManifestTarget(pack: DlcPackPackage, ref: DlcPackManifest.FileRef): ManifestTarget? {
@@ -287,11 +258,11 @@ object DlcPackCFResolver {
     }
 
     private fun isJarFileName(fileName: String?): Boolean {
-        return fileName?.trim()?.lowercase(Locale.ROOT)?.endsWith(".jar") == true
+        return fileName?.trim()?.lowercase()?.endsWith(".jar") == true
     }
 
     private fun isDataPackSlug(value: String?): Boolean {
-        val normalized = value?.trim()?.lowercase(Locale.ROOT) ?: return false
+        val normalized = value?.trim()?.lowercase() ?: return false
         return when (normalized) {
             "datapack",
             "data-pack",
@@ -306,17 +277,7 @@ object DlcPackCFResolver {
 
     private fun hasBundledOverride(pack: DlcPackPackage?, relative: String?): Boolean {
         val normalized = DlcPackMeta.normalizeRelativePath(relative) ?: return false
-        return pack != null && Files.exists(pack.installRoot.resolve(normalized))
-    }
-
-    private fun hasDownloadedEntry(entries: List<DlcPackInstallPlan.FileEntry>, relative: String): Boolean {
-        return entries.any { it.relativePath == relative }
-    }
-
-    private fun cacheFile(cacheRoot: Path, targetDirectory: Path, fileName: String): Path {
-        return cacheRoot
-            .resolve(targetDirectory)
-            .resolve(fileName)
+        return pack != null && pack.installRoot.resolve(normalized).exists()
     }
 
     private fun safeSegment(value: String?): String {
@@ -325,47 +286,22 @@ object DlcPackCFResolver {
     }
 
     private fun isUsableCachedFile(path: Path, candidate: DlcDownloadCandidate): Boolean {
-        if (!Files.isRegularFile(path)) {
+        if (!path.isRegularFile()) {
             return false
         }
         return try {
             verifyDownloaded(path, candidate)
             true
         } catch (_: IOException) {
-            Files.deleteIfExists(path)
             false
         }
     }
 
-    private fun verifyDownloaded(path: Path, candidate: DlcDownloadCandidate) {
-        if (candidate.hashType != null && !candidate.hashValue.isNullOrBlank()) {
-            val actual = DlcDownloadUtil.computeHashHex(path, mapHashAlgorithm(candidate.hashType))
-            if (actual == null || !actual.equals(DlcDownloadUtil.normalizeHash(candidate.hashValue), ignoreCase = true)) {
-                Files.deleteIfExists(path)
-                throw IOException("hash mismatch")
-            }
-            return
-        }
-        if (candidate.expectedSize > 0 && Files.size(path) != candidate.expectedSize) {
-            Files.deleteIfExists(path)
-            throw IOException("size mismatch")
-        }
-    }
-
-    private fun mapHashAlgorithm(hashType: String?): String? {
-        if (hashType == null) {
-            return null
-        }
-        return when (hashType.lowercase(Locale.ROOT)) {
-            "sha1", "sha-1" -> "SHA-1"
-            "sha512", "sha-512" -> "SHA-512"
-            "md5" -> "MD5"
-            else -> hashType
-        }
-    }
+    private fun verifyDownloaded(path: Path, candidate: DlcDownloadCandidate) =
+        DlcSharedService.verifyDownloadedFile(path, candidate, null, null)
 
     private fun normalize(value: String?): String? {
-        return value?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() }
+        return value?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
     }
 
     private class ManifestTarget(

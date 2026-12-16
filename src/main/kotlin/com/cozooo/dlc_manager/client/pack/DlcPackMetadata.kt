@@ -1,11 +1,12 @@
 package com.cozooo.dlc_manager.client.pack
 
+import com.cozooo.dclanguage.DcArray
+import com.cozooo.dclanguage.DcObject
+import com.cozooo.dclanguage.DcString
+import com.cozooo.dclanguage.DcValue
 import com.cozooo.dlc_manager.core.DlcDcConfigIO
+import com.cozooo.dlc_manager.core.DlcDcFormatUtil
 import com.cozooo.dlc_manager.platform.DlcPlatformServices
-import com.google.gson.JsonArray
-import com.google.gson.JsonElement
-import com.google.gson.JsonObject
-import java.nio.file.Files
 import java.nio.file.InvalidPathException
 import java.nio.file.Path
 import java.util.Locale
@@ -41,25 +42,18 @@ class DlcPackMetadata(
         private val FORBIDDEN_IDENTIFIER_CHARS = setOf('/', '\\', ':', '*', '?', '"', '<', '>', '|', '\u0000')
 
         @JvmStatic
-        fun read(obj: JsonObject?): Result {
-            return read(obj, null)
-        }
-
-        @JvmStatic
         fun read(path: Path?): Result {
-            if (path == null) {
+            if (path == null || !DlcDcConfigIO.isDc(path)) {
                 return Result.invalid("missing pack.dc")
             }
-            val text = try {
-                Files.readString(path)
-            } catch (_: Exception) {
-                null
-            }
-            return read(DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.GENERIC), text)
+            val document = DlcDcFormatUtil.readDocument(path) ?: return Result.invalid("missing pack.dc")
+            val obj = document.toObject()
+            DlcDcConfigIO.canonicalizeAliases(obj)
+            return read(obj)
         }
 
         @JvmStatic
-        fun read(obj: JsonObject?, sourceText: String?): Result {
+        fun read(obj: DcObject?): Result {
             if (obj == null) {
                 return Result.invalid("missing pack.dc")
             }
@@ -73,18 +67,17 @@ class DlcPackMetadata(
                 return Result.invalid("invalid version")
             }
             val modpack = DlcDcConfigIO.getObjectIgnoreCase(obj, "modpack")
-            val sourceRules = readSourceRules(sourceText)
             val metadata = DlcPackMetadata(
                 identifier!!,
                 version!!,
                 normalizePlatform(DlcDcConfigIO.getStringIgnoreCase(basic, "platform")),
-                sourceRules?.basicGameVersion ?: readRuleString(DlcDcConfigIO.getStringIgnoreCase(basic, "gameVersion")),
-                sourceRules?.basicModLoader ?: readRuleString(DlcDcConfigIO.getStringIgnoreCase(basic, "modLoader")),
+                readRuleString(DlcDcConfigIO.getIgnoreCase(basic, "gameVersion")),
+                readRuleString(DlcDcConfigIO.getIgnoreCase(basic, "modLoader")),
                 readStringList(DlcDcConfigIO.getIgnoreCase(basic, "author")).ifEmpty { listOf("Unknown Author") },
-                sourceRules?.modpack ?: readRuleList(DlcDcConfigIO.getIgnoreCase(modpack, "modpack")),
+                readRuleList(DlcDcConfigIO.getIgnoreCase(modpack, "modpack")),
                 false,
-                sourceRules?.base ?: readRuleList(DlcDcConfigIO.getIgnoreCase(modpack, "base")),
-                sourceRules?.dlc ?: readRuleList(DlcDcConfigIO.getIgnoreCase(modpack, "dlc")),
+                readRuleList(DlcDcConfigIO.getIgnoreCase(modpack, "base")),
+                readRuleList(DlcDcConfigIO.getIgnoreCase(modpack, "dlc")),
                 readLocalized(DlcDcConfigIO.getObjectIgnoreCase(obj, "DisplayName")),
                 readLocalized(DlcDcConfigIO.getObjectIgnoreCase(obj, "description")),
                 readLinks(obj),
@@ -232,7 +225,7 @@ class DlcPackMetadata(
             return values.values.firstOrNull { it.isNotBlank() } ?: fallback
         }
 
-        private fun readLocalized(obj: JsonObject?): Map<String, String> {
+        private fun readLocalized(obj: DcObject?): Map<String, String> {
             if (obj == null) {
                 return emptyMap()
             }
@@ -245,7 +238,7 @@ class DlcPackMetadata(
             return out
         }
 
-        private fun readLinks(root: JsonObject?): Map<String, String> {
+        private fun readLinks(root: DcObject?): Map<String, String> {
             if (root == null) {
                 return emptyMap()
             }
@@ -259,7 +252,7 @@ class DlcPackMetadata(
             return out
         }
 
-        private fun readLinksInto(out: MutableMap<String, String>?, obj: JsonObject?) {
+        private fun readLinksInto(out: MutableMap<String, String>?, obj: DcObject?) {
             if (out == null || obj == null) {
                 return
             }
@@ -271,37 +264,57 @@ class DlcPackMetadata(
             }
         }
 
-        private fun readRuleString(value: String?): String = value?.trim().orEmpty()
+        private fun readRuleString(element: DcValue?): String {
+            return if (element is DcString && element.quoted()) element.value().trim() else ""
+        }
 
-        private fun readRuleList(element: JsonElement?): List<String> = readStringList(element)
+        private fun readRuleList(element: DcValue?): List<String> {
+            if (element is DcString && element.quoted()) {
+                val value = element.value().trim()
+                return if (value.isEmpty()) emptyList() else listOf(value)
+            }
+            if (element is DcArray) {
+                val out = ArrayList<String>()
+                for (item in element) {
+                    if (item is DcString && item.quoted()) {
+                        val value = item.value().trim()
+                        if (value.isNotEmpty()) {
+                            out.add(value)
+                        }
+                    }
+                }
+                return out
+            }
+            return emptyList()
+        }
 
-        private fun readStringList(element: JsonElement?): List<String> {
-            if (element == null || element.isJsonNull) {
+        private fun readStringList(element: DcValue?): List<String> {
+            if (element == null || element.isNull) {
                 return emptyList()
             }
-            if (element.isJsonArray) {
-                return readStringArray(element.asJsonArray)
+            if (element is DcArray) {
+                return readStringArray(element)
             }
             val value = primitiveString(element)?.trim()
             return if (value.isNullOrEmpty()) emptyList() else listOf(value)
         }
 
-        private fun readStringSection(element: JsonElement?): List<String> {
-            if (element == null || element.isJsonNull) {
+        private fun readStringSection(element: DcValue?): List<String> {
+            if (element == null || element.isNull) {
                 return emptyList()
             }
-            if (!element.isJsonObject) {
+            if (element !is DcObject) {
                 return readStringList(element)
             }
             val out = ArrayList<String>()
-            for ((key, value) in element.asJsonObject.entrySet()) {
+            for ((key, value) in element.entrySet()) {
                 val values = readStringList(value)
                 if (values.isNotEmpty()) {
                     out.addAll(values)
                     continue
                 }
-                if (value != null && value.isJsonObject) {
-                    val identifier = DlcDcConfigIO.getStringIgnoreCase(value.asJsonObject, "identifier")?.trim()
+                if (value is DcObject) {
+                    val identifier = DlcDcConfigIO.getStringIgnoreCase(value, "identifier")?.trim()
                     if (!identifier.isNullOrEmpty()) {
                         out.add(identifier)
                     } else if (!key.isNullOrBlank()) {
@@ -314,7 +327,7 @@ class DlcPackMetadata(
             return out
         }
 
-        private fun readStringArray(array: JsonArray): List<String> {
+        private fun readStringArray(array: DcArray): List<String> {
             val out = ArrayList<String>()
             for (item in array) {
                 val value = primitiveString(item)?.trim()
@@ -325,170 +338,12 @@ class DlcPackMetadata(
             return out
         }
 
-        private fun readSourceRules(sourceText: String?): SourceRules? {
-            if (sourceText.isNullOrBlank()) {
-                return null
-            }
-            val rules = SourceRules()
-            var section = ""
-            for (line in sourceText.lines()) {
-                val stripped = stripComment(line).trim()
-                if (stripped.isEmpty()) {
-                    continue
-                }
-                if (stripped.startsWith("[") && stripped.endsWith("]")) {
-                    section = stripped.substring(1, stripped.length - 1).trim().trim('"', '\'')
-                    continue
-                }
-                val eq = stripped.indexOf('=')
-                if (eq <= 0) {
-                    continue
-                }
-                val key = stripped.substring(0, eq).trim()
-                val value = stripped.substring(eq + 1).trim()
-                if (section.equals("basic", ignoreCase = true)) {
-                    if (key.equals("gameVersion", ignoreCase = true)) {
-                        rules.basicGameVersion = parseQuotedRule(value)
-                    } else if (key.equals("modLoader", ignoreCase = true)) {
-                        rules.basicModLoader = parseQuotedRule(value)
-                    }
-                } else if (section.equals("modpack", ignoreCase = true)) {
-                    if (key.equals("modpack", ignoreCase = true)) {
-                        rules.modpack = parseQuotedRuleList(value)
-                    } else if (key.equals("base", ignoreCase = true)) {
-                        rules.base = parseQuotedRuleList(value)
-                    } else if (key.equals("dlc", ignoreCase = true)) {
-                        rules.dlc = parseQuotedRuleList(value)
-                    }
-                }
-            }
-            return rules
-        }
-
-        private fun parseQuotedRule(raw: String): String {
-            val value = raw.trim()
-            return if (isQuoted(value)) unquote(value).trim() else ""
-        }
-
-        private fun parseQuotedRuleList(raw: String): List<String> {
-            val value = raw.trim()
-            if (value.isEmpty()) {
-                return emptyList()
-            }
-            if (!value.startsWith("[") || !value.endsWith("]")) {
-                val item = parseQuotedRule(value)
-                return if (item.isEmpty()) emptyList() else listOf(item)
-            }
-            return splitArrayTokens(value.substring(1, value.length - 1))
-                .map { parseQuotedRule(it) }
-                .filter { it.isNotEmpty() }
-        }
-
-        private fun splitArrayTokens(text: String): List<String> {
-            val out = ArrayList<String>()
-            val current = StringBuilder()
-            var quote = '\u0000'
-            var escaped = false
-            for (ch in text) {
-                if (escaped) {
-                    current.append(ch)
-                    escaped = false
-                    continue
-                }
-                if (quote != '\u0000') {
-                    current.append(ch)
-                    if (quote == '"' && ch == '\\') {
-                        escaped = true
-                    } else if (ch == quote) {
-                        quote = '\u0000'
-                    }
-                    continue
-                }
-                if (ch == '"' || ch == '\'') {
-                    quote = ch
-                    current.append(ch)
-                    continue
-                }
-                if (ch == ',') {
-                    out.add(current.toString().trim())
-                    current.setLength(0)
-                    continue
-                }
-                current.append(ch)
-            }
-            out.add(current.toString().trim())
-            return out
-        }
-
-        private fun isQuoted(value: String): Boolean {
-            return value.length >= 2 &&
-                ((value.startsWith("\"") && value.endsWith("\"")) || (value.startsWith("'") && value.endsWith("'")))
-        }
-
-        private fun unquote(value: String): String {
-            val inner = value.substring(1, value.length - 1)
-            if (!value.startsWith("\"")) {
-                return inner
-            }
-            val out = StringBuilder()
-            var escaped = false
-            for (ch in inner) {
-                if (escaped) {
-                    out.append(
-                        when (ch) {
-                            'n' -> '\n'
-                            'r' -> '\r'
-                            't' -> '\t'
-                            else -> ch
-                        }
-                    )
-                    escaped = false
-                } else if (ch == '\\') {
-                    escaped = true
-                } else {
-                    out.append(ch)
-                }
-            }
-            if (escaped) {
-                out.append('\\')
-            }
-            return out.toString()
-        }
-
-        private fun stripComment(line: String): String {
-            var quote = '\u0000'
-            var escaped = false
-            for (i in line.indices) {
-                val ch = line[i]
-                if (escaped) {
-                    escaped = false
-                    continue
-                }
-                if (quote != '\u0000') {
-                    if (quote == '"' && ch == '\\') {
-                        escaped = true
-                    } else if (ch == quote) {
-                        quote = '\u0000'
-                    }
-                    continue
-                }
-                if (ch == '"' || ch == '\'') {
-                    quote = ch
-                    continue
-                }
-                if (ch == '#') {
-                    return line.substring(0, i)
-                }
-            }
-            return line
-        }
-
-        private fun primitiveString(element: JsonElement?): String? {
-            if (element == null || !element.isJsonPrimitive) {
+        private fun primitiveString(element: DcValue?): String? {
+            if (element == null || !element.isScalar) {
                 return null
             }
             return try {
-                element.asString
+                element.asString()
             } catch (_: Exception) {
                 null
             }
@@ -527,14 +382,6 @@ class DlcPackMetadata(
 
             @JvmStatic
             fun invalid(error: String): Result = Result(false, null, error)
-            }
-        }
-
-        private class SourceRules {
-            var basicGameVersion: String? = null
-            var basicModLoader: String? = null
-            var modpack: List<String>? = null
-            var base: List<String>? = null
-            var dlc: List<String>? = null
         }
     }
+}

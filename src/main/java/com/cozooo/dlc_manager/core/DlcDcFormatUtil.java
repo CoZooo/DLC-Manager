@@ -1,16 +1,16 @@
 package com.cozooo.dlc_manager.core;
 
+import com.cozooo.dclanguage.DcArray;
 import com.cozooo.dclanguage.DcCategoryHeader;
 import com.cozooo.dclanguage.DcDocument;
 import com.cozooo.dclanguage.DcDocuments;
-import com.google.gson.JsonElement;
-import com.google.gson.JsonObject;
-import com.google.gson.JsonPrimitive;
+import com.cozooo.dclanguage.DcObject;
+import com.cozooo.dclanguage.DcString;
+import com.cozooo.dclanguage.DcValue;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.DosFileAttributeView;
 import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermission;
@@ -20,6 +20,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -75,7 +76,7 @@ public final class DlcDcFormatUtil {
         return name;
     }
 
-    public static JsonObject read(Path path) {
+    public static DcObject read(Path path) {
         if (path == null || !Files.exists(path)) return null;
         try {
             return readNode(readStructuredDocument(path).root());
@@ -84,57 +85,66 @@ public final class DlcDcFormatUtil {
         }
     }
 
-    public static String write(JsonObject ordered) {
+    public static String write(DcObject ordered) {
         if (ordered == null) return "";
-        JsonObject root = new JsonObject();
+        DcObject root = new DcObject();
         updateNode(root, ordered);
-        return DcDocuments.writeText(DcDocuments.fromJson(root));
+        return DcDocuments.writeText(DcDocuments.fromObject(root));
     }
 
-    public static boolean write(Path path, JsonObject ordered) {
-        return writeDocument(path, ordered, true);
+    public static boolean write(Path path, DcObject ordered) {
+        return writeDocument(path, ordered, true, false);
     }
 
-    public static JsonObject readGeneric(Path path) {
+    public static boolean writeCanonical(Path path, DcObject ordered) {
+        return writeDocument(path, ordered, true, true);
+    }
+
+    public static DcObject readGeneric(Path path) {
+        var document = readDocument(path);
+        return document == null ? null : document.root();
+    }
+
+    public static DcDocument readDocument(Path path) {
         if (path == null || !Files.exists(path)) return null;
         try {
-            return DcDocuments.read(path).toJson();
+            return DcDocuments.read(path);
         } catch (IOException | IllegalArgumentException ignored) {
             return null;
         }
     }
 
-    public static JsonElement readElement(Path path) {
+    public static DcValue readElement(Path path) {
         if (path == null || !isDcName(path.getFileName() == null ? null : path.getFileName().toString())) return null;
         return readGeneric(path);
     }
 
-    public static JsonObject readObject(Path path) {
-        JsonElement element = readElement(path);
-        return element != null && element.isJsonObject() ? element.getAsJsonObject() : null;
+    public static DcObject readObject(Path path) {
+        DcValue element = readElement(path);
+        return element instanceof DcObject obj ? obj : null;
     }
 
-    public static JsonObject readGenericText(String text) {
+    public static DcObject readGenericText(String text) {
         if (text == null) return null;
         try {
-            return DcDocuments.readText(text).toJson();
+            return DcDocuments.readText(text).root();
         } catch (IOException | IllegalArgumentException ignored) {
             return null;
         }
     }
 
-    public static String writeGeneric(JsonObject obj) {
-        return obj == null ? "" : DcDocuments.writeText(DcDocuments.fromJson(obj));
+    public static String writeGeneric(DcObject obj) {
+        return obj == null ? "" : DcDocuments.writeText(DcDocuments.fromObject(obj));
     }
 
-    public static boolean writeGeneric(Path path, JsonObject obj) {
-        return writeDocument(path, obj, false);
+    public static boolean writeGeneric(Path path, DcObject obj) {
+        return writeDocument(path, obj, false, false);
     }
 
-    public static boolean writeGenericFresh(Path path, JsonObject obj) {
+    public static boolean writeGenericFresh(Path path, DcObject obj) {
         if (path == null || obj == null) return false;
         try {
-            writeDocument(path, DcDocuments.fromJson(obj));
+            writeDocument(path, DcDocuments.fromObject(obj));
             return true;
         } catch (IOException | IllegalArgumentException | IllegalStateException e) {
             LOGGER.log(Level.WARNING, "Failed to write fresh DC document to " + path + ": " + e.getMessage(), e);
@@ -142,17 +152,60 @@ public final class DlcDcFormatUtil {
         }
     }
 
-    private static boolean writeDocument(Path path, JsonObject value, boolean structured) {
+    private static boolean writeDocument(Path path, DcObject value, boolean structured, boolean canonicalizeAliases) {
         if (path == null || value == null) return false;
+        return editDocument(path, structured, canonicalizeAliases, null, root -> {
+            if (structured) {
+                DcObject input = value;
+                if (canonicalizeAliases) {
+                    input = value.deepCopy();
+                    DlcDcConfigIO.canonicalizeAliases(input);
+                }
+                updateNode(root, input, canonicalizeAliases);
+            } else {
+                root.clear();
+                for (var entry : value.entrySet()) root.put(entry.getKey(), entry.getValue().deepCopy());
+            }
+        });
+    }
+
+    public static boolean editRecord(Path path, Consumer<DcObject> edit) {
+        return editDocument(path, false, false, null, edit);
+    }
+
+    public static void mergeRecord(DcObject root, DcObject changes, String... obsolete) {
+        root.keySet().removeIf(key -> {
+            for (String alias : obsolete) if (key.equalsIgnoreCase(alias)) return true;
+            if (changes.has(key)) return false;
+            for (String field : changes.keySet()) if (key.equalsIgnoreCase(field)) return true;
+            return false;
+        });
+        for (var entry : changes.entrySet()) {
+            if (entry.getValue().isNull()) root.remove(entry.getKey());
+            else root.put(entry.getKey(), entry.getValue());
+        }
+    }
+
+    static boolean editDocument(Path path, boolean structured, Path seed, Consumer<DcObject> edit) {
+        return editDocument(path, structured, false, seed, edit);
+    }
+
+    private static boolean editDocument(
+        Path path,
+        boolean structured,
+        boolean canonicalizeAliases,
+        Path seed,
+        Consumer<DcObject> edit
+    ) {
         try {
             DcDocument document = Files.exists(path)
-                ? (structured ? readStructuredDocument(path) : DcDocuments.read(path)) : DcDocuments.create();
-            if (structured) {
-                updateNode(document.root(), value);
-            } else {
-                document.root().entrySet().clear();
-                for (var entry : value.entrySet()) document.root().add(entry.getKey(), entry.getValue().deepCopy());
+                ? (structured ? readStructuredDocument(path) : DcDocuments.read(path))
+                : readDocument(seed);
+            if (document == null) document = DcDocuments.create();
+            if (structured && canonicalizeAliases) {
+                canonicalizeDocumentAliases(document, List.of(), document.root());
             }
+            edit.accept(document.root());
             writeDocument(path, document);
             return true;
         } catch (IOException | IllegalArgumentException | IllegalStateException e) {
@@ -168,73 +221,26 @@ public final class DlcDcFormatUtil {
         if (document == null) {
             throw new IOException("Document is null");
         }
-        String text = DcDocuments.writeText(document);
-        writeTextAtomically(path, text);
-    }
-
-    private static void writeTextAtomically(Path path, String text) throws IOException {
-        Path target = path.toAbsolutePath().normalize();
-        if (Files.isSymbolicLink(target)) {
-            target = target.toRealPath();
-        }
-        if (Files.isDirectory(target)) {
-            throw new IOException("Target path is a directory: " + target);
-        }
-        Path parent = target.getParent();
-        if (parent == null) {
-            throw new IOException("Target path has no parent directory: " + target);
-        }
-        Files.createDirectories(parent);
-        Path temp = Files.createTempFile(parent, ".dlc-", ".tmp");
         try {
-            Files.writeString(temp, text, StandardCharsets.UTF_8);
-            copyWritablePosixPermissions(target, temp);
-            moveReplacingTarget(temp, target, text);
-        } finally {
-            try {
-                Files.deleteIfExists(temp);
-            } catch (IOException ignored) {
-            }
-        }
-    }
-
-    private static void copyWritablePosixPermissions(Path source, Path destination) {
-        if (!Files.exists(source)) {
-            return;
-        }
-        try {
-            PosixFileAttributeView sourceView = Files.getFileAttributeView(source, PosixFileAttributeView.class);
-            PosixFileAttributeView destView = Files.getFileAttributeView(destination, PosixFileAttributeView.class);
-            if (sourceView != null && destView != null) {
-                Set<PosixFilePermission> permissions = sourceView.readAttributes().permissions();
-                if (permissions.contains(PosixFilePermission.OWNER_WRITE)) {
-                    destView.setPermissions(permissions);
+            DcDocuments.write(path, document);
+        } catch (IOException primaryError) {
+            Path target = path.toAbsolutePath().normalize();
+            if (Files.isSymbolicLink(target)) {
+                try {
+                    target = target.toRealPath();
+                } catch (IOException ignored) {
+                    throw primaryError;
                 }
             }
-        } catch (IOException | UnsupportedOperationException | SecurityException ignored) {
-        }
-    }
-
-    private static void moveReplacingTarget(Path temp, Path target, String text) throws IOException {
-        try {
-            Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            return;
-        } catch (IOException ignored) {
-        }
-        try {
-            Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
-        } catch (IOException moveError) {
+            if (!Files.exists(target) || Files.isDirectory(target)) {
+                throw primaryError;
+            }
             clearReadOnlyAttribute(target);
             try {
-                Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
+                DcDocuments.write(path, document);
             } catch (IOException retryError) {
-                try {
-                    Files.writeString(target, text, StandardCharsets.UTF_8);
-                } catch (IOException directError) {
-                    directError.addSuppressed(retryError);
-                    directError.addSuppressed(moveError);
-                    throw directError;
-                }
+                retryError.addSuppressed(primaryError);
+                throw retryError;
             }
         }
     }
@@ -263,7 +269,22 @@ public final class DlcDcFormatUtil {
     }
 
     private static DcDocument readStructuredDocument(Path path) throws IOException {
-        String text = Files.readString(path);
+        try {
+            DcDocument direct = DcDocuments.read(path);
+            String text = direct.toText();
+            String rewritten = rewriteLegacyHeaders(text);
+            return rewritten.equals(text) ? direct : DcDocuments.readText(rewritten);
+        } catch (IOException parseError) {
+            String text = Files.readString(path, StandardCharsets.UTF_8);
+            String rewritten = rewriteLegacyHeaders(text);
+            if (rewritten.equals(text)) {
+                throw parseError;
+            }
+            return DcDocuments.readText(rewritten);
+        }
+    }
+
+    private static String rewriteLegacyHeaders(String text) throws IOException {
         List<DcCategoryHeader> headers = DcDocuments.categoryHeaders(text);
         ArrayDeque<HeaderFrame> frames = new ArrayDeque<>();
         Set<List<String>> branches = new HashSet<>();
@@ -325,7 +346,52 @@ public final class DlcDcFormatUtil {
                 copied = header.end();
             }
         }
-        return DcDocuments.readText(copied == 0 ? text : rewritten.append(text, copied, text.length()).toString());
+        return copied == 0 ? text : rewritten.append(text, copied, text.length()).toString();
+    }
+
+    private static void canonicalizeDocumentAliases(DcDocument document, List<String> path, DcObject container) {
+        if (container == null) {
+            return;
+        }
+        deduplicateContainerAliases(container);
+        for (String key : new ArrayList<>(container.keySet())) {
+            String canonical = canonicalAliasKey(key);
+            if (canonical != null && !canonical.equals(key)) {
+                document.renameKey(path, key, canonical);
+            }
+        }
+        for (var entry : new ArrayList<>(container.entrySet())) {
+            String key = entry.getKey();
+            if (!(entry.getValue() instanceof DcObject child)) {
+                continue;
+            }
+            if (key.equalsIgnoreCase("basic") || key.equalsIgnoreCase("download")) {
+                canonicalizeDocumentAliases(document, appendSegment(path, key), child);
+            } else if (key.equalsIgnoreCase("dependencies") || key.equalsIgnoreCase("conflicts")) {
+                List<String> relationPath = appendSegment(path, key);
+                for (var relEntry : new ArrayList<>(child.entrySet())) {
+                    if (relEntry.getValue() instanceof DcObject branch) {
+                        canonicalizeDocumentAliases(document, appendSegment(relationPath, relEntry.getKey()), branch);
+                    }
+                }
+            }
+        }
+    }
+
+    private static List<String> appendSegment(List<String> path, String segment) {
+        List<String> result = new ArrayList<>(path.size() + 1);
+        result.addAll(path);
+        result.add(segment);
+        return List.copyOf(result);
+    }
+
+    private static String canonicalAliasKey(String key) {
+        return switch (key.toLowerCase(Locale.ROOT)) {
+            case "file_name", "filename" -> "source";
+            case "appliedtarget" -> "target";
+            case "ishidden" -> "hidden";
+            default -> null;
+        };
     }
 
     private static List<String> append(List<String> path, String category, String identifier) {
@@ -341,55 +407,55 @@ public final class DlcDcFormatUtil {
 
     private static String formatHeader(List<String> path) {
         List<String> names = new ArrayList<>();
-        for (String name : path) names.add(name.matches("[A-Za-z_][A-Za-z0-9_-]*") ? name : new JsonPrimitive(name).toString());
+        for (String name : path) names.add(name.matches("[A-Za-z_][A-Za-z0-9_-]*") ? name : DcDocuments.writeValue(DcString.quoted(name)));
         return "[" + String.join(".", names) + "]";
     }
 
     private record HeaderFrame(int indentation, List<String> node, String relation) {
     }
 
-    private static JsonObject readNode(JsonObject document) {
-        JsonObject out = new JsonObject();
+    private static DcObject readNode(DcObject document) {
+        DcObject out = new DcObject();
         for (var entry : document.entrySet()) {
-            if (!isSection(entry.getKey())) out.add(entry.getKey(), entry.getValue().deepCopy());
+            if (!isSection(entry.getKey())) putPreferred(out, entry.getKey(), entry.getValue().deepCopy());
         }
         for (String section : List.of("download", "basic")) {
-            JsonObject fields = object(document, section);
+            DcObject fields = object(document, section);
             if (fields != null) {
-                for (var entry : fields.entrySet()) put(out, entry.getKey(), entry.getValue().deepCopy());
+                for (var entry : fields.entrySet()) putPreferred(out, entry.getKey(), entry.getValue().deepCopy());
             }
         }
         for (String relation : List.of("dependencies", "conflicts")) {
-            JsonObject entries = new JsonObject();
+            DcObject entries = new DcObject();
             collectRelation(get(out, relation), entries);
             collectRelation(get(document, relation), entries);
-            put(out, relation, entries.entrySet().isEmpty() ? new JsonPrimitive("") : entries);
+            put(out, relation, entries.isEmpty() ? DcString.of("") : entries);
         }
         for (String section : List.of("DisplayName", "tip")) {
-            JsonElement value = get(document, section);
+            DcValue value = get(document, section);
             if (value != null) put(out, section, value.deepCopy());
-            else if (get(out, section) == null) out.add(section, new JsonObject());
+            else if (get(out, section) == null) out.put(section, new DcObject());
         }
         return out;
     }
 
-    private static void collectRelation(JsonElement value, JsonObject entries) {
-        if (value == null || value.isJsonNull()) return;
-        if (value.isJsonPrimitive()) {
-            for (String name : value.getAsString().split("[,\\n\\r]+")) {
+    private static void collectRelation(DcValue value, DcObject entries) {
+        if (value == null || value.isNull()) return;
+        if (value.isScalar()) {
+            for (String name : value.asString().split("[,\\n\\r]+")) {
                 String trimmed = name.trim();
-                if (!trimmed.isEmpty()) entries.addProperty(trimmed, trimmed);
+                if (!trimmed.isEmpty()) entries.put(trimmed, trimmed);
             }
-        } else if (value.isJsonArray()) {
-            for (JsonElement child : value.getAsJsonArray()) collectRelation(child, entries);
-        } else {
-            for (var entry : value.getAsJsonObject().entrySet()) {
-                JsonElement child = entry.getValue();
-                if (child.isJsonObject()) {
-                    entries.add(entry.getKey(), child.getAsJsonObject().entrySet().isEmpty()
-                        ? new JsonPrimitive(entry.getKey()) : readNode(child.getAsJsonObject()));
-                } else if (child.isJsonNull()) {
-                    entries.addProperty(entry.getKey(), entry.getKey());
+        } else if (value instanceof DcArray array) {
+            for (DcValue child : array) collectRelation(child, entries);
+        } else if (value instanceof DcObject obj) {
+            for (var entry : obj.entrySet()) {
+                DcValue child = entry.getValue();
+                if (child instanceof DcObject childObj) {
+                    entries.put(entry.getKey(), childObj.isEmpty()
+                        ? DcString.of(entry.getKey()) : readNode(childObj));
+                } else if (child.isNull()) {
+                    entries.put(entry.getKey(), entry.getKey());
                 } else {
                     collectRelation(child, entries);
                 }
@@ -397,36 +463,43 @@ public final class DlcDcFormatUtil {
         }
     }
 
-    private static void updateNode(JsonObject document, JsonObject value) {
-        JsonObject previous = readNode(document);
+    private static void updateNode(DcObject document, DcObject value) {
+        updateNode(document, value, false);
+    }
+
+    private static void updateNode(DcObject document, DcObject value, boolean canonicalizeAliases) {
+        DcObject previous = readNode(document);
         for (var entry : previous.entrySet()) {
             if (get(value, entry.getKey()) == null) removeField(document, entry.getKey());
         }
+        if (canonicalizeAliases) {
+            deduplicateSiblingAliases(document);
+        }
         for (var entry : value.entrySet()) {
             String key = entry.getKey();
-            JsonElement current = entry.getValue();
-            JsonElement before = get(previous, key);
-            if (before != null && before.toString().equals(current.toString()) && actualKey(previous, key).equals(key)) continue;
+            DcValue current = entry.getValue();
+            DcValue before = get(previous, key);
+            if (before != null && before.equals(current) && actualKey(previous, key).equals(key)) continue;
             if (key.equalsIgnoreCase("dependencies") || key.equalsIgnoreCase("conflicts")) {
-                JsonObject relation = writeRelation(current, object(document, key));
+                DcObject relation = writeRelation(current, object(document, key), canonicalizeAliases);
                 String spelling = actualKey(document, key);
                 removeField(document, key);
-                if (!relation.entrySet().isEmpty()) document.add(spelling, relation);
+                if (!relation.isEmpty()) document.put(spelling, relation);
                 continue;
             }
-            JsonObject container = fieldContainer(document, key);
+            DcObject container = fieldContainer(document, key);
             if (container == null) {
-                if (current.isJsonObject() && !isSection(key)) {
+                if (current instanceof DcObject currentObj && !isSection(key)) {
                     container = document;
                 } else if (key.equalsIgnoreCase("DisplayName") || key.equalsIgnoreCase("tip")) {
-                    if (current.isJsonObject() && current.getAsJsonObject().entrySet().isEmpty()) continue;
+                    if (current instanceof DcObject currentObj && currentObj.isEmpty()) continue;
                     container = document;
                 } else {
                     String section = DOWNLOAD_KEYS.contains(key.toLowerCase(Locale.ROOT)) ? "download" : "basic";
                     container = object(document, section);
                     if (container == null) {
-                        container = new JsonObject();
-                        document.add(actualKey(document, section), container);
+                        container = new DcObject();
+                        document.put(actualKey(document, section), container);
                     }
                 }
             }
@@ -434,36 +507,36 @@ public final class DlcDcFormatUtil {
         }
     }
 
-    private static JsonObject writeRelation(JsonElement value, JsonObject original) {
-        JsonObject semantic = new JsonObject();
+    private static DcObject writeRelation(DcValue value, DcObject original, boolean canonicalizeAliases) {
+        DcObject semantic = new DcObject();
         collectRelation(value, semantic);
-        JsonObject out = new JsonObject();
+        DcObject out = new DcObject();
         for (var entry : semantic.entrySet()) {
-            JsonElement child = entry.getValue();
-            JsonElement before = original == null ? null : original.get(entry.getKey());
-            if (child.isJsonObject()) {
-                JsonObject branch = before != null && before.isJsonObject() ? before.deepCopy().getAsJsonObject() : new JsonObject();
-                updateNode(branch, child.getAsJsonObject());
-                out.add(entry.getKey(), branch);
+            DcValue child = entry.getValue();
+            DcValue before = original == null ? null : original.get(entry.getKey());
+            if (child instanceof DcObject childObj) {
+                DcObject branch = before instanceof DcObject beforeObj ? beforeObj.deepCopy() : new DcObject();
+                updateNode(branch, childObj, canonicalizeAliases);
+                out.put(entry.getKey(), branch);
             } else {
-                out.add(entry.getKey(), before != null && (!before.isJsonObject() || before.getAsJsonObject().entrySet().isEmpty())
-                    ? before.deepCopy() : new JsonObject());
+                out.put(entry.getKey(), before != null && (!(before instanceof DcObject beforeObj) || beforeObj.isEmpty())
+                    ? before.deepCopy() : new DcObject());
             }
         }
         return out;
     }
 
-    private static JsonObject fieldContainer(JsonObject document, String key) {
+    private static DcObject fieldContainer(DcObject document, String key) {
         for (String section : List.of("basic", "download")) {
-            JsonObject fields = object(document, section);
+            DcObject fields = object(document, section);
             if (fields != null && get(fields, key) != null) return fields;
         }
         return !key.equalsIgnoreCase("basic") && !key.equalsIgnoreCase("download") && get(document, key) != null ? document : null;
     }
 
-    private static void removeField(JsonObject document, String key) {
+    private static void removeField(DcObject document, String key) {
         for (String section : List.of("basic", "download")) {
-            JsonObject fields = object(document, section);
+            DcObject fields = object(document, section);
             if (fields != null) fields.remove(actualKey(fields, key));
         }
         if (!key.equalsIgnoreCase("basic") && !key.equalsIgnoreCase("download")) document.remove(actualKey(document, key));
@@ -475,31 +548,83 @@ public final class DlcDcFormatUtil {
             || key.equalsIgnoreCase("DisplayName") || key.equalsIgnoreCase("tip");
     }
 
-    private static JsonObject object(JsonObject value, String key) {
-        JsonElement found = get(value, key);
-        return found != null && found.isJsonObject() ? found.getAsJsonObject() : null;
+    private static DcObject object(DcObject value, String key) {
+        DcValue found = get(value, key);
+        return found instanceof DcObject obj ? obj : null;
     }
 
-    private static JsonElement get(JsonObject value, String key) {
+    private static DcValue get(DcObject value, String key) {
         return value.get(actualKey(value, key));
     }
 
-    private static void put(JsonObject value, String key, JsonElement element) {
+    private static void put(DcObject value, String key, DcValue element) {
         String existing = actualKey(value, key);
         if (existing.equals(key)) {
-            value.add(key, element);
+            value.put(key, element);
             return;
         }
-        JsonObject rebuilt = new JsonObject();
+        DcObject rebuilt = new DcObject();
         for (var entry : value.entrySet()) {
-            if (entry.getKey().equals(existing)) rebuilt.add(key, element);
-            else rebuilt.add(entry.getKey(), entry.getValue());
+            if (entry.getKey().equals(existing)) rebuilt.put(key, element);
+            else rebuilt.put(entry.getKey(), entry.getValue());
         }
-        value.entrySet().clear();
-        rebuilt.entrySet().forEach(entry -> value.add(entry.getKey(), entry.getValue()));
+        value.clear();
+        rebuilt.entrySet().forEach(entry -> value.put(entry.getKey(), entry.getValue()));
     }
 
-    private static String actualKey(JsonObject value, String key) {
+    private static void putPreferred(DcObject value, String key, DcValue element) {
+        String existing = actualKey(value, key);
+        if (!existing.equals(key) && aliasRank(existing) < aliasRank(key)) {
+            return;
+        }
+        put(value, key, element);
+    }
+
+    private static void deduplicateSiblingAliases(DcObject document) {
+        deduplicateContainerAliases(document);
+        for (String section : List.of("basic", "download")) {
+            DcObject fields = object(document, section);
+            if (fields != null) deduplicateContainerAliases(fields);
+        }
+    }
+
+    private static void deduplicateContainerAliases(DcObject container) {
+        List<String> keys = new ArrayList<>(container.keySet());
+        java.util.Map<String, String> bestByCanonical = new java.util.HashMap<>();
+        for (String key : keys) {
+            String canonical = canonicalAliasKey(key);
+            if (canonical == null) {
+                String lower = key.toLowerCase(Locale.ROOT);
+                if (lower.equals("source") || lower.equals("target") || lower.equals("hidden")) {
+                    canonical = lower;
+                }
+            }
+            if (canonical == null) continue;
+            String existing = bestByCanonical.get(canonical);
+            if (existing == null || aliasRank(key) < aliasRank(existing)) {
+                bestByCanonical.put(canonical, key);
+            }
+        }
+        for (String key : keys) {
+            String canonical = canonicalAliasKey(key);
+            if (canonical == null) continue;
+            String best = bestByCanonical.get(canonical);
+            if (best != null && !best.equals(key)) {
+                container.remove(key);
+            }
+        }
+    }
+
+    private static int aliasRank(String key) {
+        return switch (key.toLowerCase(Locale.ROOT)) {
+            case "source", "target", "hidden" -> 0;
+            case "file_name", "appliedtarget", "ishidden" -> 1;
+            case "filename" -> 2;
+            default -> Integer.MAX_VALUE;
+        };
+    }
+
+    private static String actualKey(DcObject value, String key) {
         if (value.has(key)) return key;
         for (String candidate : value.keySet()) if (candidate.equalsIgnoreCase(key)) return candidate;
         java.util.List<String> aliases = switch (key.toLowerCase(Locale.ROOT)) {

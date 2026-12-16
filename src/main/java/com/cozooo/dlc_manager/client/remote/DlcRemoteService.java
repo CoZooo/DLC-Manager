@@ -142,7 +142,6 @@ public final class DlcRemoteService {
         }
         DlcSharedService.checkCanceled(cancelChecker);
         DlcDownloadCandidate.Resolver resolver = DlcDownloadCandidate.resolver(entry);
-        precheckDownloadSources(entry, listener);
         IOException lastError = null;
         int attemptId = 0;
         boolean canceled = false;
@@ -263,34 +262,6 @@ public final class DlcRemoteService {
         DlcSharedService.BatchResult<DlcRemoteEntry> result = DlcSharedService.downloadAll(
             entries, listener, cancelChecker, switchChecker, DlcRemoteService::downloadOneShared);
         return toBatchResult(result);
-    }
-
-    private static void precheckDownloadSources(DlcRemoteEntry entry, DlcSharedService.ProgressListener listener) {
-        try {
-            List<DlcDownloadCandidate> candidates = DlcDownloadCandidate.resolve(entry);
-            if (!hasMissingHostedDownloadCandidate(entry, candidates)) {
-                return;
-            }
-            DlcDownloadService.precheckDownloadSources(candidates, listener == null ? null : DlcSharedService.toDownloadProgress(listener));
-        } catch (Exception ignored) {
-        }
-    }
-
-    private static boolean hasMissingHostedDownloadCandidate(DlcRemoteEntry entry, List<DlcDownloadCandidate> candidates) {
-        if (candidates == null) {
-            return false;
-        }
-        for (DlcDownloadCandidate candidate : candidates) {
-            if (candidate == null || candidate.direct) {
-                continue;
-            }
-            String fileName = finalizeFileName(candidate.fileNameOverride, entry, candidate.url);
-            Path target = entry.resolveExistingTargetPath(fileName);
-            if (target != null && !Files.exists(target)) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private static void migrateExistingTarget(Path existing, Path target) throws IOException {

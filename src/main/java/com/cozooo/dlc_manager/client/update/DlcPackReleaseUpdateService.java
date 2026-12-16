@@ -1,7 +1,10 @@
 package com.cozooo.dlc_manager.client.update;
 
+import com.cozooo.dclanguage.DcObject;
+import com.cozooo.dclanguage.DcValue;
 import com.cozooo.dlc_manager.client.download.DlcDownloadService;
 import com.cozooo.dlc_manager.core.DlcConfig;
+import com.cozooo.dlc_manager.core.DlcDcConfigIO;
 import com.cozooo.dlc_manager.core.DlcVersionUtil;
 import com.cozooo.dlc_manager.client.update.DlcUpdateService.DlcUpdateMessage;
 import com.google.gson.JsonArray;
@@ -564,19 +567,14 @@ public final class DlcPackReleaseUpdateService {
             return;
         }
         try {
-            JsonObject root = DlcUpdateSkipStore.readSection(DlcUpdateSkipStore.SECTION_PACK_UPDATE);
-            if (root == null) {
-                root = new JsonObject();
-            }
-            JsonObject section = new JsonObject();
-            section.addProperty("repoUrl", span.repoUrl);
-            section.addProperty("fromBase", span.fromBase);
-            section.addProperty("fromDlc", span.fromDlc);
-            section.addProperty("toBase", span.toBase);
-            section.addProperty("toDlc", span.toDlc);
-            section.addProperty("skippedAt", Instant.now().toString());
-            root.add(span.sideKey, section);
-            DlcUpdateSkipStore.writeSection(DlcUpdateSkipStore.SECTION_PACK_UPDATE, root);
+            DcObject section = new DcObject();
+            section.put("repoUrl", span.repoUrl);
+            section.put("fromBase", span.fromBase);
+            section.put("fromDlc", span.fromDlc);
+            section.put("toBase", span.toBase);
+            section.put("toDlc", span.toDlc);
+            section.put("skippedAt", Instant.now().toString());
+            DlcUpdateSkipStore.updatePackSide(span.sideKey, section);
         } catch (Exception ignored) {
         }
     }
@@ -586,16 +584,16 @@ public final class DlcPackReleaseUpdateService {
         if (span == null) {
             return false;
         }
-        JsonObject root = DlcUpdateSkipStore.readSection(DlcUpdateSkipStore.SECTION_PACK_UPDATE);
-        if (root == null || !root.has(span.sideKey) || !root.get(span.sideKey).isJsonObject()) {
+        DcObject root = DlcUpdateSkipStore.readSection(DlcUpdateSkipStore.SECTION_PACK_UPDATE);
+        DcValue rawSection = root == null ? null : root.get(span.sideKey);
+        if (!(rawSection instanceof DcObject section)) {
             return false;
         }
-        JsonObject section = root.getAsJsonObject(span.sideKey);
-        String repoUrl = normalizeString(getString(section, "repoUrl"));
-        String fromBase = safeVersion(getString(section, "fromBase"));
-        String fromDlc = safeVersion(getString(section, "fromDlc"));
-        String toBase = safeVersion(getString(section, "toBase"));
-        String toDlc = safeVersion(getString(section, "toDlc"));
+        String repoUrl = normalizeString(DlcDcConfigIO.getStringIgnoreCase(section, "repoUrl"));
+        String fromBase = safeVersion(DlcDcConfigIO.getStringIgnoreCase(section, "fromBase"));
+        String fromDlc = safeVersion(DlcDcConfigIO.getStringIgnoreCase(section, "fromDlc"));
+        String toBase = safeVersion(DlcDcConfigIO.getStringIgnoreCase(section, "toBase"));
+        String toDlc = safeVersion(DlcDcConfigIO.getStringIgnoreCase(section, "toDlc"));
         return span.repoUrl.equals(repoUrl)
             && span.fromBase.equals(fromBase)
             && span.fromDlc.equals(fromDlc)
@@ -693,6 +691,8 @@ public final class DlcPackReleaseUpdateService {
                     return DownloadResult.failed("server_import_failed");
                 }
                 notifyProgress(progress, stepIndex, totalSteps, step.assetName, 1L, 1L);
+            } catch (DlcDownloadService.DownloadCanceledException ex) {
+                return DownloadResult.canceled();
             } catch (Exception ex) {
                 return DownloadResult.failed(ex.getMessage() == null ? "download_failed" : ex.getMessage());
             }
@@ -1610,19 +1610,7 @@ public final class DlcPackReleaseUpdateService {
     }
 
     private static void clearSkipPromptMarker(Side side) {
-        try {
-            JsonObject root = DlcUpdateSkipStore.readSection(DlcUpdateSkipStore.SECTION_PACK_UPDATE);
-            if (root == null) {
-                return;
-            }
-            root.remove(normalizeSideKey(side));
-            if (root.entrySet().isEmpty()) {
-                DlcUpdateSkipStore.removeSection(DlcUpdateSkipStore.SECTION_PACK_UPDATE);
-                return;
-            }
-            DlcUpdateSkipStore.writeSection(DlcUpdateSkipStore.SECTION_PACK_UPDATE, root);
-        } catch (Exception ignored) {
-        }
+        DlcUpdateSkipStore.updatePackSide(normalizeSideKey(side), null);
     }
 
     private static String safeVersion(String value) {

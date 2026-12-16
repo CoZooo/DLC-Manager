@@ -6,11 +6,11 @@ DC Language is a Java 17 library for reading, validating, and editing `.dc` conf
 
 ## Add the library
 
-Add the dependency from Maven Central:
+Add the `com.cozooo:dclanguage` library from Maven Central:
 
 ```kotlin
 dependencies {
-    implementation("com.cozooo:dclanguage:0.1.1")
+    implementation("com.cozooo:dclanguage:<version>")
 }
 ```
 
@@ -59,6 +59,6 @@ The [MPS tool](mps/README.md) maintains `.dc` language rules. Change the MPS mod
 - [VS Code plugin](../editor/vscode-dc-language/README.md) and [JetBrains plugin](../editor/jetbrains-dc-plugin/README.md): edit `.dc` in your usual editor.
 - [macOS Quick Look](../editor/dc-quicklook/README.md): preview `.dc` files in Finder.
 
-See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for dependency notices.
+See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for companion-tool dependency notices; the core library has no third-party runtime dependencies.
 
 Use, modification, and redistribution are subject to the [PolyForm Shield License 1.0.0](LICENSE). The license allows use for permitted purposes, but competing products and services are prohibited.

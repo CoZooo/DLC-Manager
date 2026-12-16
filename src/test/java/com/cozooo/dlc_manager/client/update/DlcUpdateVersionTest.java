@@ -117,4 +117,41 @@ class DlcUpdateVersionTest {
         DlcUpdateVersion canonical = DlcUpdateVersion.load(dlcRoot);
         assertEquals("3.0.0", canonical.getVersion());
     }
+
+    @Test
+    void editingVersionKeepsForeignFieldsAndRemovesStaleAliases() throws Exception {
+        Path path = gameDir.resolve("config/dlc_manager/version.dc");
+        Files.createDirectories(path.getParent());
+        Files.writeString(path, """
+            # retained
+            base = "1.1.0"
+            rollbackFrom = "1.0.0"
+            changelogShown = "1.1.0"
+            [vendor]
+            fileName  =  "unchanged"
+            """);
+        DlcUpdateVersion version = DlcUpdateVersion.load(dlcRoot);
+        version.setVersion("1.2.0");
+        version.setRollbackFrom(null);
+        version.setChangelogShown(null);
+        version.save(dlcRoot);
+
+        String text = Files.readString(path);
+        assertTrue(text.contains("# retained"));
+        assertTrue(text.contains("fileName  =  \"unchanged\""));
+        assertFalse(text.contains("base ="));
+        DlcUpdateVersion loaded = DlcUpdateVersion.load(dlcRoot);
+        assertEquals("1.2.0", loaded.getVersion());
+        assertNull(loaded.getRollbackFrom());
+        assertNull(loaded.getChangelogShown());
+    }
+
+    @Test
+    void savingAfterFailedReadLeavesDamagedVersionIntact() throws Exception {
+        Path path = gameDir.resolve("config/dlc_manager/version.dc");
+        Files.createDirectories(path.getParent());
+        Files.writeString(path, "version = [broken");
+        DlcUpdateVersion.load(dlcRoot).save(dlcRoot);
+        assertEquals("version = [broken", Files.readString(path));
+    }
 }

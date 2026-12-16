@@ -1,7 +1,10 @@
 package com.cozooo.dlc_manager.core
 
-import com.google.gson.JsonArray
-import com.google.gson.JsonObject
+import com.cozooo.dclanguage.DcArray
+import com.cozooo.dclanguage.DcDocuments
+import com.cozooo.dclanguage.DcNumber
+import com.cozooo.dclanguage.DcObject
+import com.cozooo.dclanguage.DcString
 import java.nio.file.Path
 import java.util.Locale
 import java.util.TreeMap
@@ -43,19 +46,18 @@ class DlcFolderMetadata(roots: List<Path>, gameDir: Path) {
         if (obj == null) emptyMap() else {
             val entries = linkedMapOf<String, Entry>()
             for ((folder, value) in obj.entrySet()) {
-                if (!value.isJsonObject) continue
-                val values = value.asJsonObject
+                val values = value as? DcObject ?: continue
                 var priority = 0
                 val raw = DlcDcConfigIO.getIgnoreCase(values, "priority")
-                if (raw != null && raw.isJsonPrimitive && raw.asJsonPrimitive.isNumber) {
-                    try { priority = raw.asBigDecimal.intValueExact() }
+                if (raw is DcNumber) {
+                    try { priority = raw.bigDecimalValue().intValueExact() }
                     catch (_: ArithmeticException) { }
                     catch (_: NumberFormatException) { }
                 }
                 val names = TreeMap<String, String>()
                 for ((field, name) in values.entrySet()) {
-                    if (field.startsWith("DisplayName.", true) && name.isJsonPrimitive && name.asJsonPrimitive.isString)
-                        names[field.substring(12).lowercase(Locale.ROOT)] = name.asString
+                    if (field.startsWith("DisplayName.", true) && name is DcString)
+                        names[field.substring(12).lowercase(Locale.ROOT)] = name.value()
                 }
                 entries[folder] = Entry(priority, names.toMap())
             }
@@ -115,17 +117,17 @@ class DlcFolderMetadata(roots: List<Path>, gameDir: Path) {
             return if (depth != 0) depth else identity(left).compareTo(identity(right))
         }
         private fun identity(key: Key): String {
-            val values = JsonArray()
+            val values = DcArray()
             values.add(key.path)
             for (segment in key.segments) {
-                val metadata = JsonObject()
-                metadata.addProperty("priority", segment.metadata.priority)
-                val names = JsonObject()
-                TreeMap(segment.metadata.displayNames).forEach { (locale, name) -> names.addProperty(locale, name) }
-                metadata.add("DisplayName", names)
+                val metadata = DcObject()
+                metadata.put("priority", segment.metadata.priority)
+                val names = DcObject()
+                TreeMap(segment.metadata.displayNames).forEach { (locale, name) -> names.put(locale, name) }
+                metadata.put("DisplayName", names)
                 values.add(metadata)
             }
-            return values.toString()
+            return DcDocuments.writeValue(values)
         }
     }
 }

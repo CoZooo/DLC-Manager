@@ -91,6 +91,7 @@ public class DlcServerPackUrlScreen extends DlcUrlPageScreen {
             Minecraft.getInstance().execute(() -> {
                 working = false;
                 updateButtons();
+                if (Minecraft.getInstance().screen != this) return;
                 if (success) {
                     Minecraft.getInstance().setScreen(parent);
                     parent.refresh();

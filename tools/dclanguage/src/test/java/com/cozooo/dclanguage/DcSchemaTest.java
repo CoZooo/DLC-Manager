@@ -1,8 +1,5 @@
 package com.cozooo.dclanguage;
 
-import com.google.gson.JsonNull;
-import com.google.gson.JsonObject;
-import com.google.gson.JsonPrimitive;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import java.math.BigDecimal;
@@ -26,7 +23,7 @@ class DcSchemaTest {
         DcField<Boolean> enabled = language.addField(nested, DcField.bool("enabled"), true);
         DcDocument document = DcDocuments.readText("[basic]\nidentifier = \"main\"\n");
         assertTrue(language.validate(document).valid());
-        document.set(List.of("optional"), "other", new JsonPrimitive(1));
+        document.set(List.of("optional"), "other", DcNumber.of(1));
         assertEquals("optional.nested", language.validate(document).issues().get(0).path());
         document.set(nested, enabled, true);
         assertTrue(language.validate(document).valid());
@@ -43,7 +40,7 @@ class DcSchemaTest {
         document.set(basic, field, "changed");
         assertEquals(1, document.root().size());
         assertEquals(1, document.category(basic).size());
-        assertEquals("changed", document.root().getAsJsonObject("BASIC").get("Identifier").getAsString());
+        assertEquals("changed", document.root().getObject("BASIC").get("Identifier").asString());
         document.remove(basic, field);
         assertEquals("basic.identifier", language.validate(document).issues().get(0).path());
     }
@@ -57,7 +54,7 @@ class DcSchemaTest {
         assertNull(document.get(basic, field));
         document.set(basic, field, "upper");
         assertEquals("upper", document.get(basic, field));
-        assertEquals("lower", document.root().getAsJsonObject("basic").get("identifier").getAsString());
+        assertEquals("lower", document.root().getObject("basic").get("identifier").asString());
         assertTrue(language.validate(document).valid());
         assertThrows(IllegalArgumentException.class, () -> document.get("basic", "identifier"));
         document.caseSensitive(true);
@@ -90,10 +87,10 @@ class DcSchemaTest {
     @Test void unicodeCaseAmbiguityUsesTheSameRulesForValidationAndAccess() {
         DcLanguage language = DcLanguages.create();
         DcField<String> field = language.addField(language.rootCategory(), DcField.string("id"), true);
-        JsonObject root = new JsonObject();
-        root.addProperty("id", "first");
-        root.addProperty("ıd", "second");
-        DcDocument document = DcDocuments.fromJson(root);
+        DcObject root = new DcObject();
+        root.put("id", "first");
+        root.put("ıd", "second");
+        DcDocument document = DcDocuments.fromObject(root);
         assertFalse(language.validate(document).valid());
         assertThrows(IllegalArgumentException.class, () -> document.get(language.rootCategory(), field));
     }
@@ -147,28 +144,29 @@ class DcSchemaTest {
                 .set(basic, number, new BigDecimal("12345678901234567890.123456789"));
         assertTrue(language.validate(document).valid());
         DcDocument restored = DcDocuments.readText(document.toText());
-        assertEquals(document.toJson(), restored.toJson());
+        assertEquals(document.toObject(), restored.toObject());
         assertNull(restored.get(basic, optional));
         assertEquals(2, restored.get(basic, tags).size());
         assertThrows(IllegalArgumentException.class, () -> document.set(basic, mode, "other"));
-        assertFalse(DcTypes.NUMBER.accepts(new JsonPrimitive(Double.NaN)));
-        assertEquals(JsonNull.INSTANCE, DcTypes.NULL.encode(null));
+        assertThrows(IllegalArgumentException.class, () -> DcNumber.of(Double.NaN));
+        assertThrows(IllegalArgumentException.class, () -> DcNumber.of(Double.POSITIVE_INFINITY));
+        assertEquals(DcNull.INSTANCE, DcTypes.NULL.encode(null));
     }
 
-    @Test void jsonConversionDoesNotExposeCallerOwnedValues() {
-        JsonObject input = new JsonObject();
-        input.addProperty("a", 1);
-        DcDocument document = DcDocuments.fromJson(input);
-        input.addProperty("a", 2);
-        JsonObject exported = document.toJson();
-        exported.addProperty("a", 3);
-        assertEquals(1, document.root().get("a").getAsInt());
+    @Test void objectConversionDoesNotExposeCallerOwnedValues() {
+        DcObject input = new DcObject();
+        input.put("a", 1);
+        DcDocument document = DcDocuments.fromObject(input);
+        input.put("a", 2);
+        DcObject exported = document.toObject();
+        exported.put("a", 3);
+        assertEquals(1, document.root().get("a").asInt());
         DcCategory category = DcLanguages.create().registerMainCategory("basic", true);
-        DcField<JsonObject> field = DcField.object("object");
+        DcField<DcObject> field = DcField.object("object");
         document.set(category, field, input);
-        input.addProperty("a", 4);
-        document.get(category, field).addProperty("a", 5);
-        assertEquals(2, document.get(category, field).get("a").getAsInt());
+        input.put("a", 4);
+        document.get(category, field).put("a", 5);
+        assertEquals(2, document.get(category, field).get("a").asInt());
     }
 
     @Test void writesPreserveExistingPosixPermissionsAndLeaveNoStagingFiles() throws Exception {
@@ -179,7 +177,7 @@ class DcSchemaTest {
         Files.setPosixFilePermissions(file, permissions);
         DcDocuments.write(file, DcDocuments.read(file).set("basic", "value", 2));
         assertEquals(permissions, Files.getPosixFilePermissions(file));
-        assertEquals(2, DcDocuments.read(file).get("basic", "value").getAsInt());
+        assertEquals(2, DcDocuments.read(file).get("basic", "value").asInt());
         try (var files = Files.list(directory)) { assertEquals(List.of(file), files.toList()); }
     }
 
@@ -191,7 +189,7 @@ class DcSchemaTest {
         Files.createSymbolicLink(link, target.getFileName());
         DcDocuments.write(link, DcDocuments.read(link).set("basic", "value", 2));
         assertTrue(Files.isSymbolicLink(link));
-        assertEquals(2, DcDocuments.read(target).get("basic", "value").getAsInt());
+        assertEquals(2, DcDocuments.read(target).get("basic", "value").asInt());
     }
 
     @Test void writeFailureKeepsExistingDestinationAndCleansStagingFile() throws Exception {
@@ -205,7 +203,7 @@ class DcSchemaTest {
     @Test void writesCreateMissingParentDirectoriesAndLeaveNoStagingFiles() throws Exception {
         Path target = directory.resolve("nested/sub/created.dc");
         DcDocuments.write(target, DcDocuments.create().set("basic", "value", 42));
-        assertEquals(42, DcDocuments.read(target).get("basic", "value").getAsInt());
+        assertEquals(42, DcDocuments.read(target).get("basic", "value").asInt());
         try (var files = Files.list(target.getParent())) { assertEquals(List.of(target), files.toList()); }
     }
 }

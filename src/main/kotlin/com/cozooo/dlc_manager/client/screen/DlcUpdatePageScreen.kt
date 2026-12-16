@@ -1,36 +1,40 @@
 package com.cozooo.dlc_manager.client.screen
 
+import com.cozooo.dlc_manager.client.DlcClientRuntime
+import com.cozooo.dlc_manager.client.core.DlcMessageAdapter
+import com.cozooo.dlc_manager.client.update.DlcUpdateRowPlanner.normalizeVersion
+import com.cozooo.dlc_manager.client.update.DlcUpdateService.UpdateCheckResult
+import com.cozooo.dlc_manager.platform.DlcTextCompat
 import com.sighs.apricityui.init.Element
-import net.minecraft.client.gui.components.Button
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.screens.Screen
 import net.minecraft.network.chat.Component
 
 abstract class DlcUpdatePageScreen(page: DlcUiPage, parent: Screen?, title: Component) : DlcPageScreen(page, parent, title) {
     protected constructor(parent: Screen?, title: Component) : this(DlcUiPage.PAGE, parent, title)
-    private var updateHistory: Element? = null
-    protected data class UpdateRow(val label: String, val note: String?, val changelog: String?, val action: Button?, val manageBackups: Runnable? = null)
-
-    protected fun renderExecution(status: java.util.function.Supplier<String?>, baseVersion: String, currentVersion: String,
-                                  fraction: java.util.function.DoubleSupplier = java.util.function.DoubleSupplier { -1.0 }) {
+    protected fun renderExecution(status: () -> String?, baseVersion: String, currentVersion: String,
+                                  fraction: () -> Double = { -1.0 }) {
         renderExecution(status, "dlc_manager.update.base", baseVersion, "dlc_manager.update.current", currentVersion, fraction)
     }
 
     protected fun renderExecution(
-        status: java.util.function.Supplier<String?>,
+        status: () -> String?,
         firstKey: String,
         firstVersion: String,
         secondKey: String?,
         secondVersion: String?,
-        fraction: java.util.function.DoubleSupplier = java.util.function.DoubleSupplier { -1.0 },
+        fraction: () -> Double = { -1.0 },
     ) {
         content.parentElement.setAttribute("class", "page-shell update-page update-running-page")
         content.setAttribute("class", "update-running-content")
         val execution = node(content, "section", "update-execution")
         text(execution, tr("dlc_manager.update.execution_label"), "update-execution-label")
-        val message = live(execution, { status.get()?.takeIf { it.isNotBlank() } ?: tr("dlc_manager.update.applying") }, "update-execution-status")
+        val message = live(execution, { status()?.takeIf { it.isNotBlank() } ?: tr("dlc_manager.update.applying") }, "update-execution-status")
         message.setAttribute("role", "status")
         message.setAttribute("aria-live", "polite")
-        progress(execution, fraction)
+        progress(execution) { fraction() }
         text(execution, tr("dlc_manager.update.execution_hint"), "update-execution-hint")
         val versions = node(execution, "div", "update-execution-versions")
         text(versions, tr(firstKey, firstVersion), "update-version")
@@ -59,28 +63,57 @@ abstract class DlcUpdatePageScreen(page: DlcUiPage, parent: Screen?, title: Comp
         }
         return panel
     }
+}
 
-    protected fun renderUpdates(list: Element, rows: List<UpdateRow>, showEmpty: Boolean) {
-        val scroll = updateHistory?.targetScrollTop ?: 0.0
-        val history = node(list, "div", "update-history")
-        updateHistory = history
-        if (showEmpty && rows.isEmpty()) text(history, tr("dlc_manager.ui.empty_updates"), "empty-state")
-        for (update in rows) {
-            val line = node(history, "div", "update-row")
-            val copy = node(line, "div", "update-row-copy")
-            text(copy, update.label, "update-transition")
-            update.note?.takeIf { it.isNotBlank() }?.let { text(copy, it, "update-note") }
-            update.changelog?.takeIf { it.isNotBlank() }?.let {
-                val description = com.cozooo.dlc_manager.client.core.DlcMarkdownRenderer.renderMarkdownComponent(it).string
-                tip(line) { DlcUiTooltip.Content(tr("dlc_manager.update.changelog_tooltip_title"), description, emptyList(), "") }
+abstract class DlcUpdateApplyScreen(
+    page: DlcUiPage,
+    parent: Screen?,
+    titleKey: String,
+    protected val result: UpdateCheckResult,
+    private val forceMissing: Boolean,
+) : DlcUpdatePageScreen(page, parent, DlcTextCompat.translatable(titleKey)) {
+    private data class Progress(val status: String?, val fraction: Float)
+    private val progress = MutableStateFlow<Progress?>(null)
+
+    override fun shouldCloseOnEsc() = progress.value == null
+
+    protected fun confirmPacks() {
+        if (progress.value != null) return
+        DlcUpdatePackGuard.confirmBeforeUpdate(this, result.updates) { check, uninstall ->
+            if (!progress.compareAndSet(null, Progress("dlc_manager.update.applying", -1f))) return@confirmBeforeUpdate
+            refreshPage()
+            DlcClientRuntime.clientTasks.launch {
+                val outcome = updateIO {
+                    applyClientUpdates(result.updates, check, uninstall, result, forceMissing) { status, fraction ->
+                        progress.value = Progress(status, fraction)
+                    }
+                }
+                val client = Minecraft.getInstance()
+                progress.value = null
+                if (client.screen === this@DlcUpdateApplyScreen) client.setScreen(outcome.resultScreen(pageParent))
             }
-            val controls = node(line, "div", "row-controls")
-            update.manageBackups?.let { action(controls, tr("dlc_manager.update.world_manage"), it) }
-            update.action?.let { mount(controls, it) }
         }
-        history.setScrollTop(scroll)
     }
-    protected fun renderUpdateActions(vararg buttons: Button?) {
-        buttons.filterNotNull().forEach { mount(footer, it) }
+
+    final override fun buildPage() {
+        val current = result.current
+        val base = if (forceMissing) current?.base?.ifBlank { null } ?: "1.0.0" else normalizeVersion(current?.base)
+        val dlc = current?.dlc?.takeIf { it.isNotBlank() }?.let { if (forceMissing) it else normalizeVersion(it) }
+        if (progress.value == null) {
+            buildPrompt(base, dlc)
+            return
+        }
+        val firstKey = when {
+            dlc != null -> "dlc_manager.update.base"
+            forceMissing -> "dlc_manager.update.current_version_single"
+            else -> "dlc_manager.update.version"
+        }
+        renderExecution(
+            { DlcMessageAdapter.toProgressText(progress.value?.status) },
+            firstKey, base,
+            if (dlc == null) null else "dlc_manager.update.current", dlc,
+        ) { if (forceMissing) -1.0 else progress.value?.fraction?.toDouble() ?: -1.0 }
     }
+
+    protected abstract fun buildPrompt(base: String, dlc: String?)
 }

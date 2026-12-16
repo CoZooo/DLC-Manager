@@ -1,5 +1,6 @@
 package com.cozooo.dlc_manager.client.sync;
 
+import com.cozooo.dclanguage.DcObject;
 import com.cozooo.dlc_manager.core.DlcDcConfigIO;
 import com.cozooo.dlc_manager.sync.*;
 import com.cozooo.dlc_manager.sync.DlcSyncModel.*;
@@ -48,12 +49,12 @@ class DlcSyncSettingsTest {
                 assertEquals(1, result.completed()); assertTrue(result.errors().isEmpty()); assertTrue(result.requiresRestart());
                 assertTrue(actions.contains("settings")); assertFalse(actions.contains("write")); assertFalse(actions.contains("read"));
             }
-            JsonObject updated = DlcDcConfigIO.read(server.config, DlcDcConfigIO.Layout.GENERIC);
-            assertEquals(3, DlcDcConfigIO.getObjectIgnoreCase(updated, "downloads").get("maxConcurrentDownloads").getAsInt());
-            assertEquals("server-secret", updated.getAsJsonObject("api").get("apiToken").getAsString());
-            assertEquals("server-password", updated.getAsJsonObject("server").get("serverPassword").getAsString());
-            assertFalse(updated.getAsJsonObject("ui").get("showDependencyReminder").getAsBoolean());
-            assertEquals("left", updated.getAsJsonObject("ui").get("titleAnchor").getAsString());
+            DcObject updated = DlcDcConfigIO.read(server.config, DlcDcConfigIO.Layout.GENERIC);
+            assertEquals(3, DlcDcConfigIO.getObjectIgnoreCase(updated, "downloads").get("maxConcurrentDownloads").asInt());
+            assertEquals("server-secret", updated.getObject("api").get("apiToken").asString());
+            assertEquals("server-password", updated.getObject("server").get("serverPassword").asString());
+            assertFalse(updated.getObject("ui").get("showDependencyReminder").asBoolean());
+            assertEquals("left", updated.getObject("ui").get("titleAnchor").asString());
             String text = Files.readString(server.config);
             assertTrue(text.contains("# server comment")); assertTrue(text.contains("# keep download comment"));
             assertTrue(text.contains("unknown = 'keep me'")); assertTrue(text.contains("untouched = 'unchanged'"));
@@ -68,7 +69,7 @@ class DlcSyncSettingsTest {
             var rows = DlcSyncModel.plan(DlcSyncClient.manifest(left), DlcSyncClient.manifest(right), Direction.PUSH, false, Mode.CONFIG);
             assertTrue(new DlcSyncClient(left, right, right).execute(rows, Mode.CONFIG, false, (phase, name, done, total) -> {}).errors().isEmpty());
         }
-        assertEquals("new/repository", DlcDcConfigIO.read(target.config, DlcDcConfigIO.Layout.GENERIC).getAsJsonObject("modpack").get("updateGithubRepo").getAsString());
+        assertEquals("new/repository", DlcDcConfigIO.read(target.config, DlcDcConfigIO.Layout.GENERIC).getObject("modpack").get("updateGithubRepo").asString());
     }
     @Test void fieldUpdatesAreBackedUpAndRestoredAndRawManagerFileAccessIsRejected() throws Exception {
         Fixture target = new Fixture(temp.resolve("target"), SERVER), source = new Fixture(temp.resolve("source"), CLIENT);

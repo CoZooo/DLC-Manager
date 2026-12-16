@@ -1,7 +1,7 @@
 package com.cozooo.dlc_manager.bootstrap
 
-import java.nio.file.Files
 import java.nio.file.Path
+import kotlin.io.path.isRegularFile
 
 object DlcDistributionPaths {
     const val DISTRIBUTION_PROPERTY = "dlc_manager.distribution.path"
@@ -15,7 +15,7 @@ object DlcDistributionPaths {
             val payload = System.getProperty(PAYLOAD_PROPERTY)
             if (distribution != null && payload != null && loadedFile.toAbsolutePath().normalize() == Path.of(payload).toAbsolutePath().normalize()) {
                 val original = Path.of(distribution).toAbsolutePath().normalize()
-                if (Files.isRegularFile(original)) return original
+                if (original.isRegularFile()) return original
             }
         } catch (_: RuntimeException) {
         }

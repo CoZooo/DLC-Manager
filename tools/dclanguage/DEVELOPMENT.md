@@ -2,9 +2,9 @@
 
 [简体中文](DEVELOPMENT.zh.md)
 
-DC Language is a `.dc` toolchain whose language definition is maintained in MPS. Its Java package is `com.cozooo.dclanguage`, and the runtime library coordinates are `com.cozooo:dclanguage:0.1.1`. The main project resolves that coordinate directly from Maven Central.
+DC Language is a `.dc` toolchain whose language definition is maintained in MPS. Its Java package is `com.cozooo.dclanguage`, and its Maven library is `com.cozooo:dclanguage`. The main project resolves the `com.cozooo:dclanguage` library directly from Maven Central.
 
-The library reads, edits, and writes documents, with optional category and field validation. It has its own Gradle project and wrapper, requires Java 17, and depends on Gson at runtime. Java and Kotlin use the same API. The Kotlin standard library is used only in interoperability tests, not as a runtime dependency.
+The library reads, edits, and writes documents using its own sealed `DcValue` value model (`DcObject`, `DcArray`, `DcString`, `DcNumber`, `DcBoolean`, `DcNull`), with optional category and field validation. It has its own Gradle project and wrapper, requires Java 17, and has no third-party runtime dependencies. Java and Kotlin use the same API. The Kotlin standard library is used only in interoperability tests, not as a runtime dependency.
 
 The [MPS Definition model](mps/solutions/definition/models/dc.mps) is the authoritative language source. It generates Java syntax tables, parser and writer entry points, and shared schema metadata. A general parsing and formatting-preservation engine applies those generated rules. Native MPS TextGen and the standalone headless generator both produce these outputs; the model does not contain an embedded copy of the parser implementation.
 
@@ -12,7 +12,7 @@ The runtime library and [language server](lsp/README.md) use the same generated 
 
 ## Third-party distribution
 
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) records the Gson version, copyright, and license sources. Original texts are stored in `licenses/gson/` and included under `META-INF/dclanguage/` in the runtime, source, and Javadoc JARs. The source JAR also includes this guide, the README, and the language specification in English and Chinese. LSP and MPS distributions reuse these license files. When updating Gson, verify the resolved version, upstream notices, and packaged texts. Do not reuse the Bootstrap-specific relocation notice.
+The core `com.cozooo:dclanguage` JAR has no external runtime dependencies and bundles only `LICENSE` under `META-INF/`. The source JAR also includes this guide, the README, and the language specification in English and Chinese. [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) records the Gson version, copyright, and license sources stored in `licenses/gson/` for the LSP and MPS distributions that still carry Gson. When updating Gson there, verify the resolved version, upstream notices, and packaged texts. Do not reuse the Bootstrap-specific relocation notice.
 
 ## Change and generate the language
 
@@ -93,7 +93,7 @@ document.remove("basic", "mode");
 String text = DcDocuments.writeText(document);
 ```
 
-`DcDocuments.create()` creates an empty document. `fromJson(JsonObject)` copies existing data. `document.root()` and `category(...)` return mutable Gson objects; `toJson()` returns an independent copy. All edits through these APIs, including changes to unregistered fields, participate in write-back.
+`DcDocuments.create()` creates an empty document. `fromObject(DcObject)` copies existing data. `document.root()` and `category(...)` return mutable `DcObject` values; `toObject()` returns an independent copy. `DcDocument.renameKey(...)` renames keys in place while preserving comments, whitespace, and inline formatting. `DcString.quoted()` preserves whether a string scalar was quoted vs unquoted bare text in `.dc` source. All edits through these APIs, including changes to unregistered fields, participate in write-back.
 
 Pass category paths as separate segments so dots within names are not treated as separators:
 
@@ -158,7 +158,7 @@ DcDocuments.write(path, document);
 
 `NORMALIZE` emits a consistent format, discarding comments and original layout while retaining data, unknown fields, and types. It uses full category paths with independently quoted segments, including names containing dots, slashes, or quotation marks.
 
-File writes first use a temporary file in the same directory, then replace the target. If atomic moves are unavailable, writing falls back to a normal replacement. Existing POSIX or ACL permissions are retained when available. Writing through a symbolic link updates its real target while preserving the link; broken links cause an error. Temporary files are cleaned up after failure.
+File writes first use a temporary file in the same directory, then replace the target. If atomic moves are unavailable, writing falls back to a normal replacement. Existing writable POSIX permissions are retained when available. Writing through a symbolic link updates its real target while preserving the link; broken links cause an error. Temporary files are cleaned up after failure.
 
 Document objects are not thread-safe. Saving computes changes from the original read snapshot and current in-memory values; it does not merge concurrent changes made to the file by another program. Applications must lock or reread the file when necessary.
 
@@ -186,10 +186,10 @@ Tests cover existing Remote, dependency/conflict, history, state, update, and an
 
 ## Main project integration
 
-The root project, Bootstrap, and JavaFX resolve `com.cozooo:dclanguage:0.1.1` from Maven Central without a local composite-build replacement.
+The root project, Bootstrap, and JavaFX resolve the `com.cozooo:dclanguage` library from Maven Central without a local composite-build replacement.
 
 - Fabric, Forge, and NeoForge distributions embed the library. Development environments resolve the same dependency.
-- Bootstrap relocates the library and Gson in its independent early-loading package so it does not rely on the game's runtime libraries being loaded.
+- Bootstrap relocates the library in its independent early-loading package so it does not rely on the game's runtime libraries being loaded.
 - JavaFX includes the library through the runtime dependencies of its distribution fat JAR.
 - Run library tests separately with `./gradlew test` in `tools/dclanguage`. MPS SDK verification belongs to the separate MPS project.
 - MPS and LSP development builds can still use a local composite build to develop and verify language changes.

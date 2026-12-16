@@ -1,14 +1,18 @@
 package com.cozooo.dlc_manager.client.core
 
+import com.cozooo.dlc_manager.core.deleteTreeQuietly
+import com.cozooo.dlc_manager.core.ensureParentDirectories
 import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.nio.file.FileAlreadyExistsException
-import java.nio.file.Files
 import java.nio.file.Path
-import java.util.Comparator
 import java.util.function.Predicate
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
+import kotlin.io.path.createDirectories
+import kotlin.io.path.createDirectory
+import kotlin.io.path.isRegularFile
+import kotlin.io.path.outputStream
 
 object DlcZipUtil {
     @JvmStatic
@@ -18,7 +22,7 @@ object DlcZipUtil {
             throw IOException("Base directory is not available")
         }
         val normalizedBase = baseDir.toAbsolutePath().normalize()
-        Files.createDirectories(normalizedBase)
+        normalizedBase.createDirectories()
         val safePrefix = sanitizePrefix(prefix)
         while (true) {
             val candidate = normalizedBase.resolve("$safePrefix-${System.nanoTime()}").normalize()
@@ -26,7 +30,7 @@ object DlcZipUtil {
                 throw IOException("Invalid zip staging directory")
             }
             try {
-                return Files.createDirectory(candidate)
+                return candidate.createDirectory()
             } catch (_: FileAlreadyExistsException) {
             }
         }
@@ -41,14 +45,14 @@ object DlcZipUtil {
     @JvmStatic
     @Throws(IOException::class)
     fun extractZip(zipPath: Path?, targetRoot: Path?, include: Predicate<String>) {
-        if (zipPath == null || !Files.isRegularFile(zipPath)) {
+        if (zipPath == null || !zipPath.isRegularFile()) {
             throw IOException("Archive is not a file")
         }
         if (targetRoot == null) {
             throw IOException("Target directory is not available")
         }
         val normalizedRoot = targetRoot.toAbsolutePath().normalize()
-        Files.createDirectories(normalizedRoot)
+        normalizedRoot.createDirectories()
         ZipFile(zipPath.toFile(), StandardCharsets.UTF_8).use { zip ->
             val entries = zip.entries().asSequence().filter { include.test(it.name.replace('\\', '/')) }.sortedBy { it.name }.toList()
             for (entry in entries) {
@@ -59,20 +63,7 @@ object DlcZipUtil {
 
     @JvmStatic
     fun deleteRecursive(path: Path?) {
-        if (path == null || !Files.exists(path)) {
-            return
-        }
-        try {
-            Files.walk(path).use { stream ->
-                stream.sorted(Comparator.reverseOrder()).forEach {
-                    try {
-                        Files.deleteIfExists(it)
-                    } catch (_: IOException) {
-                    }
-                }
-            }
-        } catch (_: IOException) {
-        }
+        path?.deleteTreeQuietly()
     }
 
     private fun extractEntry(zip: ZipFile, entry: ZipEntry, targetRoot: Path) {
@@ -92,12 +83,12 @@ object DlcZipUtil {
             return
         }
         if (entry.isDirectory) {
-            Files.createDirectories(target)
+            target.createDirectories()
             return
         }
-        Files.createDirectories(target.parent)
+        target.ensureParentDirectories()
         zip.getInputStream(entry).use { input ->
-            Files.newOutputStream(target).use { output ->
+            target.outputStream().use { output ->
                 input.copyTo(output)
             }
         }

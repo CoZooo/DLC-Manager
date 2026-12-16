@@ -9,9 +9,16 @@ import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
-import java.util.Comparator
 import java.util.HexFormat
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.io.path.ExperimentalPathApi
+import kotlin.io.path.PathWalkOption
+import kotlin.io.path.exists
+import kotlin.io.path.fileSize
+import kotlin.io.path.inputStream
+import kotlin.io.path.isDirectory
+import kotlin.io.path.isRegularFile
+import kotlin.io.path.walk
 
 object DlcFileMatch {
     private const val LIGHT_LIMIT = 128 * DlcFileSize.KIB
@@ -24,10 +31,13 @@ object DlcFileMatch {
     @JvmStatic fun endScan() { scanHashes.remove() }
 
     @JvmStatic @Throws(IOException::class)
-    fun hash(path: Path): String {
+    fun hash(path: Path): String = hash(path, scanHashes.get())
+
+    internal fun hashOutsideScan(path: Path): String = hash(path, null)
+
+    private fun hash(path: Path, scan: MutableMap<Path, CachedHash>?): String {
         val normalized = path.toAbsolutePath().normalize()
         val stamp = stamp(normalized)
-        val scan = scanHashes.get()
         var cached = scan?.get(normalized)
         if (cached == null || cached.stamp != stamp) cached = hashes[normalized]
         if (cached != null && cached.stamp == stamp) return cached.hash
@@ -40,11 +50,12 @@ object DlcFileMatch {
         return result
     }
 
+    @OptIn(ExperimentalPathApi::class)
     private fun stamp(path: Path): String {
         val digest = MessageDigest.getInstance("SHA-256")
         val attributes = attributes(path)
-        if (attributes.isDirectory) Files.walk(path).use { paths ->
-            for (child in paths.sorted(Comparator.comparing { p: Path -> path.relativize(p).toString() }).toList()) {
+        if (attributes.isDirectory) {
+            for (child in path.walk(PathWalkOption.INCLUDE_DIRECTORIES).sortedBy { path.relativize(it).toString() }) {
                 checkInterrupted()
                 addStamp(digest, path.relativize(child).toString().replace('\\', '/'), child)
             }
@@ -82,13 +93,14 @@ object DlcFileMatch {
         return "light-" + HexFormat.of().formatHex(digest.digest())
     }
 
+    @OptIn(ExperimentalPathApi::class)
     @JvmStatic @Throws(IOException::class)
     fun fullHash(path: Path): String {
         val normalized = path.toAbsolutePath().normalize()
         val before = attributes(normalized)
         val digest = MessageDigest.getInstance("SHA-256")
-        if (before.isDirectory) Files.walk(normalized).use { paths ->
-            for (child in paths.sorted(Comparator.comparing { p: Path -> normalized.relativize(p).toString() }).toList()) {
+        if (before.isDirectory) {
+            for (child in normalized.walk(PathWalkOption.INCLUDE_DIRECTORIES).sortedBy { normalized.relativize(it).toString() }) {
                 checkInterrupted()
                 val childAttributes = attributes(child)
                 digest.update((normalized.relativize(child).toString().replace('\\', '/') + "\u0000" + (if (childAttributes.isDirectory) "directory" else "file") + "\u0000").toByteArray(StandardCharsets.UTF_8))
@@ -118,7 +130,7 @@ object DlcFileMatch {
 
     private fun update(digest: MessageDigest, file: Path) {
         val before = attributes(file)
-        Files.newInputStream(file).use { input ->
+        file.inputStream().use { input ->
             val buffer = ByteArray(SAMPLE_BYTES)
             while (true) {
                 val count = input.read(buffer)
@@ -149,10 +161,10 @@ object DlcFileMatch {
 
     @JvmStatic @Throws(IOException::class)
     fun matches(source: Path?, target: Path?, mode: String?): Boolean {
-        if (source == null || target == null || !Files.exists(target)) return false
+        if (source == null || target == null || !target.exists()) return false
         if (mode(mode) == "name") return true
-        if (!Files.exists(source) || Files.isDirectory(source) != Files.isDirectory(target)) return false
-        if (Files.isRegularFile(source) && Files.size(source) != Files.size(target)) return false
+        if (!source.exists() || source.isDirectory() != target.isDirectory()) return false
+        if (source.isRegularFile() && source.fileSize() != target.fileSize()) return false
         return hash(source) == hash(target)
     }
 

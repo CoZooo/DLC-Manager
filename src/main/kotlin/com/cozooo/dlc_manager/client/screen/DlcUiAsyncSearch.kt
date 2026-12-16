@@ -1,57 +1,79 @@
 package com.cozooo.dlc_manager.client.screen
 
-import java.util.Collections
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import java.util.concurrent.Executor
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicReference
 import java.util.function.Consumer
 
-class DlcUiAsyncSearch<K>(private val worker: Executor, private val owner: Executor) {
+class DlcUiAsyncSearch<K> private constructor(worker: CoroutineDispatcher, private val owner: Executor) : AutoCloseable {
+    constructor(worker: Executor, owner: Executor) : this(worker.asCoroutineDispatcher(), owner)
+    internal constructor(owner: Executor) : this(searchDispatcher, owner)
+
     class Entry<K>(val key: K, vararg fields: String?) {
-        internal val fields = fields.map { it.orEmpty() }.toTypedArray()
-    }
-    private class Request<K>(val generation: Long, val query: String, val entries: List<Entry<K>>, val apply: Consumer<Set<K>>)
-    private val generation = AtomicLong()
-    private val pending = AtomicReference<Request<K>?>()
-    private val running = AtomicBoolean()
-
-    fun request(query: String?, entries: List<Entry<K>>, apply: Consumer<Set<K>>) {
-        val revision = generation.incrementAndGet()
-        val snapshot = entries.toList()
-        if (query.isNullOrBlank()) {
-            pending.set(null)
-            deliver(Request(revision, "", snapshot, apply), Collections.unmodifiableSet(snapshot.mapTo(HashSet()) { it.key }))
-        } else {
-            pending.set(Request(revision, query, snapshot, apply))
-            start()
+        internal val text by fields.copyOf().let { snapshot ->
+            lazy { snapshot.joinToString(" ") { it.orEmpty() }.lowercase() }
         }
     }
 
-    fun cancel() { generation.incrementAndGet(); pending.set(null) }
+    private class Request<K>(val query: String, val entries: List<Entry<K>>, val apply: (Set<K>) -> Unit)
 
-    private fun start() {
-        if (running.compareAndSet(false, true)) worker.execute { drain() }
-    }
+    private val latest = MutableStateFlow<Request<K>?>(null)
+    private val requests = Channel<Request<K>>(Channel.CONFLATED)
 
-    private fun drain() {
-        try {
-            while (true) {
-                val request = pending.getAndSet(null) ?: break
-                val matches = HashSet<K>()
-                for (entry in request.entries) {
-                    if (generation.get() != request.generation) break
-                    if (DlcUiSearch.matches(request.query, *entry.fields)) matches.add(entry.key)
+    init {
+        CoroutineScope(worker).launch(start = CoroutineStart.UNDISPATCHED) {
+            for (request in requests) {
+                if (latest.value !== request) continue
+                val query = DlcUiSearch.Query(request.query)
+                val matches = buildSet {
+                    for (entry in request.entries) {
+                        if (latest.value !== request) break
+                        if (query.matches(entry.text)) add(entry.key)
+                    }
                 }
-                if (generation.get() == request.generation) deliver(request, Collections.unmodifiableSet(matches))
+                if (latest.value === request) deliver(request, matches)
             }
-        } finally {
-            running.set(false)
-            if (pending.get() != null) start()
         }
     }
 
-    private fun deliver(request: Request<K>, result: Set<K>) {
-        owner.execute { if (generation.get() == request.generation) request.apply.accept(result) }
+    fun request(query: String?, entries: List<Entry<K>>, apply: Consumer<Set<K>>) =
+        submit(query, entries.toList(), apply::accept)
+
+    internal fun submit(query: String?, entries: List<Entry<K>>, apply: (Set<K>) -> Unit) {
+        val request = Request(query.orEmpty(), entries, apply)
+        latest.value = request
+        if (request.query.isBlank()) {
+            deliver(request, buildSet { request.entries.forEach { add(it.key) } })
+        } else {
+            requests.trySend(request)
+        }
+    }
+
+    fun cancel() {
+        latest.value = null
+        requests.tryReceive()
+    }
+
+    override fun close() {
+        latest.value = null
+        requests.cancel()
+    }
+
+    private fun deliver(request: Request<K>, matches: Set<K>) {
+        owner.execute {
+            if (latest.compareAndSet(request, null)) request.apply(matches)
+        }
+    }
+
+    private companion object {
+        @OptIn(ExperimentalCoroutinesApi::class)
+        val searchDispatcher = Dispatchers.Default.limitedParallelism(2)
     }
 }

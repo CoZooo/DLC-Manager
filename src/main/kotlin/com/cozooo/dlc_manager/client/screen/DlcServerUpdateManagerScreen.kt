@@ -1,523 +1,140 @@
 package com.cozooo.dlc_manager.client.screen
 
-import com.cozooo.dlc_manager.client.screen.DlcScreenCompat
-
-import com.cozooo.dlc_manager.platform.DlcTextCompat
-
+import com.cozooo.dlc_manager.client.core.DlcFilePicker
 import com.cozooo.dlc_manager.client.server.DlcServerConnection
 import com.cozooo.dlc_manager.client.server.DlcServerConnection.UpdateResponse
 import com.cozooo.dlc_manager.client.server.DlcServerEntry
 import com.cozooo.dlc_manager.client.server.DlcServerUpdateState
 import com.cozooo.dlc_manager.client.update.DlcPackReleaseUpdateService
-import com.cozooo.dlc_manager.client.core.DlcFilePicker
-import com.cozooo.dlc_manager.client.core.DlcMessageAdapter
-import com.cozooo.dlc_manager.client.update.DlcUpdateMeta
+import com.cozooo.dlc_manager.client.update.DlcPackReleaseUpdateService.Side
 import com.cozooo.dlc_manager.client.update.DlcUpdateRowPlanner
+import com.cozooo.dlc_manager.client.update.DlcUpdateRowPlanner.Action
+import com.cozooo.dlc_manager.client.update.DlcUpdateRowPlanner.UpdateRow
 import com.cozooo.dlc_manager.client.update.DlcUpdateService
 import com.cozooo.dlc_manager.core.DlcConfig
 import com.cozooo.dlc_manager.core.DlcPaths
-import com.cozooo.dlc_manager.platform.DlcPlatformServices
-import net.minecraft.client.Minecraft
-import net.minecraft.client.gui.components.Button
+import com.cozooo.dlc_manager.platform.DlcTextCompat
+import kotlinx.coroutines.CancellationException
 import net.minecraft.client.gui.screens.Screen
-import net.minecraft.network.chat.Component
-import java.io.IOException
-import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.max
-import kotlin.math.min
+import kotlin.io.path.invariantSeparatorsPathString
+import kotlin.io.path.isDirectory
 
 class DlcServerUpdateManagerScreen(
-    private val parent: Screen?,
+    parent: Screen?,
     private val entry: DlcServerEntry?,
-) : DlcUpdatePageScreen(DlcUiPage.SERVER_UPDATES, parent, DlcTextCompat.translatable("dlc_manager.update.manager_title")) {
-    private var importButton: Button? = null
-    private var pushUpdateButton: Button? = null
-    private var urlButton: Button? = null
-    private var packUpdateCheckButton: Button? = null
-    private var backButton: Button? = null
-    private var rows: List<DlcUpdateMeta?> = emptyList()
-    private var rowActions: List<DlcUpdateRowPlanner.Action?> = emptyList()
-    private var rollbackTargets: List<String?> = emptyList()
-    private var actionOld: List<String?> = emptyList()
-    private var actionNew: List<String?> = emptyList()
-    private var displayOld: List<String?> = emptyList()
-    private var displayNew: List<String?> = emptyList()
-    private val actionButtons: MutableList<Button> = ArrayList()
-    private var currentVersion = ""
-    private var baseVersion = ""
-    private var rollbackFrom: String? = null
-    private var rolledBackMode = false
-    private var hasVisibleUpdates = false
-    private var loading = false
-    private var loadFailed = false
-    private var applying = false
-    private var packUpdateRepoUrl = ""
-    private var packModpackUrl = ""
-
-    private fun initControls() {
-        refreshData()
+) : DlcUpdateManagerPageScreen(DlcUiPage.SERVER_UPDATES, parent) {
+    private sealed interface State {
+        data object Initial : State
+        data object Loading : State
+        data object Failed : State
+        class Ready(val server: DlcServerUpdateState, val rows: List<UpdateRow>) : State
     }
+
+    private var state: State = State.Initial
 
     fun refreshData() {
-        loading = true
-        loadFailed = false
-        applying = false
-        rows = emptyList()
-        rowActions = emptyList()
-        rollbackTargets = emptyList()
-        actionOld = emptyList()
-        actionNew = emptyList()
-        displayOld = emptyList()
-        displayNew = emptyList()
-        buildWidgets()
-        Thread({
-            var state: DlcServerUpdateState?
-            var shouldCheckPackUpdate = false
-            var packUpdateResult: DlcPackReleaseUpdateService.CheckResult? = null
-            try {
-                state = DlcServerConnection.fetchUpdateState(entry, 8000)
-            } catch (_: Exception) {
-                state = null
-            }
-            if (state != null) {
-                shouldCheckPackUpdate = PACK_RELEASE_CHECKED_ONCE.compareAndSet(false, true)
-            }
-            if (state != null &&
-                shouldCheckPackUpdate &&
-                !state.updateGitRepo.isNullOrBlank()
-            ) {
-                packUpdateResult = DlcPackReleaseUpdateService.checkForUpdates(
-                    state.modpackUrl,
-                    state.updateGitRepo,
-                    state.baseVersion,
-                    state.dlcVersion,
-                    DlcPackReleaseUpdateService.Side.SERVER,
-                )
-            }
-            val finalState = state
-            val finalShouldCheckPackUpdate = shouldCheckPackUpdate
-            val finalPackUpdateResult = packUpdateResult
-            Minecraft.getInstance().execute {
-                loading = false
-                if (finalState == null) {
-                    loadFailed = true
-                    buildWidgets()
-                    return@execute
+        if (busy) return
+        state = State.Loading
+        perform({
+            val server = DlcServerConnection.fetchUpdateState(entry, 8000) ?: return@perform null
+            val rolledBack = DlcUpdateService.isRollbackMarkerActive(server.rollbackFrom, server.baseVersion, server.dlcVersion)
+            val plan = DlcUpdateRowPlanner.planServerRows(server.history, server.updates, rolledBack, server.baseVersion, server.dlcVersion)
+            val release = if (checkedOnce.compareAndSet(false, true) && !server.updateGitRepo.isNullOrBlank()) {
+                try {
+                    DlcPackReleaseUpdateService.checkForUpdates(
+                        server.modpackUrl, server.updateGitRepo, server.baseVersion, server.dlcVersion, Side.SERVER,
+                    )
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    null
                 }
-                loadFailed = false
-                baseVersion = finalState.baseVersion ?: ""
-                currentVersion = finalState.dlcVersion ?: ""
-                packUpdateRepoUrl = finalState.updateGitRepo?.trim() ?: ""
-                packModpackUrl = finalState.modpackUrl?.trim() ?: ""
-                rollbackFrom = finalState.rollbackFrom
-                rolledBackMode = DlcUpdateService.isRollbackMarkerActive(rollbackFrom, baseVersion, currentVersion)
-                buildRows(finalState)
-                buildWidgets()
-                if (finalShouldCheckPackUpdate && finalPackUpdateResult != null && finalPackUpdateResult.hasUpdate()) {
-                    Minecraft.getInstance().setScreen(DlcModpackUpdateScreen(this, finalPackUpdateResult, entry))
-                }
-            }
-        }, "dlc-server-update-refresh").start()
-    }
-
-    private fun buildRows(state: DlcServerUpdateState) {
-        val history = state.history.filterNotNull()
-        val plan = DlcUpdateRowPlanner.planServerRows(history, state.updates, rolledBackMode, baseVersion, currentVersion)
-        val list: MutableList<DlcUpdateMeta?> = ArrayList(plan.rows.size)
-        val actions: MutableList<DlcUpdateRowPlanner.Action?> = ArrayList(plan.rows.size)
-        val targets: MutableList<String?> = ArrayList(plan.rows.size)
-        val olds: MutableList<String?> = ArrayList(plan.rows.size)
-        val news: MutableList<String?> = ArrayList(plan.rows.size)
-        val displayOlds: MutableList<String?> = ArrayList(plan.rows.size)
-        val displayNews: MutableList<String?> = ArrayList(plan.rows.size)
-        for (row in plan.rows) {
-            list.add(row.meta)
-            actions.add(row.action)
-            targets.add(row.rollbackTarget)
-            olds.add(row.oldVersion)
-            news.add(row.newVersion)
-            displayOlds.add(row.displayOldVersion)
-            displayNews.add(row.displayNewVersion)
-        }
-        hasVisibleUpdates = plan.hasVisibleUpdates
-        rows = list
-        rowActions = actions
-        rollbackTargets = targets
-        actionOld = olds
-        actionNew = news
-        displayOld = displayOlds
-        displayNew = displayNews
-    }
-
-    private fun buildWidgets() {
-        clearWidgets()
-        val buttonCount = 5
-        val margin = 12
-        val spacing = 8
-        val availableWidth = max(200, width - margin * 2)
-        val buttonWidth = min(110, max(40, (availableWidth - spacing * (buttonCount - 1)) / buttonCount))
-        val buttonHeight = 20
-        val y = height - 40
-        val totalWidth = buttonWidth * buttonCount + spacing * (buttonCount - 1)
-        val startX = max(margin, (width - totalWidth) / 2)
-        val import = DlcScreenCompat.buttonBuilder(DlcTextCompat.translatable("dlc_manager.update.import")) { importUpdate() }
-            .bounds(startX, y, buttonWidth, buttonHeight)
-            .build()
-        val pushX = startX + buttonWidth + spacing
-        val push = DlcScreenCompat.buttonBuilder(DlcTextCompat.translatable("dlc_manager.server.update_push")) { pushUpdates() }
-            .bounds(pushX, y, buttonWidth, buttonHeight)
-            .build()
-        val urlX = pushX + buttonWidth + spacing
-        val url = DlcScreenCompat.buttonBuilder(DlcTextCompat.translatable("dlc_manager.update.import_url")) {
-            Minecraft.getInstance().setScreen(DlcServerUpdateUrlScreen(this, entry))
-        }.bounds(urlX, y, buttonWidth, buttonHeight)
-            .build()
-        val packCheckX = urlX + buttonWidth + spacing
-        val packCheck = DlcScreenCompat.buttonBuilder(DlcTextCompat.translatable("dlc_manager.pack_update.check_button")) { checkPackUpdate() }
-            .bounds(packCheckX, y, buttonWidth, buttonHeight)
-            .build()
-        packCheck.active = packUpdateRepoUrl.isNotBlank()
-        val backX = packCheckX + buttonWidth + spacing
-        val back = DlcScreenCompat.buttonBuilder(DlcTextCompat.translatable("gui.back")) { Minecraft.getInstance().setScreen(parent) }
-            .bounds(backX, y, buttonWidth, buttonHeight)
-            .build()
-        importButton = import
-        pushUpdateButton = push
-        urlButton = url
-        packUpdateCheckButton = packCheck
-        backButton = back
-        addRenderableWidget(import)
-        addRenderableWidget(push)
-        addRenderableWidget(url)
-        addRenderableWidget(packCheck)
-        addRenderableWidget(back)
-
-        actionButtons.clear()
-        for (i in rows.indices) {
-            val action = if (i < rowActions.size) rowActions[i] else DlcUpdateRowPlanner.Action.NONE
-            val label = when (action) {
-                DlcUpdateRowPlanner.Action.REUPDATE -> DlcTextCompat.translatable("dlc_manager.update.reapply")
-                DlcUpdateRowPlanner.Action.UPDATE -> DlcTextCompat.translatable("dlc_manager.update.apply")
-                else -> DlcTextCompat.translatable("dlc_manager.update.rollback")
-            }
-            val buttonW = if (action == DlcUpdateRowPlanner.Action.REUPDATE || action == DlcUpdateRowPlanner.Action.UPDATE) 80 else 50
-            val actionButton = DlcScreenCompat.buttonBuilder(label) { btn ->
-                val idx = actionButtons.indexOf(btn)
-                if (idx < 0 || idx >= rowActions.size) {
-                    return@buttonBuilder
-                }
-                val chosen = rowActions[idx]
-                val oldVersion = if (idx < actionOld.size) actionOld[idx] else null
-                val newVersion = if (idx < actionNew.size) actionNew[idx] else null
-                val rollbackTarget = if (idx < rollbackTargets.size) rollbackTargets[idx] else null
-                val meta = if (idx < rows.size) rows[idx] else null
-                val baseOld = meta?.getBaseOld()
-                val baseNew = meta?.getBaseNew()
-                if (chosen == DlcUpdateRowPlanner.Action.ROLLBACK) {
-                    confirmRollback(rollbackTarget)
-                } else if (chosen == DlcUpdateRowPlanner.Action.REUPDATE) {
-                    confirmReupdate(baseOld, oldVersion, baseNew, newVersion)
-                } else if (chosen == DlcUpdateRowPlanner.Action.UPDATE) {
-                    confirmApply(baseOld, oldVersion, baseNew, newVersion)
-                }
-            }.bounds(-10000, -10000, buttonW, 16)
-                .build()
-            actionButton.visible = false
-            addRenderableWidget(actionButton)
-            actionButtons.add(actionButton)
+            } else null
+            State.Ready(server, plan.rows) to release
+        }) { outcome ->
+            val data = outcome.getOrNull()
+            state = data?.first ?: State.Failed
+            val release = data?.second
+            if (release?.hasUpdate == true) client.setScreen(DlcModpackUpdateScreen(this, release, entry))
         }
     }
 
-    private fun formatUpdateRowLabel(
-        sourceBase: String?,
-        sourceDlc: String?,
-        targetBase: String?,
-        targetDlc: String?,
-        oldText: String?,
-        newText: String?,
-    ): String {
-        val baseChanged = normalizeVersion(sourceBase) != normalizeVersion(targetBase)
-        val dlcChanged = normalizeVersion(sourceDlc) != normalizeVersion(targetDlc)
-        if (baseChanged && !dlcChanged) {
-            val prefixKey = if (sourceDlc.isNullOrBlank() && targetDlc.isNullOrBlank()) {
-                "dlc_manager.pack_update.version"
-            } else {
-                "dlc_manager.update.base_prefix"
-            }
-            return DlcTextCompat.translatable(prefixKey).string + normalizeVersion(sourceBase) + " -> " + normalizeVersion(targetBase)
-        }
-        if (!baseChanged && dlcChanged) {
-            return DlcTextCompat.translatable("dlc_manager.update.dlc_prefix").string + normalizeVersion(sourceDlc) + " -> " + normalizeVersion(targetDlc)
-        }
-        return "$oldText -> $newText"
+    override fun buildPage() {
+        if (state == State.Initial || state == State.Loading && !busy) refreshData()
+        val ready = state as? State.Ready
+        val server = ready?.server
+        val base = server?.baseVersion.orEmpty()
+        val dlc = server?.dlcVersion.orEmpty()
+        renderUpdates(updateSection(base, dlc), ready?.rows.orEmpty(), ready != null, choose = ::choose)
+        footerAction("dlc_manager.update.import", run = ::importUpdate)
+        footerAction("dlc_manager.server.update_push", run = ::pushUpdates)
+        footerAction("dlc_manager.update.import_url") { client.setScreen(DlcServerUpdateUrlScreen(this, entry)) }
+        packAction(server?.updateGitRepo?.trim(), server?.modpackUrl?.trim(), base, dlc, Side.SERVER, entry)
+        if (state == State.Failed) action(content, tr("dlc_manager.server.files_refresh")) { refreshData() }.setEnabled(!busy)
+        status(when (val current = state) {
+            State.Initial, State.Loading -> tr("dlc_manager.server.update_checking")
+            State.Failed -> tr("dlc_manager.server.update_failed")
+            is State.Ready -> if (current.rows.isEmpty()) tr("dlc_manager.server.update_empty") else ""
+        })
     }
 
-    private fun confirmRollback(targetVersion: String?) {
-        if (targetVersion.isNullOrBlank()) {
-            return
-        }
-        val title = DlcConfirmUtil.buildUpdateManagerTitle()
-        val message = DlcConfirmUtil.buildUpdateConfirmRollbackMessage(targetVersion)
-        Minecraft.getInstance().setScreen(
-            DlcConfirmScreen({ accepted ->
-                if (accepted) {
-                    startRollback(targetVersion)
-                } else {
-                    Minecraft.getInstance().setScreen(this)
+    private fun choose(row: UpdateRow) {
+        val meta = row.meta
+        when (row.action) {
+            Action.NONE, Action.MANAGER_ROLLBACK -> Unit
+            Action.ROLLBACK -> {
+                val target = row.rollbackTarget?.takeUnless { it.isBlank() } ?: return
+                confirm(DlcConfirmUtil.buildUpdateConfirmRollbackMessage(target)) {
+                    update { DlcServerConnection.rollbackUpdate(entry, 8000, target) }
                 }
-            }, title, message, DlcConfirmUtil.confirmYes(), DlcConfirmUtil.confirmNo()),
-        )
-    }
-
-    private fun confirmReupdate(baseOld: String?, dlcOld: String?, baseNew: String?, dlcNew: String?) {
-        val title = DlcConfirmUtil.buildUpdateManagerTitle()
-        val message = DlcConfirmUtil.buildUpdateConfirmReapplyMessage(baseOld, dlcOld, baseNew, dlcNew)
-        Minecraft.getInstance().setScreen(
-            DlcConfirmScreen({ accepted ->
-                if (accepted) {
-                    startApply(baseOld, dlcOld, baseNew, dlcNew)
-                } else {
-                    Minecraft.getInstance().setScreen(this)
-                }
-            }, title, message, DlcConfirmUtil.confirmYes(), DlcConfirmUtil.confirmNo()),
-        )
-    }
-
-    private fun confirmApply(baseOld: String?, dlcOld: String?, baseNew: String?, dlcNew: String?) {
-        val title = DlcConfirmUtil.buildUpdateManagerTitle()
-        val message = DlcConfirmUtil.buildUpdateConfirmApplyMessage()
-        Minecraft.getInstance().setScreen(
-            DlcConfirmScreen({ accepted ->
-                if (accepted) {
-                    startApply(baseOld, dlcOld, baseNew, dlcNew)
-                } else {
-                    Minecraft.getInstance().setScreen(this)
-                }
-            }, title, message, DlcConfirmUtil.confirmYes(), DlcConfirmUtil.confirmNo()),
-        )
-    }
-
-    private fun startRollback(targetVersion: String) {
-        setApplying(true)
-        Thread({
-            val result: UpdateResponse? = try {
-                DlcServerConnection.rollbackUpdate(entry, 8000, targetVersion)
-            } catch (_: Exception) {
-                null
             }
-            Minecraft.getInstance().execute { handleUpdateResult(result) }
-        }, "dlc-server-update-rollback").start()
-    }
-
-    private fun startApply(baseOld: String?, dlcOld: String?, baseNew: String?, dlcNew: String?) {
-        setApplying(true)
-        Thread({
-            val result: UpdateResponse? = try {
-                DlcServerConnection.applyUpdate(entry, 8000, baseOld, dlcOld, baseNew, dlcNew)
-            } catch (_: Exception) {
-                null
+            Action.UPDATE, Action.REUPDATE -> {
+                val message = if (row.action == Action.UPDATE) DlcConfirmUtil.buildUpdateConfirmApplyMessage()
+                    else DlcConfirmUtil.buildUpdateConfirmReapplyMessage(meta.baseOld, row.oldVersion, meta.baseNew, row.newVersion)
+                confirm(message) {
+                    update { DlcServerConnection.applyUpdate(entry, 8000, meta.baseOld, row.oldVersion, meta.baseNew, row.newVersion) }
+                }
             }
-            Minecraft.getInstance().execute { handleUpdateResult(result) }
-        }, "dlc-server-update-apply").start()
-    }
-
-    private fun handleUpdateResult(result: UpdateResponse?) {
-        setApplying(false)
-        if (result == null || !result.ok) {
-            Minecraft.getInstance().setScreen(DlcUpdateResultScreen(this, false, DlcTextCompat.translatable("dlc_manager.server.update_push_failed")))
-            return
         }
-        val title = DlcTextCompat.translatable("dlc_manager.update.manager_title")
-        val message = DlcTextCompat.translatable("dlc_manager.server.update.restart")
-        Minecraft.getInstance().setScreen(
-            DlcConfirmScreen({ accepted ->
-                if (accepted) {
-                    restartServer()
-                } else {
-                    refreshData()
-                    Minecraft.getInstance().setScreen(this)
-                }
-            }, title, message, DlcTextCompat.translatable("dlc_manager.restart_now"), DlcTextCompat.translatable("dlc_manager.restart_later")),
-        )
     }
 
-    private fun restartServer() {
-        Thread({
-            try {
-                DlcServerConnection.restartServer(entry, 8000)
-            } catch (_: Exception) {
-            }
-            Minecraft.getInstance().execute {
-                refreshData()
-                Minecraft.getInstance().setScreen(this)
-            }
-        }, "dlc-server-restart").start()
-    }
-
-    private fun setApplying(value: Boolean) {
-        applying = value
-        importButton?.active = !value
-        urlButton?.active = !value
-        pushUpdateButton?.active = !value
-        backButton?.active = !value
-        for (button in actionButtons) {
-            button.active = !value
+    private fun update(request: () -> UpdateResponse?) {
+        client.setScreen(this)
+        perform(request) { result ->
+            if (result.getOrNull()?.ok != true) return@perform failed()
+            client.setScreen(DlcConfirmScreen({ restart ->
+                client.setScreen(this)
+                if (restart) perform({ DlcServerConnection.restartServer(entry, 8000) }) { refreshData() }
+                else refreshData()
+            }, title, DlcTextCompat.translatable("dlc_manager.server.update.restart"),
+                DlcTextCompat.translatable("dlc_manager.restart_now"), DlcTextCompat.translatable("dlc_manager.restart_later")))
         }
+    }
+
+    private fun failed(key: String = "dlc_manager.server.update_push_failed") {
+        client.setScreen(DlcUpdateResultScreen(this, false, DlcTextCompat.translatable(key)))
     }
 
     private fun importUpdate() {
-        if (applying || loading) {
-            return
+        val zip = DlcFilePicker.pickAnyFile(tr("dlc_manager.update.import")) ?: return
+        perform({ DlcServerConnection.importUpdatePackage(entry, 8000, zip) }) {
+            if (it.getOrDefault(false)) refreshData() else failed("dlc_manager.update.failed")
         }
-        val zip = DlcFilePicker.pickAnyFile(DlcTextCompat.translatable("dlc_manager.update.import").string)
-        if (zip == null) {
-            return
-        }
-        setApplying(true)
-        Thread({
-            val ok = try {
-                DlcServerConnection.importUpdatePackage(entry, 8000, zip)
-            } catch (_: Exception) {
-                false
-            }
-            Minecraft.getInstance().execute {
-                setApplying(false)
-                if (!ok) {
-                    Minecraft.getInstance().setScreen(DlcUpdateResultScreen(this, false, DlcTextCompat.translatable("dlc_manager.update.failed")))
-                } else {
-                    refreshData()
-                    Minecraft.getInstance().setScreen(this)
-                }
-            }
-        }, "dlc-server-update-import").start()
-    }
-
-    private fun checkPackUpdate() {
-        if (packUpdateRepoUrl.isBlank()) {
-            return
-        }
-        packUpdateCheckButton?.active = false
-        val base = if (baseVersion.isBlank()) "1.0.0" else baseVersion
-        val dlc = currentVersion.takeIf { it.isNotBlank() }
-        Thread({
-            val result: DlcPackReleaseUpdateService.CheckResult? = try {
-                DlcPackReleaseUpdateService.checkForUpdates(packModpackUrl, packUpdateRepoUrl, base, dlc, DlcPackReleaseUpdateService.Side.SERVER)
-            } catch (_: Exception) {
-                null
-            }
-            Minecraft.getInstance().execute {
-                packUpdateCheckButton?.active = packUpdateRepoUrl.isNotBlank()
-                if (result != null && result.hasUpdate()) {
-                    Minecraft.getInstance().setScreen(DlcModpackUpdateScreen(this, result, entry))
-                    return@execute
-                }
-                if (result != null && !result.error.isNullOrBlank()) {
-                    showToast(DlcTextCompat.translatable("dlc_manager.update.manager_title"), DlcMessageAdapter.toCheckFailureComponent(result.error))
-                    return@execute
-                }
-                showToast(DlcTextCompat.translatable("dlc_manager.update.manager_title"), DlcTextCompat.translatable("dlc_manager.pack_update.no_updates"))
-            }
-        }, "dlc-server-pack-update-check-manual").start()
-    }
-
-    private fun showToast(title: Component, desc: Component) {
-        val minecraft = Minecraft.getInstance()
-        DlcScreenCompat.addOrUpdatePeriodicNotification(DlcScreenCompat.toastManager(minecraft), title, desc)
     }
 
     private fun pushUpdates() {
-        if (applying || loading) {
-            return
-        }
         val updateDir = DlcConfig.getDlcRoot().resolve("update")
-        if (!Files.isDirectory(updateDir)) {
-            Minecraft.getInstance().setScreen(DlcUpdateResultScreen(this, false, DlcTextCompat.translatable("dlc_manager.server.update_push_failed")))
-            return
-        }
         val gameDir = DlcPaths.gameDir()
-        if (!updateDir.startsWith(gameDir)) {
-            Minecraft.getInstance().setScreen(DlcUpdateResultScreen(this, false, DlcTextCompat.translatable("dlc_manager.server.update_push_failed")))
-            return
+        if (!updateDir.isDirectory() || !updateDir.startsWith(gameDir)) return failed()
+        val relative = gameDir.relativize(updateDir).invariantSeparatorsPathString
+        if (relative.isBlank()) return failed("dlc_manager.update.failed")
+        perform({ DlcServerConnection.push(entry, 20000, emptyList(), listOf(relative), "overwrite") }) {
+            if (it.getOrDefault(false)) refreshData() else failed()
         }
-        val relative = gameDir.relativize(updateDir).toString().replace('\\', '/')
-        if (relative.isBlank()) {
-            Minecraft.getInstance().setScreen(DlcUpdateResultScreen(this, false, DlcTextCompat.translatable("dlc_manager.update.failed")))
-            return
-        }
-
-        setApplying(true)
-        Thread({
-            val ok = try {
-                DlcServerConnection.push(entry, 20000, emptyList(), listOf(relative), "overwrite")
-            } catch (_: IOException) {
-                false
-            }
-            Minecraft.getInstance().execute {
-                setApplying(false)
-                if (!ok) {
-                    Minecraft.getInstance().setScreen(DlcUpdateResultScreen(this, false, DlcTextCompat.translatable("dlc_manager.server.update_push_failed")))
-                } else {
-                    refreshData()
-                    Minecraft.getInstance().setScreen(this)
-                }
-            }
-        }, "dlc-server-update-push").start()
     }
 
     companion object {
-        private val PACK_RELEASE_CHECKED_ONCE = AtomicBoolean(false)
-
-        private fun normalizeVersion(value: String?): String {
-            return if (value == null || value.isBlank()) "1.0.0" else value.trim()
-        }
-
-        private fun compactTransition(oldBase: String?, oldDlc: String?, newBase: String?, newDlc: String?): Array<String> {
-            val sourceBase = normalizeVersion(oldBase)
-            val sourceDlc = normalizeVersion(oldDlc)
-            val targetBase = normalizeVersion(if (newBase == null || newBase.isBlank()) sourceBase else newBase)
-            val targetDlc = normalizeVersion(if (newDlc == null || newDlc.isBlank()) sourceDlc else newDlc)
-            val baseChanged = sourceBase != targetBase
-            val dlcChanged = sourceDlc != targetDlc
-            if (baseChanged && dlcChanged) {
-                return arrayOf("$sourceBase+$sourceDlc", "$targetBase+$targetDlc")
-            }
-            if (baseChanged) {
-                return arrayOf(sourceBase, targetBase)
-            }
-            if (dlcChanged) {
-                return arrayOf(sourceDlc, targetDlc)
-            }
-            return arrayOf("$sourceBase+$sourceDlc", "$targetBase+$targetDlc")
-        }
+        private val checkedOnce = AtomicBoolean()
     }
-
-    private var controlsReady = false
-    private var pageRevision = 0
-    override fun buildPage() {
-        if (!controlsReady) { controlsReady = true; initControls() }
-        pageRevision = 31 * rows.hashCode() + actionButtons.hashCode() + loading.hashCode() + loadFailed.hashCode()
-
-        val list = updateSection(baseVersion, currentVersion)
-        val updates = mutableListOf<UpdateRow>()
-        for ((index, meta) in rows.withIndex()) {
-            if (meta == null) continue
-            var label = formatUpdateRowLabel(meta.getBaseOld(), meta.getDlcOld(), meta.getBaseNew(), meta.getDlcNew(), displayOld[index], displayNew[index])
-            val model = actionButtons.getOrNull(index)
-            model?.let { it.visible = rowActions[index] != DlcUpdateRowPlanner.Action.NONE; it.active = it.visible && !applying && !loading }
-            updates.add(UpdateRow(label, if (rowActions[index] == DlcUpdateRowPlanner.Action.REUPDATE) tr("dlc_manager.update.rolled_back") else null,
-                meta.resolveChangelog(DlcPlatformServices.languageCode()), model))
-        }
-        renderUpdates(list, updates, !loading && !loadFailed)
-        renderUpdateActions(importButton, urlButton, pushUpdateButton, packUpdateCheckButton)
-        if (loadFailed) action(content, tr("dlc_manager.server.files_refresh")) { refreshData() }
-        status(if (loading) tr("dlc_manager.server.update_checking") else if (loadFailed) tr("dlc_manager.server.update_failed") else if (rows.isEmpty()) tr("dlc_manager.server.update_empty") else "")
-
-    }
-    override fun updatePage() {
-        if (loading || applying) listOfNotNull(importButton, urlButton, pushUpdateButton, backButton, packUpdateCheckButton).forEach { it.active = false }
-        if (pageRevision != 31 * rows.hashCode() + actionButtons.hashCode() + loading.hashCode() + loadFailed.hashCode()) refreshPage()
-    }
-
-    override fun shouldCloseOnEsc() = !applying && !loading
 }

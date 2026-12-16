@@ -2,22 +2,25 @@ package com.cozooo.dlc_manager.client.pack
 
 import com.cozooo.dlc_manager.client.update.DlcUpdateVersion
 import com.cozooo.dlc_manager.platform.DlcPlatformServices
-import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Locale
+import kotlin.io.path.isDirectory
+import kotlin.io.path.isRegularFile
+import kotlin.io.path.name
+import kotlin.io.path.useDirectoryEntries
 
 object DlcPackUpdateGuard {
     @JvmStatic
     fun check(dlcRoot: Path?, targetBase: String?, targetDlc: String?): CheckResult {
         val statuses = ArrayList<PackStatus>()
         val packRoot = packRoot(dlcRoot)
-        if (packRoot == null || !Files.isDirectory(packRoot)) {
+        if (packRoot == null || !packRoot.isDirectory()) {
             return CheckResult(statuses)
         }
         try {
-            Files.list(packRoot).use { stream ->
-                stream.filter { Files.isDirectory(it) }
-                    .sorted { a, b -> a.fileName.toString().lowercase(Locale.ROOT).compareTo(b.fileName.toString().lowercase(Locale.ROOT)) }
+            packRoot.useDirectoryEntries { stream ->
+                stream.filter { it.isDirectory() }
+                    .sortedBy { it.name.lowercase(Locale.ROOT) }
                     .forEach { packDir ->
                         checkPack(dlcRoot, packDir, targetBase, targetDlc)?.let { statuses.add(it) }
                     }
@@ -35,7 +38,7 @@ object DlcPackUpdateGuard {
         val meta = DlcPackMeta.load(packDir.resolve("meta.dc"))
             ?: return null
         val metadataPath = packDir.resolve("metadata").resolve("pack.dc")
-        if (!Files.isRegularFile(metadataPath)) {
+        if (!metadataPath.isRegularFile()) {
             return PackStatus(packDir, meta, null, false, listOf("missing metadata/pack.dc"))
         }
         val parsed = DlcPackMetadata.read(metadataPath)
@@ -44,7 +47,7 @@ object DlcPackUpdateGuard {
         }
         val metadata = parsed.metadata
         val reasons = ArrayList<String>()
-        val targetModpack = DlcUpdateVersion.load(dlcRoot).getModpack()
+        val targetModpack = DlcUpdateVersion.load(dlcRoot).modpack
         val currentPlatform = DlcPackMetadata.currentPlatform()
         val currentGameVersion = DlcPlatformServices.mcVersion()
         val currentModLoader = DlcPlatformServices.loaderName()

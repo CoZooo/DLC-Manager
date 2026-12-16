@@ -88,7 +88,7 @@ class DcLanguageServerProcessTest {
             assertTrue(formatted.contains("# heading"));
             assertTrue(formatted.contains("identifier = 'x' # keep"));
             assertTrue(formatted.contains(" [ not.a.header ]\n"));
-            assertEquals(DcDocuments.readText(source).toJson(), DcDocuments.readText(formatted).toJson());
+            assertEquals(DcDocuments.readText(source).toObject(), DcDocuments.readText(formatted).toObject());
             client.change(uri, 2, "[basic]\nidentifier = \"broken");
             client.request(31, "textDocument/formatting", object("textDocument", object("uri", uri), "options", object("tabSize", 2, "insertSpaces", true)));
             assertEquals(0, client.response(31).getAsJsonArray("result").size());
@@ -174,11 +174,11 @@ class DcLanguageServerProcessTest {
 
     public static final class TestServer {
         public static void main(String[] args) throws Exception {
-            JsonObject schema;
-            try (var input = new InputStreamReader(TestServer.class.getResourceAsStream("/service/language-definition.json"), StandardCharsets.UTF_8)) {
-                schema = JsonParser.parseReader(input).getAsJsonObject();
+            DcSchemaCatalog catalog;
+            try (var input = TestServer.class.getResourceAsStream("/service/language-definition.json")) {
+                catalog = DcSchemaCatalog.fromJson(input);
             }
-            System.exit(new DcLanguageServer(System.in, System.out, new DcLanguageService(DcSchemaCatalog.fromJson(schema))).run());
+            System.exit(new DcLanguageServer(System.in, System.out, new DcLanguageService(catalog)).run());
         }
     }
     private static boolean method(JsonObject message, String name) { return message.has("method") && message.get("method").getAsString().equals(name); }

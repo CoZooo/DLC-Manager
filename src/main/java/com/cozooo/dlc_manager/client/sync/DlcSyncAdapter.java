@@ -1,5 +1,7 @@
 package com.cozooo.dlc_manager.client.sync;
 
+import com.cozooo.dclanguage.DcObject;
+import com.cozooo.dclanguage.DcString;
 import com.cozooo.dlc_manager.sync.DlcSyncFailure;
 import com.cozooo.dlc_manager.sync.DlcSyncModel.*;
 import com.cozooo.dlc_manager.sync.DlcSyncModel;
@@ -44,19 +46,39 @@ public final class DlcSyncAdapter implements Adapter {
         for (Path part = path; part != null && part.startsWith(root); part = part.getParent()) if (Files.isSymbolicLink(part)) throw new DlcSyncFailure("symbolic_path");
         return path;
     }
+    public Map<Path, Direction> completionTargets(List<Row> rows, Set<String> succeeded, Mode mode) throws IOException {
+        if (mode != Mode.CONFIG || succeeded.isEmpty()) return Map.of();
+        Map<Path, Direction> targets = new LinkedHashMap<>();
+        for (Row row : rows) {
+            if (!succeeded.contains(row.key()) || !DlcSyncModel.usesResources(row.source())) continue;
+            var resources = row.target() == null ? List.<File>of() : row.target().resources();
+            if (!resources.isEmpty() && resources.stream().allMatch(file -> file.size() >= 0 && file.hash() != null)) continue;
+            targets.put(resolve(row.key()), row.direction());
+        }
+        return targets;
+    }
+
     private File file(Path root, Path path, boolean config) throws IOException { return file(root, path, path, config); }
     private File file(Path root, Path path, Path canonical, boolean config) throws IOException {
         if (path == null) throw new DlcSyncFailure("filename_missing");
         String id = id(root, canonical);
         if (!config) aliases.put(id, path.toAbsolutePath().normalize());
         resolve(id);
-        return new File(id, Files.exists(path) ? com.cozooo.dlc_manager.sync.DlcSyncArchive.size(path) : -1, Files.exists(path) ? DlcFileMatch.hash(path) : null);
+        return Files.exists(path) ? new File(id, com.cozooo.dlc_manager.sync.DlcSyncArchive.size(path), DlcFileMatch.hash(path)) : new File(id, -1, null);
     }
     private List<DlcItem> items() { return new DlcScanner().scan(false).values().stream().flatMap(List::stream).toList(); }
-    private Item remoteItem(Path root, DlcRemoteEntry entry, List<DlcItem> scanned) throws IOException {
+    private Item remoteItem(Path root, DlcRemoteEntry entry, Map<Path, DlcItem> scanned) throws IOException {
         Path data = entry.getTargetPath();
         Boolean enabled = entry.getType() == DlcType.DLC_PACK ? null : false;
-        for (DlcItem item : scanned) if (data != null && item.getSourcePath().toAbsolutePath().normalize().equals(data.toAbsolutePath().normalize())) enabled = item.isEnabled();
+        if (data != null) {
+            Path path = data.toAbsolutePath().normalize();
+            if (scanned == null) {
+                for (DlcItem item : items()) if (item.getSourcePath() != null && item.getSourcePath().toAbsolutePath().normalize().equals(path)) enabled = item.isEnabled();
+            } else {
+                DlcItem item = scanned.get(path);
+                if (item != null) enabled = item.isEnabled();
+            }
+        }
         List<File> resources = new ArrayList<>();
         if (data != null) resources.add(file(root, data, entry.resolveTargetPath(data.getFileName().toString()), false));
         return new Item(id(root, entry.getConfigPath()), entry.getDlcIdentifier(), file(root, entry.getConfigPath(), true), resources, enabled, entry.getDisplayNames(), entry.getTips());
@@ -66,16 +88,18 @@ public final class DlcSyncAdapter implements Adapter {
         if (name == null || name.isBlank()) name = entry.getRequiredFileName();
         List<File> resources = new ArrayList<>();
         if (name != null && !name.isBlank()) resources.add(file(root, entry.resolveRequiredPath(name), entry.resolveDownloadPath(name), false));
-        return new Item(id(root, entry.getConfigPath()), entry.getIdentifier(), file(root, entry.getConfigPath(), true), resources, null, localized(entry.getConfigPath(), "DisplayName"), localized(entry.getConfigPath(), "tip"));
+        File config = file(root, entry.getConfigPath(), true);
+        var document = DlcDcConfigIO.read(entry.getConfigPath(), DlcDcConfigIO.Layout.GENERIC);
+        return new Item(config.id(), entry.getIdentifier(), config, resources, null, localized(document, "DisplayName"), localized(document, "tip"));
     }
-    private Map<String, String> localized(Path config, String category) throws IOException {
-        if (config == null) return Map.of();
-        var object = DlcDcConfigIO.getObjectIgnoreCase(DlcDcConfigIO.read(config, DlcDcConfigIO.Layout.GENERIC), category);
+    private Map<String, String> localized(DcObject document, String category) {
+        if (document == null) return Map.of();
+        var object = DlcDcConfigIO.getObjectIgnoreCase(document, category);
         Map<String, String> result = new LinkedHashMap<>();
         if (object != null) for (var entry : object.entrySet()) {
             String language = DlcDcConfigIO.normalizeLangKey(entry.getKey());
-            if (language != null && entry.getValue().isJsonPrimitive() && entry.getValue().getAsJsonPrimitive().isString())
-                result.put(language, entry.getValue().getAsString());
+            if (language != null && entry.getValue() instanceof DcString)
+                result.put(language, entry.getValue().asString());
         }
         return result;
     }
@@ -88,15 +112,19 @@ public final class DlcSyncAdapter implements Adapter {
         if (!Files.exists(directory)) return;
         resolve(id(root, directory));
         try (var paths = Files.walk(directory, depth)) {
-            for (Path path : paths.filter(Files::isRegularFile).filter(this::synchronizable).filter(p -> !p.startsWith(root.resolve("remote/redirect"))).toList()) {
+            Path redirect = root.resolve("remote/redirect");
+            for (var iterator = paths.iterator(); iterator.hasNext();) {
+                Path path = iterator.next();
                 if (Thread.currentThread().isInterrupted()) throw new DlcSyncFailure("comparison_canceled");
+                if (path.startsWith(redirect) || !synchronizable(path) || !Files.isRegularFile(path)) continue;
                 resolve(id(root, path)); com.cozooo.dclanguage.DcDocuments.read(path);
             }
         }
     }
     @Override public List<Item> manifest() throws IOException {
         List<Item> result = new ArrayList<>();
-        List<DlcItem> scanned = items();
+        Map<Path, DlcItem> scanned = new HashMap<>();
+        for (DlcItem item : items()) if (item.getSourcePath() != null) scanned.put(item.getSourcePath().toAbsolutePath().normalize(), item);
         for (Path root : roots()) {
             validateConfigurations(root, "remote", Integer.MAX_VALUE); validateConfigurations(root, "required", 1);
             for (DlcRemoteEntry entry : DlcRemoteLoader.load(root)) { if (!synchronizable(entry.getConfigPath())) continue; if (Thread.currentThread().isInterrupted()) throw new DlcSyncFailure("comparison_canceled"); result.add(remoteItem(root, entry, scanned)); }
@@ -113,7 +141,7 @@ public final class DlcSyncAdapter implements Adapter {
         if (key.substring(key.indexOf(':') + 1).startsWith("remote/")) {
             DlcRemoteEntry entry = DlcRemoteLoader.loadSingle(resolve(key), root);
             if (entry == null) throw new DlcSyncFailure("invalid_remote");
-            return remoteItem(root, entry, items());
+            return remoteItem(root, entry, null);
         }
         return requiredItem(root, required(key));
     }
@@ -214,7 +242,7 @@ public final class DlcSyncAdapter implements Adapter {
         throw new DlcSyncFailure("apply");
     }
     private void mark(Path directory, String status) throws IOException {
-        com.google.gson.JsonObject data = new com.google.gson.JsonObject(); data.addProperty("status", status);
+        DcObject data = new DcObject(); data.put("status", status);
         if (!DlcDcFormatUtil.writeGenericFresh(directory.resolve("sync.dc"), data)) throw new DlcSyncFailure("recovery_save");
     }
     @Override public void recoverOperation(String operation) throws IOException {
@@ -227,7 +255,7 @@ public final class DlcSyncAdapter implements Adapter {
         boolean restored = false;
         try (var paths = Files.walk(directory)) {
             for (Path path : paths.filter(p -> p.getFileName().toString().equals("sync.dc")).sorted(Comparator.reverseOrder()).toList()) {
-                com.google.gson.JsonObject data = DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.GENERIC);
+                DcObject data = DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.GENERIC);
                 if (data == null) throw new DlcSyncFailure("invalid_recovery", path);
                 String status = DlcDcConfigIO.getStringIgnoreCase(data, "status");
                 if (!"pending".equals(status) && !(committed && "committed".equals(status))) continue;

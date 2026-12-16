@@ -1,7 +1,7 @@
 package com.cozooo.dlc_manager.core;
 
-import com.google.gson.JsonArray;
-import com.google.gson.JsonObject;
+import com.cozooo.dclanguage.DcArray;
+import com.cozooo.dclanguage.DcObject;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -13,23 +13,23 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class DlcDcConfigIOFieldTest {
     @Test
     void getIgnoreCasePrefersExactKeyBeforeCaseInsensitiveMatch() {
-        JsonObject object = new JsonObject();
-        object.addProperty("Name", "upper");
-        object.addProperty("name", "exact");
+        DcObject object = new DcObject();
+        object.put("Name", "upper");
+        object.put("name", "exact");
 
         assertEquals("exact", DlcDcConfigIO.getStringIgnoreCase(object, "name"));
     }
 
     @Test
     void readsTypedValuesIgnoringCase() {
-        JsonObject object = new JsonObject();
-        JsonObject child = new JsonObject();
-        JsonArray array = new JsonArray();
+        DcObject object = new DcObject();
+        DcObject child = new DcObject();
+        DcArray array = new DcArray();
         array.add("value");
-        object.add("Child", child);
-        object.add("Items", array);
-        object.addProperty("Enabled", true);
-        object.addProperty("Title", "Hello");
+        object.put("Child", child);
+        object.put("Items", array);
+        object.put("Enabled", true);
+        object.put("Title", "Hello");
 
         assertSame(child, DlcDcConfigIO.getObjectIgnoreCase(object, "child"));
         assertSame(array, DlcDcConfigIO.getArrayIgnoreCase(object, "items"));
@@ -41,8 +41,8 @@ class DlcDcConfigIOFieldTest {
 
     @Test
     void returnsNullForMissingOrWrongTypedValues() {
-        JsonObject object = new JsonObject();
-        object.addProperty("flag", "true");
+        DcObject object = new DcObject();
+        object.put("flag", "true");
 
         assertNull(DlcDcConfigIO.getIgnoreCase(null, "flag"));
         assertNull(DlcDcConfigIO.getIgnoreCase(object, null));
@@ -53,8 +53,8 @@ class DlcDcConfigIOFieldTest {
 
     @Test
     void removeIgnoreCaseRemovesMatchingKey() {
-        JsonObject object = new JsonObject();
-        object.addProperty("Priority", "curseforge");
+        DcObject object = new DcObject();
+        object.put("Priority", "curseforge");
 
         DlcDcConfigIO.removeIgnoreCase(object, "priority");
 

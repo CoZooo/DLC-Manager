@@ -1,10 +1,10 @@
 package com.cozooo.dlc_manager.client;
 
+import com.cozooo.dclanguage.DcObject;
 import com.cozooo.dlc_manager.core.DlcConfig;
 import com.cozooo.dlc_manager.core.DlcDcConfigIO;
 import com.cozooo.dlc_manager.platform.PlatformServices;
 import com.cozooo.dlc_manager.test.TestPlatformProvider;
-import com.google.gson.JsonObject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -48,8 +48,8 @@ class DlcFirstRunStoreTest {
     void keysByConfiguredModpackAndInstalledVersion() {
         Path dlcRoot = tempDir.resolve("game").resolve("dlc");
         DlcConfig.setModpack("example-pack");
-        JsonObject version = new JsonObject();
-        version.addProperty("version", "2.3.4");
+        DcObject version = new DcObject();
+        version.put("version", "2.3.4");
         Path versionPath = tempDir.resolve("config").resolve("dlc_manager").resolve("version.dc");
         assertTrue(DlcDcConfigIO.write(versionPath, version, DlcDcConfigIO.Layout.GENERIC));
 

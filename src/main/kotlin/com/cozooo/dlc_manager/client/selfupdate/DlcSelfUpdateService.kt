@@ -6,31 +6,32 @@ import com.cozooo.dlc_manager.client.download.DlcModrinthClient
 import com.cozooo.dlc_manager.client.update.DlcUpdateService
 import com.cozooo.dlc_manager.client.update.DlcUpdateSkipStore
 import com.cozooo.dlc_manager.core.DlcVersionUtil
-import com.cozooo.dlc_manager.core.DlcDcConfigIO
 import com.cozooo.dlc_manager.core.DlcDcFormatUtil
 import com.cozooo.dlc_manager.core.DlcPaths
 import com.cozooo.dlc_manager.core.DlcTmpPaths
 import com.cozooo.dlc_manager.platform.DlcPlatformServices
-import com.google.gson.Gson
-import com.google.gson.GsonBuilder
-import com.google.gson.JsonObject
 import java.io.BufferedInputStream
 import java.io.IOException
 import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URI
-import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption
 import java.time.Instant
 import java.util.Locale
 import java.util.regex.Pattern
+import kotlin.io.path.copyTo
+import kotlin.io.path.createDirectories
+import kotlin.io.path.deleteIfExists
+import kotlin.io.path.exists
+import kotlin.io.path.isDirectory
+import kotlin.io.path.moveTo
+import kotlin.io.path.name
+import kotlin.io.path.outputStream
 
 object DlcSelfUpdateService {
     const val MOD_ID: String = "dlc_manager"
     const val PROJECT_ID: String = "1424546"
     private const val MODRINTH_PROJECT_ID: String = "B05EUil9"
-    private val GSON: Gson = GsonBuilder().setPrettyPrinting().create()
     private val DISPLAY_NAME_VERSION_PATTERN: Pattern = Pattern.compile(
         "^\\s*(\\d+\\.\\d+(?:\\.\\d+)?(?:-[0-9A-Za-z][0-9A-Za-z.]*)?)\\s*\\("
     )
@@ -210,8 +211,8 @@ object DlcSelfUpdateService {
         }
         val dlcRoot = DlcPaths.dlcRoot()
         try {
-            if (!Files.exists(dlcRoot)) {
-                Files.createDirectories(dlcRoot)
+            if (!dlcRoot.exists()) {
+                dlcRoot.createDirectories()
             }
         } catch (_: IOException) {
         }
@@ -219,23 +220,23 @@ object DlcSelfUpdateService {
         val tempFile = updateDir.resolve("$fileName.part")
         val targetFile = updateDir.resolve(fileName)
         try {
-            Files.createDirectories(updateDir)
-            if (Files.exists(tempFile)) {
-                Files.deleteIfExists(tempFile)
+            updateDir.createDirectories()
+            if (tempFile.exists()) {
+                tempFile.deleteIfExists()
             }
             downloadToFile(result.downloadUrl!!, tempFile)
-            Files.move(tempFile, targetFile, StandardCopyOption.REPLACE_EXISTING)
+            tempFile.moveTo(targetFile, overwrite = true)
         } catch (_: Exception) {
             try {
-                Files.deleteIfExists(tempFile)
+                tempFile.deleteIfExists()
             } catch (_: IOException) {
             }
             return DownloadResult.failed("download_failed")
         }
         val modFilePath = DlcPlatformServices.modFilePath(MOD_ID)
-        if (modFilePath == null || !Files.exists(modFilePath) || Files.isDirectory(modFilePath)) {
+        if (modFilePath == null || !modFilePath.exists() || modFilePath.isDirectory()) {
             try {
-                Files.deleteIfExists(targetFile)
+                targetFile.deleteIfExists()
             } catch (_: IOException) {
             }
             return DownloadResult.failed("mod_file_missing")
@@ -243,12 +244,12 @@ object DlcSelfUpdateService {
         val modsDir = modFilePath.parent
         if (modsDir == null) {
             try {
-                Files.deleteIfExists(targetFile)
+                targetFile.deleteIfExists()
             } catch (_: IOException) {
             }
             return DownloadResult.failed("mod_file_missing")
         }
-        val finalFile = modsDir.resolve(targetFile.fileName.toString())
+        val finalFile = modsDir.resolve(targetFile.name)
         try {
             val backupFile = replaceModFileNow(targetFile, finalFile, modFilePath)
             if (backupFile != null) {
@@ -256,13 +257,13 @@ object DlcSelfUpdateService {
                     backupFile,
                     result.currentVersion,
                     result.latestVersion,
-                    modFilePath.fileName.toString(),
-                    finalFile.fileName.toString()
+                    modFilePath.name,
+                    finalFile.name
                 )
             }
         } catch (_: IOException) {
             try {
-                Files.deleteIfExists(targetFile)
+                targetFile.deleteIfExists()
             } catch (_: IOException) {
             }
             return DownloadResult.failed("download_failed")
@@ -272,81 +273,48 @@ object DlcSelfUpdateService {
         return DownloadResult.success(finalFile)
     }
 
+    private fun SelfUpdateResult.skipMarker() =
+        DlcUpdateSkipStore.Self(fileId.orEmpty(), latestVersion.orEmpty(), fileName.orEmpty())
+
     @JvmStatic
     fun skipPromptForUpdate(result: SelfUpdateResult?) {
-        if (result == null || !result.hasUpdate) {
-            return
-        }
-        try {
-            val obj = JsonObject()
-            obj.addProperty("fileId", result.fileId ?: "")
-            obj.addProperty("latestVersion", result.latestVersion ?: "")
-            obj.addProperty("fileName", result.fileName ?: "")
-            obj.addProperty("skippedAt", Instant.now().toString())
-            DlcUpdateSkipStore.writeSection(DlcUpdateSkipStore.SECTION_SELF_UPDATE, obj)
-        } catch (_: Exception) {
-        }
+        if (result?.hasUpdate == true) DlcUpdateSkipStore.saveSelf(result.skipMarker())
     }
 
     @JvmStatic
-    fun isPromptSkippedForUpdate(result: SelfUpdateResult?): Boolean {
-        if (result == null || !result.hasUpdate) {
-            return false
-        }
-        val obj = DlcUpdateSkipStore.readSection(DlcUpdateSkipStore.SECTION_SELF_UPDATE) ?: return false
-        val skippedFileId = readString(obj, "fileId")
-        val skippedLatest = readString(obj, "latestVersion")
-        val skippedFileName = readString(obj, "fileName")
-
-        if (skippedFileId.isNotBlank() && !result.fileId.isNullOrBlank() && skippedFileId == result.fileId) {
-            return true
-        }
-        if (skippedLatest.isNotBlank() && !result.latestVersion.isNullOrBlank() && skippedLatest == result.latestVersion) {
-            return true
-        }
-        return skippedFileName.isNotBlank() && !result.fileName.isNullOrBlank() && skippedFileName == result.fileName
-    }
+    fun isPromptSkippedForUpdate(result: SelfUpdateResult?): Boolean =
+        result?.hasUpdate == true && DlcUpdateSkipStore.matchesSelf(result.skipMarker())
 
     @JvmStatic
     fun applyPendingUpdate(): Boolean {
-        val marker = getMarkerPath()
-        if (marker == null || !Files.exists(marker)) {
-            return false
-        }
-        val obj = try {
-            DlcDcConfigIO.read(marker, DlcDcConfigIO.Layout.GENERIC)
-        } catch (_: Exception) {
-            return false
-        }
-        if (obj == null || !obj.has("pendingFile") || !obj.has("targetFile")) {
-            return false
-        }
-        val pending = resolveStoredPath(obj.get("pendingFile").asString)
-        val target = resolveStoredPath(obj.get("targetFile").asString)
-        if (!Files.exists(pending)) {
+        val marker = getMarkerPath() ?: return false
+        val record = DlcDcFormatUtil.readRecord(marker) ?: return false
+        val pending = resolveStoredPath(record.text("pendingFile")) ?: return false
+        val target = resolveStoredPath(record.text("targetFile")) ?: return false
+        if (!pending.exists()) {
             return false
         }
         return try {
             val targetDir = target.parent ?: return false
             val dlcRoot = DlcPaths.dlcRoot()
             try {
-                if (!Files.exists(dlcRoot)) {
-                    Files.createDirectories(dlcRoot)
+                if (!dlcRoot.exists()) {
+                    dlcRoot.createDirectories()
                 }
             } catch (_: IOException) {
             }
             val backupDir = DlcTmpPaths.resolve(dlcRoot, "selfupdate") ?: return false
-            Files.createDirectories(backupDir)
-            if (Files.exists(target)) {
-                val backupName = target.fileName.toString() + "." + System.currentTimeMillis() + ".bak"
-                Files.move(target, backupDir.resolve(backupName), StandardCopyOption.REPLACE_EXISTING)
+            backupDir.createDirectories()
+            if (target.exists()) {
+                val backupName = target.name + "." + System.currentTimeMillis() + ".bak"
+                target.moveTo(backupDir.resolve(backupName), overwrite = true)
             }
             if (pending.parent != targetDir) {
-                val newTarget = targetDir.resolve(pending.fileName.toString())
-                Files.copy(pending, newTarget, StandardCopyOption.REPLACE_EXISTING)
-                Files.deleteIfExists(pending)
+                val newTarget = targetDir.resolve(pending.name)
+                pending.copyTo(newTarget, overwrite = true)
+                pending.deleteIfExists()
             }
-            Files.deleteIfExists(marker)
+            marker.deleteIfExists()
             true
         } catch (_: Exception) {
             false
@@ -360,33 +328,33 @@ object DlcSelfUpdateService {
             return false
         }
         val backup = DlcPaths.parsePathLenient(history.backupFile) ?: return false
-        if (!Files.exists(backup)) {
+        if (!backup.exists()) {
             return false
         }
         val current = DlcPlatformServices.modFilePath(MOD_ID)
-        if (current == null || !Files.exists(current)) {
+        if (current == null || !current.exists()) {
             return false
         }
         val dlcRoot = DlcPaths.dlcRoot()
         return try {
-            if (!Files.exists(dlcRoot)) {
-                Files.createDirectories(dlcRoot)
+            if (!dlcRoot.exists()) {
+                dlcRoot.createDirectories()
             }
             val backupDir = DlcTmpPaths.resolve(dlcRoot, "selfupdate") ?: return false
-            Files.createDirectories(backupDir)
+            backupDir.createDirectories()
             val modsDir = current.parent ?: return false
             if (!history.newFileName.isNullOrBlank()) {
                 val newFile = modsDir.resolve(history.newFileName)
-                if (Files.exists(newFile)) {
-                    Files.deleteIfExists(newFile)
+                if (newFile.exists()) {
+                    newFile.deleteIfExists()
                 }
             }
-            if (Files.exists(current)) {
-                val backupName = current.fileName.toString() + "." + System.currentTimeMillis() + ".bak"
-                Files.move(current, backupDir.resolve(backupName), StandardCopyOption.REPLACE_EXISTING)
+            if (current.exists()) {
+                val backupName = current.name + "." + System.currentTimeMillis() + ".bak"
+                current.moveTo(backupDir.resolve(backupName), overwrite = true)
             }
             val restoreName = if (history.oldFileName.isNullOrBlank()) {
-                var backupName = backup.fileName.toString()
+                var backupName = backup.name
                 if (backupName.endsWith(".bak")) {
                     backupName = backupName.substring(0, backupName.length - 4)
                     val lastDot = backupName.lastIndexOf('.')
@@ -401,9 +369,9 @@ object DlcSelfUpdateService {
             } else {
                 history.oldFileName
             }
-            Files.createDirectories(modsDir)
+            modsDir.createDirectories()
             val target = modsDir.resolve(restoreName)
-            Files.move(backup, target, StandardCopyOption.REPLACE_EXISTING)
+            backup.moveTo(target, overwrite = true)
             clearHistory()
             true
         } catch (_: IOException) {
@@ -413,31 +381,24 @@ object DlcSelfUpdateService {
 
     @JvmStatic
     fun loadHistory(): SelfUpdateHistory? {
-        val path = getHistoryPath()
-        if (path == null || !Files.exists(path)) {
-            return null
-        }
-        return try {
-            val root = DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.GENERIC)
-            val history = if (root == null) null else GSON.fromJson(root, SelfUpdateHistory::class.java)
-            if (history != null && !history.backupFile.isNullOrBlank()) {
-                val dlcRoot = DlcPaths.dlcRoot()
-                val historyPath = DlcPaths.parsePathLenient(history.backupFile)
-                if (historyPath != null && !historyPath.isAbsolute) {
-                    history.backupFile = dlcRoot.resolve(historyPath).toString()
-                }
-            }
-            history
-        } catch (_: Exception) {
-            null
-        }
+        val record = DlcDcFormatUtil.readRecord(getHistoryPath()) ?: return null
+        val backup = record.text("backupFile")
+        val relative = backup?.takeIf(String::isNotBlank)?.let(DlcPaths::parsePathLenient)?.takeUnless(Path::isAbsolute)
+        return SelfUpdateHistory(
+            oldVersion = record.text("oldVersion"),
+            newVersion = record.text("newVersion"),
+            backupFile = relative?.let { DlcPaths.dlcRoot().resolve(it).toString() } ?: backup,
+            oldFileName = record.text("oldFileName"),
+            newFileName = record.text("newFileName"),
+            appliedAt = record.text("appliedAt"),
+        )
     }
 
     @JvmStatic
     fun clearHistory() {
         val path = getHistoryPath() ?: return
         try {
-            Files.deleteIfExists(path)
+            path.deleteIfExists()
         } catch (_: IOException) {
         }
     }
@@ -445,43 +406,34 @@ object DlcSelfUpdateService {
     @Throws(IOException::class)
     private fun replaceModFileNow(downloadedFile: Path, finalFile: Path, currentModFile: Path): Path? {
         val dlcRoot = DlcPaths.dlcRoot()
-        if (!Files.exists(dlcRoot)) {
-            Files.createDirectories(dlcRoot)
+        if (!dlcRoot.exists()) {
+            dlcRoot.createDirectories()
         }
         val backupDir = DlcTmpPaths.resolve(dlcRoot, "selfupdate") ?: throw IOException("dlc_root_missing")
-        Files.createDirectories(backupDir)
+        backupDir.createDirectories()
         var backupPath: Path? = null
-        if (Files.exists(currentModFile)) {
-            val backupName = currentModFile.fileName.toString() + "." + System.currentTimeMillis() + ".bak"
+        if (currentModFile.exists()) {
+            val backupName = currentModFile.name + "." + System.currentTimeMillis() + ".bak"
             backupPath = backupDir.resolve(backupName)
-            Files.move(currentModFile, backupPath, StandardCopyOption.REPLACE_EXISTING)
+            currentModFile.moveTo(backupPath, overwrite = true)
         }
         if (downloadedFile != finalFile) {
-            Files.copy(downloadedFile, finalFile, StandardCopyOption.REPLACE_EXISTING)
-            Files.deleteIfExists(downloadedFile)
+            downloadedFile.copyTo(finalFile, overwrite = true)
+            downloadedFile.deleteIfExists()
         }
         return backupPath
     }
 
     private fun saveHistory(backupFile: Path, oldVersion: String?, newVersion: String?, oldFileName: String?, newFileName: String?) {
         val path = getHistoryPath() ?: return
-        try {
-            Files.createDirectories(path.parent)
-            val history = SelfUpdateHistory()
-            history.oldVersion = oldVersion ?: ""
-            history.newVersion = newVersion ?: ""
-            history.oldFileName = oldFileName ?: ""
-            history.newFileName = newFileName ?: ""
-            val dlcRoot = DlcPaths.dlcRoot()
-            history.backupFile = if (backupFile.startsWith(dlcRoot)) {
-                dlcRoot.relativize(backupFile).toString()
-            } else {
-                backupFile.fileName.toString()
-            }
-            history.appliedAt = Instant.now().toString()
-            val root = GSON.toJsonTree(history).asJsonObject
-            DlcDcConfigIO.write(path, root, DlcDcConfigIO.Layout.GENERIC)
-        } catch (_: Exception) {
+        val root = DlcPaths.dlcRoot()
+        DlcDcFormatUtil.editRecord(path) {
+            this["oldVersion"] = oldVersion.orEmpty()
+            this["newVersion"] = newVersion.orEmpty()
+            this["backupFile"] = (if (backupFile.startsWith(root)) root.relativize(backupFile) else backupFile.fileName).toString()
+            this["oldFileName"] = oldFileName.orEmpty()
+            this["newFileName"] = newFileName.orEmpty()
+            this["appliedAt"] = Instant.now().toString()
         }
     }
 
@@ -493,7 +445,7 @@ object DlcSelfUpdateService {
 
     private fun clearPendingMarker() {
         try {
-            Files.deleteIfExists(getMarkerPath())
+            getMarkerPath()?.deleteIfExists()
         } catch (_: IOException) {
         }
     }
@@ -502,59 +454,16 @@ object DlcSelfUpdateService {
         DlcUpdateSkipStore.removeSection(DlcUpdateSkipStore.SECTION_SELF_UPDATE)
     }
 
-    private fun savePendingUpdate(pendingFile: Path, targetFile: Path, result: SelfUpdateResult): SaveResult {
-        val marker = getMarkerPath() ?: return SaveResult.failed()
-        return try {
-            Files.createDirectories(marker.parent)
-            val obj = JsonObject()
-            obj.addProperty("pendingFile", toStoredPath(pendingFile))
-            obj.addProperty("targetFile", toStoredPath(targetFile))
-            obj.addProperty("currentVersion", result.currentVersion ?: "")
-            obj.addProperty("latestVersion", result.latestVersion ?: "")
-            obj.addProperty("updatedAt", Instant.now().toString())
-            DlcDcConfigIO.write(marker, obj, DlcDcConfigIO.Layout.GENERIC)
-            SaveResult.success()
-        } catch (_: IOException) {
-            SaveResult.failed()
-        }
-    }
-
-    private fun resolveStoredPath(value: String?): Path {
-        val raw = value?.trim().orEmpty()
-        val path = DlcPaths.parsePathLenient(raw)
-            ?: return DlcPlatformServices.gameDir().toAbsolutePath().normalize()
-        return if (path.isAbsolute) {
-            path
-        } else {
-            DlcPlatformServices.gameDir().resolve(path).normalize()
-        }
-    }
-
-    private fun toStoredPath(path: Path): String {
-        val gameDir = DlcPlatformServices.gameDir().toAbsolutePath().normalize()
-        val normalized = path.toAbsolutePath().normalize()
-        return try {
-            gameDir.relativize(normalized).toString().replace('\\', '/')
-        } catch (_: IllegalArgumentException) {
-            normalized.fileName.toString()
-        }
+    private fun resolveStoredPath(value: String?): Path? {
+        val raw = value?.trim()?.takeIf(String::isNotEmpty) ?: return null
+        val path = DlcPaths.parsePathLenient(raw) ?: return null
+        return if (path.isAbsolute) path else DlcPlatformServices.gameDir().resolve(path).normalize()
     }
 
     private fun getMarkerPath(): Path? {
         val configDir = DlcPlatformServices.configDir()
         val dir = configDir.resolve("dlc_manager")
         return DlcDcFormatUtil.resolveConfigPath(dir, "self_update")
-    }
-
-    private fun readString(obj: JsonObject?, key: String?): String {
-        if (obj == null || key.isNullOrBlank() || !obj.has(key) || obj.get(key).isJsonNull) {
-            return ""
-        }
-        return try {
-            obj.get(key).asString ?: ""
-        } catch (_: Exception) {
-            ""
-        }
     }
 
     @Throws(IOException::class)
@@ -570,9 +479,9 @@ object DlcSelfUpdateService {
             if (connection.responseCode >= 400) {
                 throw IOException("http " + connection.responseCode)
             }
-            target.toAbsolutePath().normalize().parent?.let { Files.createDirectories(it) }
+            target.toAbsolutePath().normalize().parent?.createDirectories()
             BufferedInputStream(connection.inputStream).use { input ->
-                Files.newOutputStream(target).use { output: OutputStream ->
+                target.outputStream().use { output: OutputStream ->
                     val buffer = ByteArray(8192)
                     var len = input.read(buffer)
                     while (len >= 0) {
@@ -893,26 +802,12 @@ object DlcSelfUpdateService {
         }
     }
 
-    class SelfUpdateHistory {
-        @JvmField var oldVersion: String? = null
-        @JvmField var newVersion: String? = null
-        @JvmField var backupFile: String? = null
-        @JvmField var oldFileName: String? = null
-        @JvmField var newFileName: String? = null
-        @JvmField var appliedAt: String? = null
-    }
-
-    private class SaveResult private constructor(
-        val success: Boolean,
-    ) {
-        companion object {
-            fun success(): SaveResult {
-                return SaveResult(true)
-            }
-
-            fun failed(): SaveResult {
-                return SaveResult(false)
-            }
-        }
-    }
+    data class SelfUpdateHistory(
+        val oldVersion: String?,
+        val newVersion: String?,
+        val backupFile: String?,
+        val oldFileName: String?,
+        val newFileName: String?,
+        val appliedAt: String?,
+    )
 }

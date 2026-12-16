@@ -8,7 +8,6 @@ import java.nio.file.Path
 object DlcStartupStateSync {
     private var syncedThisLaunch = false
 
-    @JvmStatic
     @Synchronized
     fun syncOnStartup() {
         if (syncedThisLaunch) {

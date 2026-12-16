@@ -18,9 +18,9 @@ object DlcUpdateRowPlanner {
     }
 
     class UpdateRow(
-        @JvmField val meta: DlcUpdateMeta?,
-        @JvmField val action: Action?,
-        @JvmField val type: Type?,
+        @JvmField val meta: DlcUpdateMeta,
+        @JvmField val action: Action,
+        @JvmField val type: Type,
         @JvmField val oldVersion: String?,
         @JvmField val newVersion: String?,
         @JvmField val rollbackTarget: String?,
@@ -41,149 +41,86 @@ object DlcUpdateRowPlanner {
         rolledBackMode: Boolean,
         currentBaseVersion: String?,
         currentVersion: String?,
-    ): PlanResult {
-        val rows = ArrayList<UpdateRow>()
-        var hasVisibleUpdates = false
-
-        val selfOldVersion = selfHistory?.oldVersion
-        val selfNewVersion = selfHistory?.newVersion
-        if (!selfOldVersion.isNullOrBlank() && !selfNewVersion.isNullOrBlank()) {
-            val managerMeta = DlcUpdateMeta()
-            managerMeta.setDlcOld(selfOldVersion)
-            managerMeta.setDlcNew(selfNewVersion)
-            rows.add(
-                UpdateRow(
-                    managerMeta,
-                    Action.MANAGER_ROLLBACK,
-                    Type.MANAGER,
-                    selfHistory.oldVersion,
-                    selfHistory.newVersion,
-                    selfHistory.oldVersion,
-                    selfHistory.oldVersion,
-                    selfHistory.newVersion,
-                )
-            )
-        }
-
-        val currentBase = normalizeVersion(currentBaseVersion)
-        val currentDlc = normalizeVersion(currentVersion)
-        for (meta in visibleOnly(history)) {
-            val oldVersion = meta.getDlcOld()
-            val newVersion = meta.getDlcNew()
-            val oldBase = meta.getBaseOld()
-            val newBase = meta.getBaseNew()
-            val targetBase = if (newBase == null || newBase.isBlank()) oldBase else newBase
-            val targetDlc = if (newVersion == null || newVersion.isBlank()) oldVersion else newVersion
-            val display = compactTransition(oldBase, oldVersion, targetBase, targetDlc)
-            val rollbackTarget = composePair(oldBase, oldVersion)
-            val action = if (rolledBackMode && compareState(targetBase, targetDlc, currentBase, currentDlc) > 0) {
-                Action.REUPDATE
-            } else {
-                Action.ROLLBACK
-            }
-            rows.add(UpdateRow(meta, action, Type.UPDATE, oldVersion, newVersion, rollbackTarget, display[0], display[1]))
-        }
-
-        if (!rolledBackMode && updateCheck != null && updateCheck.hasUpdates()) {
-            for (pkg in updateCheck.updates) {
-                val manifest = pkg?.getManifest() ?: continue
-                val version = manifest.getVersion() ?: continue
-                if (manifest.isHidden()) {
-                    continue
-                }
-                val meta = DlcUpdateMeta()
-                meta.setDlcOld(version.getDlcOld())
-                meta.setDlcNew(version.getDlcNew())
-                meta.setBaseOld(version.getBase())
-                val targetBase = version.getBaseNew()
-                if (targetBase != null && targetBase.isNotBlank()) {
-                    meta.setBaseNew(targetBase)
-                }
-                meta.setChangelog(manifest.getChangelog())
-                val metaBaseNew = meta.getBaseNew()
-                val metaDlcNew = meta.getDlcNew()
-                val updateBase = if (metaBaseNew == null || metaBaseNew.isBlank()) meta.getBaseOld() else metaBaseNew
-                val updateDlc = if (metaDlcNew == null || metaDlcNew.isBlank()) meta.getDlcOld() else metaDlcNew
-                val display = compactTransition(meta.getBaseOld(), meta.getDlcOld(), updateBase, updateDlc)
-                val rollbackTarget = composePair(meta.getBaseOld(), meta.getDlcOld())
-                rows.add(UpdateRow(meta, Action.UPDATE, Type.UPDATE, meta.getDlcOld(), meta.getDlcNew(), rollbackTarget, display[0], display[1]))
-                hasVisibleUpdates = true
+    ): PlanResult = plan(history, rolledBackMode, currentBaseVersion, currentVersion, selfHistory) {
+        if (updateCheck == null || !updateCheck.hasUpdates()) return@plan
+        for (pkg in updateCheck.updates) {
+            val manifest = pkg?.manifest ?: continue
+            val version = manifest.version ?: continue
+            if (!manifest.isHidden) {
+                addUpdate(version.base, version.dlcOld, version.baseNew, version.dlcNew, manifest.changelog)
             }
         }
-
-        return PlanResult(rows, hasVisibleUpdates)
     }
 
     @JvmStatic
     fun planServerRows(
-        history: List<DlcUpdateMeta>?,
+        history: List<DlcUpdateMeta?>?,
         updates: List<DlcServerUpdateInfo?>?,
         rolledBackMode: Boolean,
         currentBaseVersion: String?,
         currentVersion: String?,
+    ): PlanResult = plan(history, rolledBackMode, currentBaseVersion, currentVersion) {
+        for (info in updates.orEmpty()) {
+            if (info == null || info.hidden) continue
+            addUpdate(info.baseOld, info.dlcOld, info.baseNew, info.dlcNew, info.changelog)
+        }
+    }
+
+    private inline fun plan(
+        history: List<DlcUpdateMeta?>?,
+        rolledBack: Boolean,
+        currentBase: String?,
+        currentDlc: String?,
+        manager: DlcSelfUpdateService.SelfUpdateHistory? = null,
+        updates: MutableList<UpdateRow>.() -> Unit,
     ): PlanResult {
-        val rows = ArrayList<UpdateRow>()
-        var hasVisibleUpdates = false
-
-        val currentBase = normalizeVersion(currentBaseVersion)
-        val currentDlc = normalizeVersion(currentVersion)
-        for (meta in visibleOnly(history)) {
-            val oldVersion = meta.getDlcOld()
-            val newVersion = meta.getDlcNew()
-            val oldBase = meta.getBaseOld()
-            val newBase = meta.getBaseNew()
-            val targetBase = if (newBase == null || newBase.isBlank()) oldBase else newBase
-            val targetDlc = if (newVersion == null || newVersion.isBlank()) oldVersion else newVersion
-            val display = compactTransition(oldBase, oldVersion, targetBase, targetDlc)
-            val rollbackTarget = composePair(oldBase, oldVersion)
-            val action = if (rolledBackMode && compareState(targetBase, targetDlc, currentBase, currentDlc) > 0) {
-                Action.REUPDATE
-            } else {
-                Action.ROLLBACK
-            }
-            rows.add(UpdateRow(meta, action, Type.UPDATE, oldVersion, newVersion, rollbackTarget, display[0], display[1]))
+        val rows = mutableListOf<UpdateRow>()
+        val old = manager?.oldVersion
+        val new = manager?.newVersion
+        if (!old.isNullOrBlank() && !new.isNullOrBlank()) {
+            val meta = DlcUpdateMeta().apply { dlcOld = old; dlcNew = new }
+            rows += UpdateRow(meta, Action.MANAGER_ROLLBACK, Type.MANAGER, old, new, old, old, new)
         }
-
-        if (!rolledBackMode) {
-            for (info in updates ?: emptyList()) {
-                if (info == null || info.hidden) {
-                    continue
-                }
-                val meta = DlcUpdateMeta()
-                meta.setDlcOld(info.dlcOld)
-                meta.setDlcNew(info.dlcNew)
-                meta.setBaseOld(info.baseOld)
-                val infoBaseNew = info.baseNew
-                val infoDlcNew = info.dlcNew
-                if (infoBaseNew != null && infoBaseNew.isNotBlank()) {
-                    meta.setBaseNew(infoBaseNew)
-                }
-                meta.setChangelog(info.changelog)
-                val updateBase = if (infoBaseNew == null || infoBaseNew.isBlank()) info.baseOld else infoBaseNew
-                val updateDlc = if (infoDlcNew == null || infoDlcNew.isBlank()) info.dlcOld else infoDlcNew
-                val display = compactTransition(info.baseOld, info.dlcOld, updateBase, updateDlc)
-                val rollbackTarget = composePair(info.baseOld, info.dlcOld)
-                rows.add(UpdateRow(meta, Action.UPDATE, Type.UPDATE, info.dlcOld, info.dlcNew, rollbackTarget, display[0], display[1]))
-                hasVisibleUpdates = true
-            }
+        for (meta in history.orEmpty()) {
+            if (meta == null || meta.hidden) continue
+            val future = rolledBack && compareState(meta.targetBase, meta.targetDlc, currentBase, currentDlc) > 0
+            rows += meta.row(if (future) Action.REUPDATE else Action.ROLLBACK)
         }
+        val historySize = rows.size
+        if (!rolledBack) rows.updates()
+        return PlanResult(rows, rows.size > historySize)
+    }
 
-        return PlanResult(rows, hasVisibleUpdates)
+    private fun MutableList<UpdateRow>.addUpdate(
+        oldBase: String?, oldDlc: String?, newBase: String?, newDlc: String?, log: Map<String, String>?,
+    ) {
+        val meta = DlcUpdateMeta().apply {
+            baseOld = oldBase
+            baseNew = newBase?.takeUnless { it.isBlank() }
+            dlcOld = oldDlc
+            dlcNew = newDlc
+            setChangelog(log)
+        }
+        add(meta.row(Action.UPDATE))
+    }
+
+    private fun DlcUpdateMeta.row(action: Action): UpdateRow {
+        val oldBase = normalizeVersion(baseOld)
+        val newBase = normalizeVersion(targetBase)
+        val oldDlc = normalizeVersion(dlcOld)
+        val newDlc = normalizeVersion(targetDlc)
+        val rollback = "$oldBase+$oldDlc"
+        val (from, to) = when {
+            oldBase != newBase && oldDlc == newDlc -> oldBase to newBase
+            oldBase == newBase && oldDlc != newDlc -> oldDlc to newDlc
+            else -> rollback to "$newBase+$newDlc"
+        }
+        return UpdateRow(this, action, Type.UPDATE, dlcOld, dlcNew, rollback, from, to)
     }
 
     @JvmStatic
-    fun visibleOnly(input: List<DlcUpdateMeta?>?): List<DlcUpdateMeta> {
-        if (input == null || input.isEmpty()) {
-            return emptyList()
-        }
-        val out = ArrayList<DlcUpdateMeta>()
-        for (meta in input) {
-            if (meta != null && !meta.isHidden()) {
-                out.add(meta)
-            }
-        }
-        return out
-    }
+    fun visibleOnly(input: List<DlcUpdateMeta?>?): List<DlcUpdateMeta> =
+        input.orEmpty().mapNotNull { it?.takeUnless { meta -> meta.hidden } }
 
     private fun compareState(leftBase: String?, leftDlc: String?, rightBase: String?, rightDlc: String?): Int {
         val baseCompare = DlcUpdateService.compareVersions(normalizeVersion(leftBase), normalizeVersion(rightBase))
@@ -193,30 +130,5 @@ object DlcUpdateRowPlanner {
         return DlcUpdateService.compareVersions(normalizeVersion(leftDlc), normalizeVersion(rightDlc))
     }
 
-    private fun composePair(base: String?, dlc: String?): String {
-        return normalizeVersion(base) + "+" + normalizeVersion(dlc)
-    }
-
-    private fun compactTransition(oldBase: String?, oldDlc: String?, newBase: String?, newDlc: String?): Array<String> {
-        val sourceBase = normalizeVersion(oldBase)
-        val sourceDlc = normalizeVersion(oldDlc)
-        val targetBase = normalizeVersion(newBase)
-        val targetDlc = normalizeVersion(newDlc)
-        val baseChanged = sourceBase != targetBase
-        val dlcChanged = sourceDlc != targetDlc
-        if (baseChanged && dlcChanged) {
-            return arrayOf(composePair(sourceBase, sourceDlc), composePair(targetBase, targetDlc))
-        }
-        if (baseChanged) {
-            return arrayOf(sourceBase, targetBase)
-        }
-        if (dlcChanged) {
-            return arrayOf(sourceDlc, targetDlc)
-        }
-        return arrayOf(composePair(sourceBase, sourceDlc), composePair(targetBase, targetDlc))
-    }
-
-    private fun normalizeVersion(value: String?): String {
-        return if (value == null || value.isBlank()) "1.0.0" else value.trim()
-    }
+    internal fun normalizeVersion(value: String?) = value?.trim().orEmpty().ifBlank { "1.0.0" }
 }

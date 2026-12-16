@@ -1,17 +1,16 @@
 package com.cozooo.dclanguage;
 
-import com.google.gson.JsonElement;
 import java.util.Objects;
 import java.util.function.Function;
 import java.util.function.Predicate;
 
 public final class DcType<T> {
     private final String name;
-    private final Predicate<JsonElement> accepts;
-    private final Function<JsonElement, T> decode;
-    private final Function<T, JsonElement> encode;
+    private final Predicate<DcValue> accepts;
+    private final Function<DcValue, T> decode;
+    private final Function<T, DcValue> encode;
 
-    public DcType(String name, Predicate<JsonElement> accepts, Function<JsonElement, T> decode, Function<T, JsonElement> encode) {
+    public DcType(String name, Predicate<DcValue> accepts, Function<DcValue, T> decode, Function<T, DcValue> encode) {
         this.name = Objects.requireNonNull(name);
         this.accepts = Objects.requireNonNull(accepts);
         this.decode = Objects.requireNonNull(decode);
@@ -19,13 +18,15 @@ public final class DcType<T> {
     }
 
     public String name() { return name; }
-    public boolean accepts(JsonElement value) { return value != null && accepts.test(value); }
-    public T decode(JsonElement value) {
+    public boolean accepts(DcValue value) { return value != null && accepts.test(value); }
+
+    public T decode(DcValue value) {
         if (!accepts(value)) throw new IllegalArgumentException("Expected " + name);
         return decode.apply(value);
     }
-    public JsonElement encode(T value) {
-        JsonElement result = Objects.requireNonNull(encode.apply(value));
+
+    public DcValue encode(T value) {
+        DcValue result = Objects.requireNonNull(encode.apply(value));
         if (!accepts(result)) throw new IllegalArgumentException("Expected " + name);
         return result;
     }

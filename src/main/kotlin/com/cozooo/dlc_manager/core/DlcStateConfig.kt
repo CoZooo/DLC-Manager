@@ -1,18 +1,12 @@
 package com.cozooo.dlc_manager.core
 
+import com.cozooo.dlc_manager.core.DlcDcFormatUtil.Record
 import com.cozooo.dlc_manager.platform.DlcPlatformServices
-import com.google.gson.Gson
-import com.google.gson.GsonBuilder
-import com.google.gson.JsonElement
-import com.google.gson.JsonObject
-import java.io.IOException
-import java.nio.file.Files
 import java.nio.file.Path
-import java.util.Collections
+import kotlin.io.path.exists
 
 object DlcStateConfig {
-    private val GSON: Gson = GsonBuilder().setPrettyPrinting().create()
-
+    private val stateFileLock = Any()
     private var stateById: MutableMap<String, DlcState> = HashMap()
     @Volatile
     private var loaded = false
@@ -50,55 +44,75 @@ object DlcStateConfig {
         loaded = true
     }
 
+    internal fun legacyStatePath(): Path = DlcPlatformServices.configDir().resolve("dlc_manager/state.dc")
+
+    internal fun editStateFile(path: Path, edit: Record.() -> Unit) = synchronized(stateFileLock) {
+        DlcDcFormatUtil.editRecord(path, legacyStatePath(), edit)
+    }
+
+    private class StateRoot(root: Path, val primary: Boolean) {
+        val path: Path = root.resolve("tmp/state.dc")
+        private val relative = DlcResourceHistory.relativePath(root)
+
+        fun contains(id: String, state: DlcState): Boolean {
+            state.root?.let { return it == relative }
+            val colon = id.indexOf(':')
+            val separator = id.indexOf('|')
+            return if (colon >= 0 && separator > colon) id.substring(colon + 1, separator) == relative else primary
+        }
+    }
+
+    private fun roots() = DlcConfig.getDlcRoots().mapIndexed { index, root -> StateRoot(root, index == 0) }
+
     @JvmStatic
     fun reloadFromDisk() {
-        stateById = HashMap()
-        val legacy = DlcPlatformServices.configDir().resolve("dlc_manager/state.dc")
-        val oldStates = readStates(legacy)
-        for (root in DlcConfig.getDlcRoots()) {
-            val path = root.resolve("tmp/state.dc")
-            val loaded = if (Files.exists(path)) readStates(path) else oldStates
-            for ((id, state) in loaded) if (belongsToRoot(id, state, root)) stateById[id] = state
+        val legacy by lazy(LazyThreadSafetyMode.NONE) { readStates(legacyStatePath()) }
+        val states = hashMapOf<String, DlcState>()
+        for (root in roots()) {
+            val loaded = if (root.path.exists()) readStates(root.path) else legacy
+            for ((id, state) in loaded) if (root.contains(id, state)) states[id] = state
         }
+        stateById = states
     }
 
     @JvmStatic
     fun save() {
-        for (root in DlcConfig.getDlcRoots()) {
-            val path = root.resolve("tmp/state.dc")
-            try {
-                Files.createDirectories(path.parent)
-                val states = stateById.filter { (id, state) -> belongsToRoot(id, state, root) }
-                var output = DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.GENERIC)
-                if (output == null) {
-                    val legacy = DlcPlatformServices.configDir().resolve("dlc_manager/state.dc")
-                    output = DlcDcConfigIO.read(legacy, DlcDcConfigIO.Layout.GENERIC)
+        for (root in roots()) {
+            val states = stateById.filter { (id, state) -> root.contains(id, state) }
+            editStateFile(root.path) {
+                updateCategory("DLC") {
+                    retainEntries(states.keys)
+                    for ((id, state) in states) editSection(id) {
+                        this["enabled"] = state.enabled
+                        this["root"] = state.root
+                        this["mode"] = state.mode
+                        val targets = state.appliedTargets
+                        if (targets == null) remove("appliedTargets") else this["appliedTargets"] = targets
+                    }
                 }
-                if (output == null) {
-                    output = JsonObject()
-                }
-                DlcDcConfigIO.removeIgnoreCase(output, "DLC")
-                output.add("DLC", GSON.toJsonTree(states))
-                DlcDcConfigIO.write(path, output, DlcDcConfigIO.Layout.GENERIC)
-            } catch (_: IOException) {}
+            }
         }
     }
 
     private fun readStates(path: Path): Map<String, DlcState> {
-        return try {
-            val obj = DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.GENERIC) ?: return emptyMap()
-            val loaded = selectStateMap(GSON.fromJson(obj, DlcStateConfigData::class.java))
-            if (!loaded.isNullOrEmpty()) loaded else recoverFlattenedStateMap(obj)
-        } catch (_: RuntimeException) { emptyMap() }
+        val root = DlcDcFormatUtil.readRecord(path) ?: return emptyMap()
+        val stored = root.category("DLC") ?: root.category("stateById")
+        return buildMap {
+            stored?.forEachSection { id, record -> put(id, record.toState()) }
+            if (isEmpty()) root.forEachSection { id, record ->
+                if (id.isBlank() || id.equals("DLC", true) || id.equals("stateById", true) || id.equals("presets", true)) {
+                    return@forEachSection
+                }
+                if (record.text("enabled") != null || record.stringList("appliedTargets") != null) put(id, record.toState())
+            }
+        }
     }
 
-    private fun belongsToRoot(id: String, state: DlcState?, root: Path): Boolean {
-        val relative = DlcResourceHistory.relativePath(root)
-        if (state?.root != null) return state.root == relative
-        val colon = id.indexOf(':')
-        val separator = id.indexOf('|')
-        if (colon >= 0 && separator > colon) return id.substring(colon + 1, separator) == relative
-        return DlcConfig.getDlcRoots().firstOrNull() == root
+    private fun Record.toState() = DlcState().also {
+        it.enabled = text("enabled").toBoolean()
+        it.root = text("root")
+        it.mode = text("mode") ?: "hash"
+        it.appliedTargets = stringList("appliedTargets")
     }
 
     @JvmStatic
@@ -115,9 +129,7 @@ object DlcStateConfig {
     }
 
     @JvmStatic
-    fun getAllStates(): Map<String, DlcState> {
-        return Collections.unmodifiableMap(stateById)
-    }
+    fun getAllStates(): Map<String, DlcState> = stateById.toMap()
 
     class DlcState {
         @JvmField
@@ -128,21 +140,6 @@ object DlcStateConfig {
 
         @JvmField
         var appliedTargets: List<String>? = null
-    }
-
-    private class DlcStateConfigData {
-        @JvmField
-        var DLC: Map<String, DlcState>? = null
-
-        @JvmField
-        var stateById: Map<String, DlcState>? = null
-    }
-
-    private fun selectStateMap(data: DlcStateConfigData?): Map<String, DlcState>? {
-        if (data == null) {
-            return null
-        }
-        return data.DLC ?: data.stateById
     }
 
     private fun migrateStoredPaths(): Boolean {
@@ -269,7 +266,7 @@ object DlcStateConfig {
                     break
                 }
                 val path = resolveStoredPath(raw)
-                if (!Files.exists(path)) {
+                if (!path.exists()) {
                     allExist = false
                     break
                 }
@@ -331,34 +328,5 @@ object DlcStateConfig {
         } catch (_: Exception) {
         }
         return key
-    }
-
-    private fun recoverFlattenedStateMap(root: JsonObject?): MutableMap<String, DlcState> {
-        val recovered = HashMap<String, DlcState>()
-        if (root == null || root.entrySet().isEmpty()) {
-            return recovered
-        }
-        for (entry in root.entrySet()) {
-            val key = entry.key
-            val value: JsonElement = entry.value
-            if (key.isBlank() || key.equals("DLC", ignoreCase = true) || key.equals("stateById", ignoreCase = true)) {
-                continue
-            }
-            if (!value.isJsonObject) {
-                continue
-            }
-            val obj = value.asJsonObject
-            if (!obj.has("enabled") && !obj.has("appliedTargets")) {
-                continue
-            }
-            try {
-                val state = GSON.fromJson(obj, DlcState::class.java)
-                if (state != null) {
-                    recovered[key] = state
-                }
-            } catch (_: Exception) {
-            }
-        }
-        return recovered
     }
 }

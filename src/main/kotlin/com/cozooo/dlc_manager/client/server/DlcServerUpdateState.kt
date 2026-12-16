@@ -2,12 +2,12 @@ package com.cozooo.dlc_manager.client.server
 
 import com.cozooo.dlc_manager.client.update.DlcUpdateMeta
 
-class DlcServerUpdateState {
-    @JvmField var baseVersion: String? = null
-    @JvmField var dlcVersion: String? = null
-    @JvmField var rollbackFrom: String? = null
-    @JvmField var modpackUrl: String? = null
-    @JvmField var updateGitRepo: String? = null
-    @JvmField var history: MutableList<DlcUpdateMeta?> = ArrayList()
-    @JvmField var updates: MutableList<DlcServerUpdateInfo?> = ArrayList()
-}
+data class DlcServerUpdateState @JvmOverloads constructor(
+    @JvmField val baseVersion: String? = null,
+    @JvmField val dlcVersion: String? = null,
+    @JvmField val rollbackFrom: String? = null,
+    @JvmField val modpackUrl: String? = null,
+    @JvmField val updateGitRepo: String? = null,
+    @JvmField val history: List<DlcUpdateMeta?> = emptyList(),
+    @JvmField val updates: List<DlcServerUpdateInfo?> = emptyList(),
+)

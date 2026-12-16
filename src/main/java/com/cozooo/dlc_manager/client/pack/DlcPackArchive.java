@@ -2,14 +2,17 @@ package com.cozooo.dlc_manager.client.pack;
 
 import com.cozooo.dlc_manager.client.core.DlcZipUtil;
 import java.io.IOException;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipEntry;
 
@@ -33,6 +36,25 @@ public final class DlcPackArchive {
         if (name == null) return false;
         String normalized = name.toLowerCase(Locale.ROOT);
         return normalized.endsWith(".zip") || normalized.endsWith(".mrpack");
+    }
+
+    public static Path importArchive(Path source, Path directory, BooleanSupplier canceled) throws IOException {
+        if (canceled.getAsBoolean()) return null;
+        String name = source.getFileName() == null ? "pack.zip" : source.getFileName().toString();
+        Path target = Files.createDirectories(directory).resolve(isArchiveFileName(name) ? name : name + ".zip");
+        if (source.toAbsolutePath().normalize().equals(target.toAbsolutePath().normalize())) return target;
+        Path staged = Files.createTempFile(directory, ".import-", ".part");
+        try {
+            Files.copy(source, staged, StandardCopyOption.REPLACE_EXISTING);
+            if (canceled.getAsBoolean()) return null;
+            try {
+                return Files.move(staged, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException ignored) {
+                return Files.move(staged, target, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(staged);
+        }
     }
 
     public static List<Path> findArchives(Path dlcRoot) throws IOException {
@@ -82,6 +104,10 @@ public final class DlcPackArchive {
     }
 
     public static ExtractResult extractPreviewToStaging(Path zipPath, Path dlcRoot) throws IOException {
+        return extractPreviewToStaging(zipPath, dlcRoot, false);
+    }
+
+    public static ExtractResult extractPreviewToStaging(Path zipPath, Path dlcRoot, boolean includeManifests) throws IOException {
         if (zipPath == null || !Files.isRegularFile(zipPath) || dlcRoot == null) {
             throw new IOException("DLC Pack archive or root is not available");
         }
@@ -94,7 +120,10 @@ public final class DlcPackArchive {
                 if (name.equals("overrides/") || (parts.length > 1 && "overrides".equals(parts[0]))) overrides.add("overrides");
                 if (name.endsWith("/overrides/") && parts.length == 2) overrides.add(parts[0] + "/overrides");
                 if (parts.length > 2 && "overrides".equals(parts[1])) overrides.add(parts[0] + "/overrides");
-                if (isManifestEntry(name)) manifests.add(name);
+                if (isManifestEntry(name)) {
+                    manifests.add(name);
+                    return includeManifests;
+                }
                 return isPreviewEntry(name);
             });
             for (String dir : overrides) {

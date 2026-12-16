@@ -1,10 +1,13 @@
 package com.cozooo.dlc_manager.client.pack
 
 import java.io.IOException
-import java.nio.file.Files
 import java.nio.file.Path
-import java.util.Comparator
 import java.util.Locale
+import kotlin.io.path.exists
+import kotlin.io.path.isDirectory
+import kotlin.io.path.isRegularFile
+import kotlin.io.path.name
+import kotlin.io.path.useDirectoryEntries
 
 class DlcPackPackage @JvmOverloads constructor(
     @JvmField val root: Path,
@@ -40,7 +43,7 @@ class DlcPackPackage @JvmOverloads constructor(
         fun inspectPreview(preview: DlcPackArchive.ExtractResult): Result = inspect(preview.stagingDir, preview.manifestPaths)
 
         private fun inspect(path: Path?, manifestPaths: Set<String>?): Result {
-            if (path == null || !Files.isDirectory(path)) {
+            if (path == null || !path.isDirectory()) {
                 return Result.invalid("package root is not a directory")
             }
             val root = path.toAbsolutePath().normalize()
@@ -55,7 +58,7 @@ class DlcPackPackage @JvmOverloads constructor(
         private fun detectModrinth(root: Path, manifestPaths: Set<String>?): Result? {
             for (candidate in contentRootCandidates(root)) {
                 val index = candidate.resolve("modrinth.index.json")
-                val present = manifestPaths?.contains(root.relativize(index).toString().replace('\\', '/')) ?: Files.isRegularFile(index)
+                val present = manifestPaths?.contains(root.relativize(index).toString().replace('\\', '/')) ?: index.isRegularFile()
                 if (!present) continue
                 val side = if (com.cozooo.dlc_manager.platform.DlcPlatformServices.isDedicatedServer()) "server-overrides" else "client-overrides"
                 val location = findMetadata(candidate.resolve(side)) ?: findCurseForgeMetadata(candidate) ?: return Result.invalid("missing metadata/pack.dc")
@@ -74,8 +77,8 @@ class DlcPackPackage @JvmOverloads constructor(
             val candidates = contentRootCandidates(root)
             for (candidate in candidates) {
                 val manifestFile = candidate.resolve("manifest.json")
-                val hasManifest = manifestPaths?.contains(root.relativize(manifestFile).toString().replace('\\', '/')) ?: Files.exists(manifestFile)
-                if (!hasManifest || !Files.isDirectory(candidate.resolve("overrides"))) {
+                val hasManifest = manifestPaths?.contains(root.relativize(manifestFile).toString().replace('\\', '/')) ?: manifestFile.exists()
+                if (!hasManifest || !candidate.resolve("overrides").isDirectory()) {
                     continue
                 }
                 val metadata = findCurseForgeMetadata(candidate) ?: continue
@@ -130,9 +133,9 @@ class DlcPackPackage @JvmOverloads constructor(
             val candidates = ArrayList<Path>()
             candidates.add(root)
             try {
-                Files.list(root).use { stream ->
-                    stream.filter { Files.isDirectory(it) }
-                        .sorted(Comparator.comparing { it.fileName.toString().lowercase(Locale.ROOT) })
+                root.useDirectoryEntries { entries ->
+                    entries.filter { it.isDirectory() }
+                        .sortedBy { it.name.lowercase(Locale.ROOT) }
                         .forEach { candidates.add(it) }
                 }
             } catch (_: IOException) {
@@ -149,7 +152,7 @@ class DlcPackPackage @JvmOverloads constructor(
             for (name in METADATA_DIRS) {
                 val dir = contentRoot.resolve(name)
                 val pack = dir.resolve("pack.dc")
-                if (Files.isRegularFile(pack)) {
+                if (pack.isRegularFile()) {
                     return MetadataLocation(dir, pack, findIcon(dir))
                 }
             }
@@ -159,7 +162,7 @@ class DlcPackPackage @JvmOverloads constructor(
         private fun findIcon(dir: Path): Path? {
             for (ext in ICON_EXTENSIONS) {
                 val icon = dir.resolve("icon.$ext")
-                if (Files.isRegularFile(icon)) {
+                if (icon.isRegularFile()) {
                     return icon
                 }
             }

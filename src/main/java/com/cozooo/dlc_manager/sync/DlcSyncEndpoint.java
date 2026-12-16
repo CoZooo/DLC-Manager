@@ -96,8 +96,9 @@ public final class DlcSyncEndpoint implements Peer, AutoCloseable {
             else if (action.equals("manifest_start")) startValidation();
             else if (action.equals("manifest_poll")) {
                 if (validation == null) throw new DlcSyncFailure("comparison_not_started");
-                result.addProperty("ready", validationDone);
-                if (validationDone) {
+                boolean ready = validationDone;
+                result.addProperty("ready", ready);
+                if (ready) {
                     if (validationFailure != null) throw validationFailure;
                     result.add("items", JSON.toJsonTree(validated));
                 }
@@ -160,6 +161,7 @@ public final class DlcSyncEndpoint implements Peer, AutoCloseable {
                         requireItem();
                         if (upload != null) throw new DlcSyncFailure("unfinished_upload");
                         uploading = JSON.fromJson(request.get("file"), File.class);
+                        if (uploading == null) throw new DlcSyncFailure("invalid_item");
                         allowed(uploading.id());
                         if (uploading.size() < 0) throw new DlcSyncFailure("invalid_size");
                         uploadHash = request.get("hash").getAsString();
@@ -173,13 +175,14 @@ public final class DlcSyncEndpoint implements Peer, AutoCloseable {
                     case "write_chunk" -> {
                         if (upload == null) throw new DlcSyncFailure("no_upload");
                         byte[] bytes = Base64.getDecoder().decode(request.get("data").getAsString());
-                        if (bytes.length > 1048576 || received + bytes.length > uploading.size()) throw new DlcSyncFailure("resource_size");
+                        if (bytes.length > 1048576 || bytes.length > uploading.size() - received) throw new DlcSyncFailure("resource_size");
                         Files.write(upload, bytes, StandardOpenOption.APPEND); received += bytes.length;
                     }
                     case "write_end" -> {
                         if (upload == null || received != uploading.size() || !DlcFileMatch.fullHash(upload).equals(uploadHash)) throw new DlcSyncFailure("resource_integrity");
                         Path target = allowed(uploading.id());
                         if (uploadDirectory) {
+                            if (uploading.hash() == null) throw new DlcSyncFailure("directory_integrity");
                             DlcSyncArchive.install(upload, target, resourceSize, uploading.hash(), current, () -> canceled || disconnected, uploadReused);
                             Files.deleteIfExists(upload); upload = null; adapter.reload(); break;
                         }

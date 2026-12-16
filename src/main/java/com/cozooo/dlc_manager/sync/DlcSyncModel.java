@@ -72,7 +72,8 @@ public final class DlcSyncModel {
     public static List<Row> plan(List<Item> local, List<Item> server, Direction direction, boolean states, Mode mode) {
         List<Item> sourceItems = direction == Direction.PUSH ? local : server, targetItems = direction == Direction.PUSH ? server : local;
         Map<String, Item> left = index(sourceItems), right = index(targetItems);
-        Set<String> eligible = eligibleUpdates(sourceItems, targetItems), reversedEligible = eligibleUpdates(targetItems, sourceItems);
+        Set<String> eligible = mode == Mode.FILES ? eligibleUpdates(sourceItems, targetItems) : Set.of();
+        Set<String> reversedEligible = mode == Mode.FILES ? eligibleUpdates(targetItems, sourceItems) : Set.of();
         List<Row> rows = new ArrayList<>();
         for (Item source : left.values()) {
             if (versionState(source) || category(source) == Category.UPDATE && (mode != Mode.FILES || !eligible.contains(source.key()))) continue;
@@ -167,7 +168,7 @@ public final class DlcSyncModel {
         int colon = item.key().indexOf(':');
         return colon < 0 ? "" : item.key().substring(0, colon);
     }
-    private static String pair(String base, String dlc) { return base + "\n" + dlc; }
+    private record Version(String root, String base, String dlc) {}
     private static boolean advances(Update update) {
         if (update == null || update.baseOld() == null || update.dlcOld() == null || update.baseNew() == null || update.dlcNew() == null) return false;
         int base = com.cozooo.dlc_manager.client.update.DlcUpdateService.compareVersions(update.baseNew(), update.baseOld());
@@ -175,29 +176,38 @@ public final class DlcSyncModel {
     }
     public static Set<String> eligibleUpdates(List<Item> source, List<Item> target) {
         Map<String, Update> versions = new HashMap<>();
-        Map<String, Set<String>> reachable = new HashMap<>();
-        for (Item item : target) if (versionState(item) && item.update() != null) {
-            versions.put(root(item), item.update());
-            reachable.put(root(item), new HashSet<>(Set.of(pair(item.update().baseOld(), item.update().dlcOld()))));
-        }
+        for (Item item : target) if (versionState(item) && item.update() != null) versions.put(root(item), item.update());
+        if (versions.isEmpty()) return Set.of();
+        var pending = new java.util.ArrayDeque<Version>();
+        versions.forEach((root, installed) -> pending.addLast(new Version(root, installed.baseOld(), installed.dlcOld())));
         Set<String> sourceKeys = new HashSet<>();
-        List<Item> available = new ArrayList<>();
-        for (Item item : source) if (category(item) == Category.UPDATE && !versionState(item)) { sourceKeys.add(item.key()); available.add(item); }
-        for (Item item : target) if (category(item) == Category.UPDATE && !versionState(item) && !sourceKeys.contains(item.key())) available.add(item);
+        Map<Version, List<Item>> edges = new HashMap<>();
+        for (Item item : source) {
+            if (category(item) != Category.UPDATE || versionState(item)) continue;
+            sourceKeys.add(item.key());
+            addPackage(item, versions, edges);
+        }
+        if (sourceKeys.isEmpty()) return Set.of();
+        for (Item item : target) {
+            if (category(item) == Category.UPDATE && !versionState(item) && !sourceKeys.contains(item.key())) addPackage(item, versions, edges);
+        }
         Set<String> eligible = new HashSet<>();
-        boolean changed;
-        do {
-            changed = false;
-            for (Item item : available) {
-                Update current = versions.get(root(item)), update = item.update();
-                if (current == null || !advances(update) || !("universal".equals(update.platform()) || Objects.equals(current.platform(), update.platform()))) continue;
-                Set<String> reached = reachable.get(root(item));
-                if (!reached.contains(pair(update.baseOld(), update.dlcOld()))) continue;
+        while (!pending.isEmpty()) {
+            Version version = pending.removeFirst();
+            var next = edges.remove(version);
+            if (next == null) continue;
+            for (Item item : next) {
                 if (sourceKeys.contains(item.key())) eligible.add(item.key());
-                if (reached.add(pair(update.baseNew(), update.dlcNew()))) changed = true;
+                pending.addLast(new Version(version.root(), item.update().baseNew(), item.update().dlcNew()));
             }
-        } while (changed);
+        }
         return eligible;
+    }
+    private static void addPackage(Item item, Map<String, Update> versions, Map<Version, List<Item>> edges) {
+        String root = root(item);
+        Update current = versions.get(root), update = item.update();
+        if (current == null || !advances(update) || !("universal".equals(update.platform()) || Objects.equals(current.platform(), update.platform()))) return;
+        edges.computeIfAbsent(new Version(root, update.baseOld(), update.dlcOld()), ignored -> new ArrayList<>()).add(item);
     }
     private static int applicationOrder(Item item) { return category(item) == Category.UPDATE ? 2 : category(item) == Category.PRESET ? 1 : 0; }
     public static List<Row> ordered(List<Row> rows) {

@@ -1,20 +1,19 @@
 package com.cozooo.dlc_manager.client.pack
 
 import com.cozooo.dclanguage.DcDocuments
+import com.cozooo.dclanguage.DcObject
 import com.cozooo.dlc_manager.core.DlcDcConfigIO
 import com.cozooo.dlc_manager.core.DlcDcFormatUtil
-import com.google.gson.JsonObject
 import java.io.IOException
-import java.nio.file.Files
 import java.nio.file.Path
 import java.util.logging.Level
 import java.util.logging.Logger
+import kotlin.io.path.deleteIfExists
 
 internal object DlcPackDcFiles {
     private val logger: Logger = Logger.getLogger(DlcPackDcFiles::class.java.name)
 
-    @JvmStatic
-    fun writeAtomic(path: Path?, obj: JsonObject?): Boolean {
+    fun writeAtomic(path: Path?, obj: DcObject?): Boolean {
         if (path == null || obj == null) {
             return false
         }
@@ -33,9 +32,8 @@ internal object DlcPackDcFiles {
         }
     }
 
-    @JvmStatic
     @Throws(IOException::class)
-    fun writeAtomicOrThrow(path: Path?, obj: JsonObject?) {
+    fun writeAtomicOrThrow(path: Path?, obj: DcObject?) {
         if (path == null) {
             throw IOException("Target path is null")
         }
@@ -44,12 +42,12 @@ internal object DlcPackDcFiles {
         }
         val target = DlcDcConfigIO.toDcPath(path) ?: throw IOException("Invalid DC target path: $path")
         DlcDcConfigIO.canonicalizeAliases(obj)
-        DlcDcFormatUtil.writeDocument(target, DcDocuments.fromJson(obj))
+        DlcDcFormatUtil.writeDocument(target, DcDocuments.fromObject(obj))
         val resolvedTarget = target.toAbsolutePath().normalize()
         val resolvedOriginal = path.toAbsolutePath().normalize()
         if (resolvedTarget != resolvedOriginal) {
             try {
-                Files.deleteIfExists(resolvedOriginal)
+                resolvedOriginal.deleteIfExists()
             } catch (_: IOException) {
             }
         }

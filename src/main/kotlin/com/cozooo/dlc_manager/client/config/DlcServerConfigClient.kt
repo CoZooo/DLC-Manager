@@ -1,6 +1,5 @@
 package com.cozooo.dlc_manager.client.config
 
-import com.cozooo.dlc_manager.core.DlcDcConfigIO
 import com.cozooo.dlc_manager.core.DlcConfig
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
@@ -145,22 +144,16 @@ object DlcServerConfigClient {
         DOWNLOAD_MIRROR_MODE
     )
 
-    @JvmStatic
     fun getServerConfigs(): List<DlcConfigValue> = SERVER_CONFIGS
 
-    @JvmStatic
     fun getUiConfigs(): List<DlcConfigValue> = UI_CONFIGS
 
-    @JvmStatic
     fun getModpackConfigs(): List<DlcConfigValue> = MODPACK_CONFIGS
 
-    @JvmStatic
     fun getPathConfigs(): List<DlcConfigValue> = PATH_CONFIGS
 
-    @JvmStatic
     fun getDownloadConfigs(): List<DlcConfigValue> = DOWNLOAD_CONFIGS
 
-    @JvmStatic
     fun loadFromJson(root: JsonObject?) {
         if (root == null) {
             return
@@ -204,7 +197,6 @@ object DlcServerConfigClient {
         DOWNLOAD_MIRROR_MODE.setValueFromString(DlcConfig.normalizeDownloadMirrorMode(getString(downloads, "downloadMirrorMode", DOWNLOAD_MIRROR_MODE.stringValue)))
     }
 
-    @JvmStatic
     fun toJson(): JsonObject {
         val root = JsonObject()
         val server = JsonObject()
@@ -258,7 +250,7 @@ object DlcServerConfigClient {
         if (root == null) {
             return JsonObject()
         }
-        val element = DlcDcConfigIO.getIgnoreCase(root, key)
+        val element = getIgnoreCase(root, key)
         if (element != null && element.isJsonObject) {
             return element.asJsonObject
         }
@@ -266,7 +258,7 @@ object DlcServerConfigClient {
     }
 
     private fun getBoolean(obj: JsonObject, key: String, fallback: Boolean): Boolean {
-        val element = DlcDcConfigIO.getIgnoreCase(obj, key)
+        val element = getIgnoreCase(obj, key)
         if (element != null && element.isJsonPrimitive) {
             return try {
                 element.asBoolean
@@ -278,7 +270,7 @@ object DlcServerConfigClient {
     }
 
     private fun getInt(obj: JsonObject, key: String, fallback: Int): Int {
-        val element = DlcDcConfigIO.getIgnoreCase(obj, key)
+        val element = getIgnoreCase(obj, key)
         if (element != null && element.isJsonPrimitive) {
             return try {
                 element.asInt
@@ -290,7 +282,7 @@ object DlcServerConfigClient {
     }
 
     private fun getString(obj: JsonObject, key: String, fallback: String?): String? {
-        val element = DlcDcConfigIO.getIgnoreCase(obj, key)
+        val element = getIgnoreCase(obj, key)
         if (element != null && element.isJsonPrimitive) {
             return try {
                 element.asString
@@ -299,6 +291,21 @@ object DlcServerConfigClient {
             }
         }
         return fallback
+    }
+
+    private fun getIgnoreCase(obj: JsonObject?, key: String): JsonElement? {
+        if (obj == null) {
+            return null
+        }
+        if (obj.has(key)) {
+            return obj.get(key)
+        }
+        for ((entryKey, entryValue) in obj.entrySet()) {
+            if (key.equals(entryKey, ignoreCase = true)) {
+                return entryValue
+            }
+        }
+        return null
     }
 
 }

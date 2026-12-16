@@ -4,7 +4,6 @@ import com.sighs.apricityui.event.MouseEvent
 import com.sighs.apricityui.init.Document
 import com.sighs.apricityui.init.Element
 import com.sighs.apricityui.render.Drawer
-import java.util.function.Supplier
 
 internal class DlcUiTooltip(private val document: Document) {
     data class Detail(val label: String, val text: String, val warning: Boolean)
@@ -13,7 +12,7 @@ internal class DlcUiTooltip(private val document: Document) {
     private val generation = document.refreshGeneration
     private val panel = document.body.appendChild(document.createElement("div"))
     private var owner: Element? = null
-    private var pending: Supplier<Content>? = null
+    private var pending: (() -> Content)? = null
     private var renderedContent: Content? = null
     private var pointerX = 0.0
     private var pointerY = 0.0
@@ -43,7 +42,7 @@ internal class DlcUiTooltip(private val document: Document) {
         }
     }
 
-    fun bind(target: Element, content: Supplier<Content>) {
+    fun bind(target: Element, content: () -> Content) {
         target.setAttribute("aria-describedby", "dlc-tooltip")
         target.addEventListener("mouseenter") { event ->
             if (event is MouseEvent && document.isCurrentGeneration(generation)) {
@@ -77,7 +76,7 @@ internal class DlcUiTooltip(private val document: Document) {
         val vw = document.viewport.layoutWidth().toDouble()
         val vh = document.viewport.layoutHeight().toDouble()
         if (pending != null && !visible) {
-            val content = pending!!.get()
+            val content = pending?.invoke() ?: return
             pending = null
             if (content != renderedContent) {
                 panel.setInnerHTML("")

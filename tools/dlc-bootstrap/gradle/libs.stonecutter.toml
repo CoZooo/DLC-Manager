@@ -1,6 +1,6 @@
 [versions]
 gson = "2.10.1"
-dclanguage = "0.1.1"
+dclanguage = "0.2.0"
 slf4j = "2.0.0"
 mergetool = "2.0.7"
 locatorFmlloader = "1.20.1-47.2.0"

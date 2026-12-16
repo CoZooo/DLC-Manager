@@ -1,95 +1,102 @@
 package com.cozooo.dlc_manager.client.update
 
+import com.cozooo.dclanguage.DcBoolean
+import com.cozooo.dclanguage.DcObject
+import com.cozooo.dclanguage.DcString
+import com.cozooo.dlc_manager.bootstrap.DlcStartupRequirements
+import com.cozooo.dlc_manager.client.DlcClientRuntime
+import com.cozooo.dlc_manager.client.screen.DlcPendingUpdateScreen
+import com.cozooo.dlc_manager.client.screen.DlcSingleButtonScreen
 import com.cozooo.dlc_manager.client.screen.DlcUpdateManagerScreen
 import com.cozooo.dlc_manager.client.screen.DlcUpdatePromptScreen
+import com.cozooo.dlc_manager.client.screen.DlcUpdateResultScreen
+import com.cozooo.dlc_manager.client.screen.updateIO
+import com.cozooo.dlc_manager.platform.DlcTextCompat
+import kotlinx.coroutines.launch
 import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.screens.Screen
+import java.io.IOException
 
 object DlcUpdateClient {
     private var pendingProcessed = false
 
-    @JvmStatic
     fun startPendingFromTitle(parent: Screen?): Boolean {
-        if (pendingProcessed || com.cozooo.dlc_manager.bootstrap.DlcStartupRequirements.usesEarlyInstallation()) return false
+        if (pendingProcessed || DlcStartupRequirements.usesEarlyInstallation()) return false
+        val client = Minecraft.getInstance()
         try {
             if (!DlcPendingUpdate.hasPending()) return false
-        } catch (exception: java.io.IOException) {
+        } catch (error: IOException) {
             pendingProcessed = true
-            Minecraft.getInstance().setScreen(com.cozooo.dlc_manager.client.screen.DlcUpdateResultScreen(parent, false,
-                com.cozooo.dlc_manager.platform.DlcTextCompat.literal(exception.message.orEmpty())))
+            client.setScreen(DlcUpdateResultScreen(parent, false, DlcTextCompat.literal(error.message.orEmpty())))
             return true
         }
         pendingProcessed = true
-        val progress = com.cozooo.dlc_manager.client.screen.DlcPendingUpdateScreen(parent)
-        Minecraft.getInstance().setScreen(progress)
-        Thread({
-            var failure: String? = null
-            try {
-                DlcPendingUpdate.process({ status -> Minecraft.getInstance().execute {
-                    progress.setStatus(com.cozooo.dlc_manager.client.core.DlcMessageAdapter.toProgressText(status))
-                } }, true)
-            } catch (exception: java.io.IOException) { failure = exception.message }
-            val error = failure
-            Minecraft.getInstance().execute {
-                if (showPendingResult(parent)) return@execute
-                if (error != null) Minecraft.getInstance().setScreen(com.cozooo.dlc_manager.client.screen.DlcUpdateResultScreen(parent, false,
-                    com.cozooo.dlc_manager.platform.DlcTextCompat.literal(error)))
-                else Minecraft.getInstance().setScreen(parent)
-            }
-        }, "dlc-pending-update").start()
+        val progress = DlcPendingUpdateScreen(parent)
+        client.setScreen(progress)
+        DlcClientRuntime.clientTasks.launch {
+            val outcome = updateIO { DlcPendingUpdate.process(progress::setStatus, true) }
+            if (showPendingResult(parent)) return@launch
+            val error = outcome.exceptionOrNull()
+            client.setScreen(if (error == null) parent else {
+                DlcUpdateResultScreen(parent, false, DlcTextCompat.literal(error.message ?: error.toString()))
+            })
+        }
         return true
     }
 
-    @JvmStatic
     fun showPendingResult(parent: Screen?): Boolean {
         try {
             val result = DlcPendingUpdate.readResult() ?: return false
-            val success = result.get("success").asBoolean
-            val restart = result.has("restart_required") && result.get("restart_required").asBoolean
-            val message = if (success) com.cozooo.dlc_manager.platform.DlcTextCompat.translatable(
-                if (restart) "dlc_manager.update.pending_fabric_restart" else "dlc_manager.update.success")
-            else com.cozooo.dlc_manager.platform.DlcTextCompat.translatable(
-                if (result.has("rollback_complete") && !result.get("rollback_complete").asBoolean) "dlc_manager.update.pending_recovery_failed" else "dlc_manager.update.pending_failed", result.get("message").asString)
-            if (success && !restart) Minecraft.getInstance().setScreen(com.cozooo.dlc_manager.client.screen.DlcSingleButtonScreen(parent,
-                com.cozooo.dlc_manager.platform.DlcTextCompat.translatable("dlc_manager.update.title"), message,
-                com.cozooo.dlc_manager.platform.DlcTextCompat.translatable("gui.done")))
-            else Minecraft.getInstance().setScreen(com.cozooo.dlc_manager.client.screen.DlcUpdateResultScreen(parent, success, message))
+            val success = readBoolean(result, "success")
+            val restart = readBoolean(result, "restart_required")
+            val message = when {
+                !success -> {
+                    val key = if (result.has("rollback_complete") && !readBoolean(result, "rollback_complete")) {
+                        "dlc_manager.update.pending_recovery_failed"
+                    } else "dlc_manager.update.pending_failed"
+                    DlcTextCompat.translatable(key, result.getString("message").orEmpty())
+                }
+                restart -> DlcTextCompat.translatable("dlc_manager.update.pending_fabric_restart")
+                else -> DlcTextCompat.translatable("dlc_manager.update.success")
+            }
+            val next = if (success && !restart) {
+                DlcSingleButtonScreen(
+                    parent, DlcTextCompat.translatable("dlc_manager.update.title"), message, DlcTextCompat.translatable("gui.done"),
+                )
+            } else DlcUpdateResultScreen(parent, success, message)
+            Minecraft.getInstance().setScreen(next)
             DlcPendingUpdate.acknowledgeResult()
             return true
-        } catch (exception: java.io.IOException) {
+        } catch (_: IOException) {
             return false
         }
     }
 
-    @JvmStatic
+    private fun readBoolean(obj: DcObject?, key: String): Boolean = when (val value = obj?.get(key)) {
+        is DcBoolean -> value.value()
+        is DcString -> value.value().toBoolean()
+        else -> false
+    }
+
     fun tryShowFromTitle(parent: Screen?): Boolean {
         val result = DlcUpdateRuntime.pollTitlePromptCandidate() ?: return false
         showPrompt(parent, result, true)
         return true
     }
 
-    @JvmStatic
     fun isPrompted(): Boolean {
         return DlcUpdateRuntime.isPrompted()
     }
 
-    @JvmStatic
     fun markPrompted() {
         DlcUpdateRuntime.markPrompted()
     }
 
-    @JvmStatic
-    fun showPrompt(parent: Screen?, result: DlcUpdateService.UpdateCheckResult?) {
-        showPrompt(parent, result, false)
-    }
-
-    @JvmStatic
-    fun showPrompt(parent: Screen?, result: DlcUpdateService.UpdateCheckResult?, allowSkipThisUpdate: Boolean) {
+    fun showPrompt(parent: Screen?, result: DlcUpdateService.UpdateCheckResult, allowSkipThisUpdate: Boolean = false) {
         DlcUpdateRuntime.markPrompted()
         Minecraft.getInstance().setScreen(DlcUpdatePromptScreen(parent, result, allowSkipThisUpdate))
     }
 
-    @JvmStatic
     fun openUpdateManager(parent: Screen?) {
         if (!DlcUpdateRuntime.isUpdateManagerEnabled()) {
             return

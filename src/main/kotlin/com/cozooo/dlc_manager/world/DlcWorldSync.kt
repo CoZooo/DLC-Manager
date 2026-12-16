@@ -1,6 +1,8 @@
 package com.cozooo.dlc_manager.world
 
 import com.cozooo.dlc_manager.bootstrap.DlcStartupRequirements
+import com.cozooo.dlc_manager.core.copyTreeTo
+import com.cozooo.dlc_manager.core.deleteTree
 import com.cozooo.dlc_manager.platform.DlcPlatformServices
 import com.cozooo.dlc_manager.core.DlcItem
 import com.cozooo.dlc_manager.core.DlcConfig
@@ -15,6 +17,13 @@ import com.cozooo.dlc_manager.server.DlcServerUpdateNotifier
 import com.mojang.logging.LogUtils
 import dev.architectury.event.events.common.LifecycleEvent
 import dev.architectury.event.events.common.PlayerEvent
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import net.minecraft.nbt.ListTag
 import net.minecraft.nbt.StringTag
 import net.minecraft.network.chat.Component
@@ -25,25 +34,21 @@ import net.minecraft.server.level.ServerPlayer
 *///?}
 import net.minecraft.world.level.storage.LevelResource
 import java.io.IOException
-import java.nio.file.FileVisitResult
-import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.SimpleFileVisitor
-import java.nio.file.StandardCopyOption
-import java.nio.file.attribute.BasicFileAttributes
+import kotlin.io.path.createDirectories
+import kotlin.io.path.exists
 
 object DlcWorldSync {
     private val LOGGER = LogUtils.getLogger()
-    @Volatile
-    private var activeServer: MinecraftServer? = null
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val activeServer = MutableStateFlow<MinecraftServer?>(null)
+    private var requiredDownloadJob: Job? = null
 
-    @JvmStatic
-    fun currentServer(): MinecraftServer? = activeServer
+    fun currentServer(): MinecraftServer? = activeServer.value
 
-    @JvmStatic
     fun register() {
         LifecycleEvent.SERVER_STARTED.register { server ->
-            activeServer = server
+            activeServer.value = server
             applyDatapacks(server)
             if (server.isDedicatedServer) {
                 DlcConfig.loadServer()
@@ -53,38 +58,39 @@ object DlcWorldSync {
             }
         }
         LifecycleEvent.SERVER_STOPPING.register { server ->
-            if (activeServer === server) {
-                activeServer = null
-            }
+            activeServer.compareAndSet(server, null)
+            requiredDownloadJob?.cancel()
+            requiredDownloadJob = null
             DlcServerApi.stop()
         }
         PlayerEvent.PLAYER_JOIN.register(DlcServerUpdateNotifier::onPlayerJoin)
     }
 
     private fun startServerRequiredDownload(server: MinecraftServer) {
-        Thread({
+        requiredDownloadJob?.cancel()
+        requiredDownloadJob = scope.launch {
             var didWork = false
             for (root in DlcConfig.getDlcRoots()) {
+                if (!isActive) return@launch
                 val result = DlcServerDownloadService.downloadAndApplyRequired(root)
                 if (result?.success != true) {
                     LOGGER.error("[dlc-manager] required resources could not be installed; stopping server: {}", result?.error ?: "no result")
                     server.halt(false)
-                    return@Thread
+                    return@launch
                 }
                 didWork = didWork || result.didWork()
             }
-            if (didWork) {
+            if (didWork && isActive) {
                 LOGGER.info("[dlc-manager] server required download applied, restarting server")
                 server.halt(false)
             }
-        }, "dlc-manager-server-required").start()
+        }
     }
 
     private fun applyDatapacks(server: MinecraftServer) {
         syncDatapacks(server, false, "startup")
     }
 
-    @JvmStatic
     fun syncDatapacks(server: MinecraftServer?, triggerReload: Boolean, source: String?): Boolean {
         if (server == null) {
             return false
@@ -98,7 +104,7 @@ object DlcWorldSync {
         val worldRoot = server.getWorldPath(LevelResource.ROOT)
         val datapacksDir = worldRoot.resolve("datapacks")
         try {
-            Files.createDirectories(datapacksDir)
+            datapacksDir.createDirectories()
         } catch (_: IOException) {
             return false
         }
@@ -110,9 +116,9 @@ object DlcWorldSync {
                 val target = datapacksDir.resolve(sourcePath.fileName.toString())
                 try {
                     if (item.isEnabled()) {
-                        copyRecursive(sourcePath, target)
+                        sourcePath.copyTreeTo(target)
                     } else {
-                        deleteRecursive(target)
+                        target.deleteTree()
                     }
                 } catch (_: IOException) {
                 }
@@ -126,12 +132,12 @@ object DlcWorldSync {
         }
 
         val eventSource = if (source.isNullOrBlank()) "api" else source
-        val snapshot = dataPacks?.filterNotNull()?.toList() ?: emptyList()
+        val snapshot = dataPacks?.filterNotNull().orEmpty()
         server.execute {
             try {
                 val repo = server.packRepository
                 repo.reload()
-                val selected = LinkedHashSet<String>(repo.selectedIds)
+                val selected = repo.selectedIds.toMutableSet()
                 for (item in snapshot) {
                     val sourcePath = item.getSourcePath() ?: continue
                     val packId = "file/" + sourcePath.fileName.toString()
@@ -162,7 +168,6 @@ object DlcWorldSync {
         return true
     }
 
-    @JvmStatic
     fun broadcastSystemMessage(server: MinecraftServer?, message: Component?, opOnly: Boolean): Boolean {
         if (server == null || message == null) {
             return false
@@ -221,7 +226,7 @@ object DlcWorldSync {
         //return
         //?} else {
         val levelDat = worldRoot.resolve("level.dat")
-        if (!Files.exists(levelDat)) {
+        if (!levelDat.exists()) {
             return
         }
 
@@ -232,11 +237,11 @@ object DlcWorldSync {
             val enabled = dataPacksTag.getList("Enabled", 8)
             val disabled = dataPacksTag.getList("Disabled", 8)
 
-            val enabledSet = HashSet<String>()
+            val enabledSet = mutableSetOf<String>()
             for (i in 0 until enabled.size) {
                 enabledSet.add(enabled.getString(i))
             }
-            val disabledSet = HashSet<String>()
+            val disabledSet = mutableSetOf<String>()
             for (i in 0 until disabled.size) {
                 disabledSet.add(disabled.getString(i))
             }
@@ -272,54 +277,5 @@ object DlcWorldSync {
         } catch (_: IOException) {
         }
         //?}
-    }
-
-    @Throws(IOException::class)
-    private fun copyRecursive(source: Path, target: Path) {
-        if (Files.isDirectory(source)) {
-            Files.walkFileTree(
-                source,
-                object : SimpleFileVisitor<Path>() {
-                    @Throws(IOException::class)
-                    override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
-                        val relative = source.relativize(dir)
-                        Files.createDirectories(target.resolve(relative))
-                        return FileVisitResult.CONTINUE
-                    }
-
-                    @Throws(IOException::class)
-                    override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
-                        val relative = source.relativize(file)
-                        Files.copy(file, target.resolve(relative), StandardCopyOption.REPLACE_EXISTING)
-                        return FileVisitResult.CONTINUE
-                    }
-                },
-            )
-        } else {
-            Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING)
-        }
-    }
-
-    @Throws(IOException::class)
-    private fun deleteRecursive(path: Path) {
-        if (!Files.exists(path)) {
-            return
-        }
-        Files.walkFileTree(
-            path,
-            object : SimpleFileVisitor<Path>() {
-                @Throws(IOException::class)
-                override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
-                    Files.deleteIfExists(file)
-                    return FileVisitResult.CONTINUE
-                }
-
-                @Throws(IOException::class)
-                override fun postVisitDirectory(dir: Path, exc: IOException?): FileVisitResult {
-                    Files.deleteIfExists(dir)
-                    return FileVisitResult.CONTINUE
-                }
-            },
-        )
     }
 }

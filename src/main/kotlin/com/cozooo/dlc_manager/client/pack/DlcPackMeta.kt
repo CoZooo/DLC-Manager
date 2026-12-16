@@ -1,12 +1,12 @@
 package com.cozooo.dlc_manager.client.pack
 
+import com.cozooo.dclanguage.DcArray
+import com.cozooo.dclanguage.DcObject
 import com.cozooo.dlc_manager.core.DlcDcConfigIO
 import com.cozooo.dlc_manager.core.DlcPathUtil
-import com.google.gson.JsonArray
-import com.google.gson.JsonObject
 import java.io.IOException
-import java.nio.file.Files
 import java.nio.file.Path
+import kotlin.io.path.exists
 
 class DlcPackMeta(
     @JvmField var identifier: String,
@@ -36,34 +36,34 @@ class DlcPackMeta(
         if (path == null) {
             return false
         }
-        return DlcPackDcFiles.writeAtomic(path, toJsonObject())
+        return DlcPackDcFiles.writeAtomic(path, toDcObject())
     }
 
     @Throws(IOException::class)
     fun saveOrThrow(path: Path?) {
-        DlcPackDcFiles.writeAtomicOrThrow(path, toJsonObject())
+        DlcPackDcFiles.writeAtomicOrThrow(path, toDcObject())
     }
 
-    private fun toJsonObject(): JsonObject {
-        val obj = JsonObject()
-        val basic = JsonObject()
-        basic.addProperty("identifier", identifier)
-        basic.addProperty("version", version)
-        basic.addProperty("format", format)
-        basic.addProperty("timestamp", timestamp)
-        obj.add("basic", basic)
-        val files = JsonArray()
+    private fun toDcObject(): DcObject {
+        val obj = DcObject()
+        val basic = DcObject()
+        basic.put("identifier", identifier)
+        basic.put("version", version)
+        basic.put("format", format)
+        basic.put("timestamp", timestamp)
+        obj.put("basic", basic)
+        val files = DcArray()
         for (installed in installedPaths) {
             files.add(installed)
         }
-        obj.add("installed", files)
+        obj.put("installed", files)
         return obj
     }
 
     companion object {
         @JvmStatic
         fun load(path: Path?): DlcPackMeta? {
-            if (path == null || !Files.exists(path)) {
+            if (path == null || !path.exists()) {
                 return null
             }
             val obj = DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.GENERIC) ?: return null
@@ -78,8 +78,8 @@ class DlcPackMeta(
             val installed = ArrayList<String>()
             val array = DlcDcConfigIO.getArrayIgnoreCase(obj, "installed")
             array?.forEach { element ->
-                if (element != null && element.isJsonPrimitive) {
-                    normalizeRelativePath(element.asString)?.let { installed.add(it) }
+                if (element != null && element.isScalar) {
+                    normalizeRelativePath(element.asString())?.let { installed.add(it) }
                 }
             }
             return DlcPackMeta(identifier!!, version!!, format, timestamp, installed)

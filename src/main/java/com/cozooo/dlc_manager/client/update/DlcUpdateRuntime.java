@@ -74,14 +74,10 @@ public final class DlcUpdateRuntime {
         String baseVersion = version == null ? "" : version.getBase();
         String rollbackFrom = version == null ? null : version.getRollbackFrom();
         boolean rolledBackMode = DlcUpdateService.isRollbackMarkerActive(rollbackFrom, baseVersion, currentVersion);
-        List<DlcUpdateMeta> baseHistory = DlcUpdateRowPlanner.visibleOnly(DlcUpdateService.listUpdateHistory());
-        if (rolledBackMode) {
-            List<DlcUpdateMeta> rolledHistory = DlcUpdateRowPlanner.visibleOnly(
-                DlcUpdateService.listUpdateHistoryFrom(rollbackFrom)
-            );
-            if (!rolledHistory.isEmpty()) {
-                baseHistory = rolledHistory;
-            }
+        List<DlcUpdateMeta> baseHistory = rolledBackMode
+            ? DlcUpdateRowPlanner.visibleOnly(DlcUpdateService.listUpdateHistoryFrom(rollbackFrom)) : List.of();
+        if (baseHistory.isEmpty()) {
+            baseHistory = DlcUpdateRowPlanner.visibleOnly(DlcUpdateService.listUpdateHistory());
         }
         DlcUpdateService.UpdateCheckResult updateCheck = DlcUpdateService.checkForUpdates();
         return new ClientUpdateSnapshot(

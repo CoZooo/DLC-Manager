@@ -4,11 +4,11 @@
 
 ## 第三方许可分发
 
-Gson 的版本、版权和许可来源记录在 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)，原文保存在 `licenses/gson/`。这些文件随运行库、源码和 Javadoc JAR 一起进入 `META-INF/dclanguage/`；源码包另含本维护说明、README 和语言规范的中英文版本。LSP 和 MPS 分发包从此目录携带同一份许可资料。更新 Gson 时同时核对实际解析版本、上游版权和发行包内的文本，不沿用 Bootstrap 专用的重定位说明。
+核心 `com.cozooo:dclanguage` 无第三方运行时依赖，运行库 JAR 在 `META-INF/` 下仅包含项目自身的 `LICENSE`；源码包另含本维护说明、README 和语言规范的中英文版本。LSP 和 MPS 分发包使用 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 和 `licenses/gson/` 中的 Gson 许可原文。更新那些分发包中的 Gson 时，同时核对实际解析版本、上游版权和发行包内的文本，不沿用 Bootstrap 专用的重定位说明。
 
-由 MPS 维护语言定义的 `.dc` 工具链。包名 `com.cozooo.dclanguage`，运行库坐标为 `com.cozooo:dclanguage:0.1.1`。主项目直接从 Maven Central 解析这个坐标。
+由 MPS 维护语言定义的 `.dc` 工具链。包名 `com.cozooo.dclanguage`，使用 `com.cozooo:dclanguage` 语言库。主项目直接从 Maven Central 解析该语言库。
 
-库提供文档读取、修改、写回及可选的分类／字段校验。它有自己的 Gradle 工程和 Wrapper，运行需要 Java 17，运行时依赖 Gson。Java 与 Kotlin 使用相同 API；Kotlin 标准库仅用于互操作测试，不是本库的运行依赖。
+库使用自包含的密封 `DcValue` 值模型（`DcObject`、`DcArray`、`DcString`、`DcNumber`、`DcBoolean`、`DcNull`）提供文档读取、修改、写回及可选的分类／字段校验。它有自己的 Gradle 工程和 Wrapper，运行需要 Java 17，无任何第三方运行时依赖。Java 与 Kotlin 使用相同 API；Kotlin 标准库仅用于互操作测试，不是本库的运行依赖。
 
 语言本身的权威来源是 [MPS Definition 模型](mps/solutions/definition/models/dc.mps)。它生成 Java 语法表、解析／写回入口及共享 schema 元数据；通用解析和格式保留算法在引擎中实现，并由生成规则驱动。MPS 原生 TextGen 和独立 headless 生成命令均能输出这些产物，不是把手写解析器整段存进模型。
 
@@ -93,7 +93,7 @@ document.remove("basic", "mode");
 String text = DcDocuments.writeText(document);
 ```
 
-`DcDocuments.create()` 创建空文档。`fromJson(JsonObject)` 接受已有数据并复制它。`document.root()` 与 `category(...)` 返回可修改的 Gson 对象；`toJson()` 返回独立副本。任何通过这些接口做出的改动都参与写回，包括未注册字段。
+`DcDocuments.create()` 创建空文档。`fromObject(DcObject)` 接受已有数据并复制它。`document.root()` 与 `category(...)` 返回可修改的 `DcObject`；`toObject()` 返回独立副本。`DcDocument.renameKey(...)` 支持在保留注释、空白、换行与行内排版的前提下原地重命名键；`DcString.quoted()` 记录字符串标量在 `.dc` 源文中是否带引号。任何通过这些接口做出的改动都参与写回，包括未注册字段。
 
 分类路径逐段传入，避免把名称中的点误认为分隔符：
 
@@ -158,7 +158,7 @@ DcDocuments.write(path, document);
 
 `NORMALIZE` 输出统一格式，舍弃注释和原始排版，但保留数据、未知字段和类型。它使用逐段引用的完整分类路径，支持包含点、斜杠或引号的名称。
 
-文件写入先写入同目录临时文件，再替换目标；文件系统不支持原子移动时退回普通替换。已有文件的可用 POSIX／ACL 权限会被保留。通过符号链接写入时更新真实目标并保留链接；损坏链接会报错。失败时清理临时文件。
+文件写入先写入同目录临时文件，再替换目标；文件系统不支持原子移动时退回普通替换。已有文件的可写 POSIX 权限在可用时会被保留。通过符号链接写入时更新真实目标并保留链接；损坏链接会报错。失败时清理临时文件。
 
 文档不是线程安全对象。保存基于读取时的快照及当前内存值计算修改，不会合并其他程序同时对磁盘文件做出的改动；这类场景应在应用层加锁或重新读取。
 
@@ -186,10 +186,10 @@ DcDocuments.write(path, document);
 
 ## 主项目接入
 
-根项目以及 Bootstrap、JavaFX 从 Maven Central 解析 `com.cozooo:dclanguage:0.1.1`，不使用本地复合构建替换。
+根项目以及 Bootstrap、JavaFX 从 Maven Central 使用 `com.cozooo:dclanguage` 语言库，不使用本地复合构建替换。
 
 - Fabric、Forge、NeoForge 的模组包内嵌本库，开发环境也能解析相同依赖。
-- Bootstrap 的独立早期加载包重定位本库与 Gson，避免依赖游戏尚未加载的运行库。
+- Bootstrap 的独立早期加载包重定位本库，避免依赖游戏尚未加载的运行库。
 - JavaFX 使用发行 fat jar 的运行时依赖打包本库。
 - 本库测试在 `tools/dclanguage` 下通过 `./gradlew test` 单独运行；MPS SDK 验证由单独的 MPS 工程执行。
 - MPS 和 LSP 的库开发构建仍可使用本地复合构建，用于开发和验证语言变更。

@@ -1,9 +1,11 @@
 package com.cozooo.dlc_manager.ui.config;
 
+import com.cozooo.dclanguage.DcObject;
+import com.cozooo.dclanguage.DcValue;
 import com.cozooo.dlc_manager.core.DlcConfig;
 import com.cozooo.dlc_manager.core.DlcDcConfigIO;
+import com.cozooo.dlc_manager.core.DlcDcJsonBridge;
 import com.cozooo.dlc_manager.ui.common.DlcFxI18n;
-import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 
 import java.util.ArrayList;
@@ -112,18 +114,18 @@ public final class DlcFxConfigModel {
     }
 
     public static ConfigSource localSource() {
-        return new JsonConfigSource(DlcConfig::buildSharedConfigJson, json -> {
-            DlcConfig.applySharedConfigJson(json);
+        return new DcConfigSource(DlcConfig::buildSharedConfig, dc -> {
+            DlcConfig.applySharedConfig(dc);
             DlcConfig.save();
         });
     }
 
     public static ConfigSource serverSource(JsonObject config, Consumer<JsonObject> onApply) {
-        JsonObject[] holder = new JsonObject[] { copy(config) };
-        return new JsonConfigSource(() -> holder[0], json -> {
-            holder[0] = copy(json);
+        DcObject[] holder = new DcObject[] { copy(DlcDcJsonBridge.fromGsonObject(config)) };
+        return new DcConfigSource(() -> holder[0], dc -> {
+            holder[0] = copy(dc);
             if (onApply != null) {
-                onApply.accept(json);
+                onApply.accept(DlcDcJsonBridge.toGsonObject(holder[0]));
             }
         }, name -> !isHiddenServerOption(name));
     }
@@ -214,8 +216,8 @@ public final class DlcFxConfigModel {
         return Math.max(min, Math.min(max, value));
     }
 
-    private static JsonObject copy(JsonObject source) {
-        return source == null ? new JsonObject() : source.deepCopy();
+    private static DcObject copy(DcObject source) {
+        return source == null ? new DcObject() : source.deepCopy();
     }
 
     public enum Tab {
@@ -255,17 +257,17 @@ public final class DlcFxConfigModel {
         JsonObject snapshot();
     }
 
-    private static final class JsonConfigSource implements ConfigSource {
-        private final Supplier<JsonObject> loader;
-        private final Consumer<JsonObject> applier;
+    private static final class DcConfigSource implements ConfigSource {
+        private final Supplier<DcObject> loader;
+        private final Consumer<DcObject> applier;
         private final Predicate<String> visibleOption;
-        private JsonObject config = new JsonObject();
+        private DcObject config = new DcObject();
 
-        private JsonConfigSource(Supplier<JsonObject> loader, Consumer<JsonObject> applier) {
+        private DcConfigSource(Supplier<DcObject> loader, Consumer<DcObject> applier) {
             this(loader, applier, name -> true);
         }
 
-        private JsonConfigSource(Supplier<JsonObject> loader, Consumer<JsonObject> applier, Predicate<String> visibleOption) {
+        private DcConfigSource(Supplier<DcObject> loader, Consumer<DcObject> applier, Predicate<String> visibleOption) {
             this.loader = loader;
             this.applier = applier;
             this.visibleOption = visibleOption == null ? name -> true : visibleOption;
@@ -274,29 +276,26 @@ public final class DlcFxConfigModel {
 
         @Override
         public String get(String section, String key, String fallback) {
-            JsonObject obj = DlcDcConfigIO.getObjectIgnoreCase(config, section);
-            JsonElement element = obj == null ? null : DlcDcConfigIO.getIgnoreCase(obj, key);
-            if (element == null || !element.isJsonPrimitive()) {
+            DcObject obj = DlcDcConfigIO.getObjectIgnoreCase(config, section);
+            DcValue element = obj == null ? null : DlcDcConfigIO.getIgnoreCase(obj, key);
+            if (element == null || element.isNull() || !element.isScalar()) {
                 return fallback;
             }
-            try {
-                return element.getAsString();
-            } catch (RuntimeException ignored) {
-                return fallback;
-            }
+            String value = element.asString();
+            return value == null ? fallback : value;
         }
 
         @Override
         public void set(String section, String key, String value, OptionType type) {
-            JsonObject obj = DlcDcConfigIO.getObjectIgnoreCase(config, section);
+            DcObject obj = DlcDcConfigIO.getObjectIgnoreCase(config, section);
             if (obj == null) {
-                obj = new JsonObject();
-                config.add(section, obj);
+                obj = new DcObject();
+                config.put(section, obj);
             }
             switch (type) {
-                case BOOLEAN -> obj.addProperty(key, Boolean.parseBoolean(value));
-                case INTEGER -> obj.addProperty(key, parseInt(value, 0));
-                case CHOICE, STRING -> obj.addProperty(key, value == null ? "" : value);
+                case BOOLEAN -> obj.put(key, Boolean.parseBoolean(value));
+                case INTEGER -> obj.put(key, parseInt(value, 0));
+                case CHOICE, STRING -> obj.put(key, value == null ? "" : value);
             }
         }
 
@@ -318,13 +317,13 @@ public final class DlcFxConfigModel {
         @Override
         public void apply() {
             if (applier != null) {
-                applier.accept(snapshot());
+                applier.accept(copy(config));
             }
         }
 
         @Override
         public JsonObject snapshot() {
-            return copy(config);
+            return DlcDcJsonBridge.toGsonObject(config);
         }
     }
 

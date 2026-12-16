@@ -19,8 +19,8 @@ class DcLanguageTest {
             unknown = "kept"
             """);
         assertTrue(language.validate(document).valid());
-        assertEquals("main", document.get("basic", "identifier").getAsString());
-        assertEquals("kept", document.get("basic", "unknown").getAsString());
+        assertEquals("main", document.get("basic", "identifier").asString());
+        assertEquals("kept", document.get("basic", "unknown").asString());
         assertTrue(DcDocuments.writeText(document).contains("# keep this"));
     }
 
@@ -47,7 +47,7 @@ class DcLanguageTest {
             DcDocument document = DcDocuments.read(file);
             document.set("basic", "identifier", "changed");
             DcDocuments.write(file, document);
-            assertEquals("changed", DcDocuments.read(file).get("basic", "identifier").getAsString());
+            assertEquals("changed", DcDocuments.read(file).get("basic", "identifier").asString());
         } finally { Files.deleteIfExists(file); }
     }
 }

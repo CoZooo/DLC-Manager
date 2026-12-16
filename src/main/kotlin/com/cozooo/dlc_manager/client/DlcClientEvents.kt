@@ -32,7 +32,6 @@ object DlcClientEvents {
     private var resourcePackSynced = false
     private var pendingAlignScreen: Screen? = null
 
-    @JvmStatic
     fun register() {
         if (registered) return
         registered = true
@@ -186,6 +185,7 @@ object DlcClientEvents {
     }
 
     private fun addTitleScreenButtons(screen: Screen, access: ScreenAccess) {
+        DlcClientRuntime.invalidateNoticeLayout()
         val x = screen.width / 2 - 100
         val y = screen.height / 4 + 32 + 24 * 2
         val w = 200

@@ -7,9 +7,11 @@ import com.cozooo.dlc_manager.client.update.DlcUpdateService
 import com.cozooo.dlc_manager.compat.ftbquests.DlcFtbQuestsClientNetwork
 import dev.architectury.event.events.client.ClientLifecycleEvent
 import dev.architectury.platform.Platform
+//? if >=26.1 {
+//import dev.architectury.platform.client.ConfigurationScreenRegistry
+//?}
 
 object DlcManagerClient {
-    @JvmStatic
     fun init() {
         DlcClientBridgeImpl.register()
         DlcFtbQuestsClientNetwork.register()
@@ -25,7 +27,9 @@ object DlcManagerClient {
     }
 
     private fun registerConfigScreen() {
-        //? if <26.1 {
+        //? if >=26.1 {
+        //ConfigurationScreenRegistry.register(Platform.getMod(DlcManager.MOD_ID), ::DlcConfigScreen)
+        //?} else {
         Platform.getMod(DlcManager.MOD_ID).registerConfigurationScreen(::DlcConfigScreen)
         //?}
     }

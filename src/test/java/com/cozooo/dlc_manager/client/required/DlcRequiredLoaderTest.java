@@ -1,7 +1,7 @@
 package com.cozooo.dlc_manager.client.required;
 
-import com.google.gson.JsonArray;
-import com.google.gson.JsonObject;
+import com.cozooo.dclanguage.DcArray;
+import com.cozooo.dclanguage.DcObject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -61,7 +61,7 @@ class DlcRequiredLoaderTest {
         assertEquals("cf-file", entry.getCurseforgeFileId());
         assertEquals("mods/main.jar", entry.getAppliedTargetRaw());
         assertEquals("main", entry.resolveDisplayName());
-        assertTrue(com.cozooo.dlc_manager.core.DlcDcFormatUtil.read(required.resolve("main.dc")).get("UserRemoved").getAsBoolean());
+        assertTrue(com.cozooo.dlc_manager.core.DlcDcFormatUtil.read(required.resolve("main.dc")).get("UserRemoved").asBoolean());
         assertEquals(List.of("dep-a", "dep-b"), entry.getDependencies().stream().map(DlcRequiredDependency::getIdentifier).toList());
     }
 
@@ -111,40 +111,40 @@ class DlcRequiredLoaderTest {
         Path required = tempDir.resolve("required");
         Files.createDirectories(required);
         Path config = required.resolve("legacy.dc");
-        JsonObject object = new JsonObject();
-        object.addProperty("identifier", "owner");
-        object.addProperty("userRemoved", true);
-        object.addProperty("custom", "preserved");
-        JsonObject dependencies = new JsonObject();
-        JsonObject child = new JsonObject();
-        child.addProperty("identifier", "child");
-        child.addProperty("USERREMOVED", true);
-        dependencies.add("child", child);
-        object.add("dependencies", dependencies);
+        DcObject object = new DcObject();
+        object.put("identifier", "owner");
+        object.put("userRemoved", true);
+        object.put("custom", "preserved");
+        DcObject dependencies = new DcObject();
+        DcObject child = new DcObject();
+        child.put("identifier", "child");
+        child.put("USERREMOVED", true);
+        dependencies.put("child", child);
+        object.put("dependencies", dependencies);
         assertTrue(com.cozooo.dlc_manager.core.DlcDcFormatUtil.write(config, object));
 
         String contents = Files.readString(config);
         assertEquals(1, DlcRequiredLoader.load(tempDir).size());
         assertEquals(contents, Files.readString(config));
-        JsonObject cleaned = com.cozooo.dlc_manager.core.DlcDcFormatUtil.read(config);
+        DcObject cleaned = com.cozooo.dlc_manager.core.DlcDcFormatUtil.read(config);
         assertNotNull(cleaned);
-        assertTrue(cleaned.get("userRemoved").getAsBoolean());
-        assertTrue(cleaned.getAsJsonObject("dependencies").getAsJsonObject("child").get("USERREMOVED").getAsBoolean());
-        assertEquals("preserved", cleaned.get("custom").getAsString());
+        assertTrue(cleaned.get("userRemoved").asBoolean());
+        assertTrue(cleaned.getObject("dependencies").getObject("child").get("USERREMOVED").asBoolean());
+        assertEquals("preserved", cleaned.get("custom").asString());
     }
 
     @Test
-    void fromJsonObjectParsesNestedDependencyEntry() {
-        JsonObject object = new JsonObject();
-        object.addProperty("identifier", "owner");
-        JsonArray dependencies = new JsonArray();
-        JsonObject child = new JsonObject();
-        child.addProperty("identifier", "child");
-        child.addProperty("file_name", "child.jar");
+    void fromDcObjectParsesNestedDependencyEntry() {
+        DcObject object = new DcObject();
+        object.put("identifier", "owner");
+        DcArray dependencies = new DcArray();
+        DcObject child = new DcObject();
+        child.put("identifier", "child");
+        child.put("file_name", "child.jar");
         dependencies.add(child);
-        object.add("dependencies", dependencies);
+        object.put("dependencies", dependencies);
 
-        DlcRequiredEntry entry = DlcRequiredLoader.fromJsonObject(object, tempDir.resolve("required"), tempDir.resolve("required").resolve("owner.dc"), null);
+        DlcRequiredEntry entry = DlcRequiredLoader.fromDcObject(object, tempDir.resolve("required"), tempDir.resolve("required").resolve("owner.dc"), null);
 
         assertEquals(1, entry.getDependencies().size());
         DlcRequiredDependency dependency = entry.getDependencies().get(0);

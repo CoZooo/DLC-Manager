@@ -32,6 +32,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 
 public class DlcServerPackManagerScreen extends DlcPackPageScreen {
     private static final int TIMEOUT_MS = 8000;
@@ -77,6 +78,9 @@ public class DlcServerPackManagerScreen extends DlcPackPageScreen {
     private volatile boolean loading;
     private volatile boolean working;
     private int iconTextureSerial;
+    private int refreshId;
+    private volatile int orderRevision;
+    private volatile CompletableFuture<Void> savingOrder = CompletableFuture.completedFuture(null);
 
     public DlcServerPackManagerScreen(Screen parent, DlcServerEntry entry) {
         super(DlcUiPage.SERVER_PACKS, parent, DlcTextCompat.translatable("dlc_manager.server.pack.manager_title"));
@@ -96,9 +100,11 @@ public class DlcServerPackManagerScreen extends DlcPackPageScreen {
     }
 
     public void refresh(Component finalStatus) {
+        int request = ++refreshId;
         loading = true;
         status = DlcTextCompat.translatable("dlc_manager.server.files_loading");
         new Thread(() -> {
+            savingOrder.join();
             DlcServerConnection.PackListResponse result;
             try {
                 result = DlcServerConnection.fetchPackList(entry, TIMEOUT_MS);
@@ -107,6 +113,7 @@ public class DlcServerPackManagerScreen extends DlcPackPageScreen {
             }
             DlcServerConnection.PackListResponse finalResult = result;
             Minecraft.getInstance().execute(() -> {
+                if (request != refreshId) return;
                 loading = false;
                 if (finalResult == null) {
                     releaseIconTextures();
@@ -192,7 +199,7 @@ public class DlcServerPackManagerScreen extends DlcPackPageScreen {
     }
 
     private void applyPendingChanges() {
-        if (!hasPendingChanges()) return;
+        if (loading || working || !hasPendingChanges()) return;
         if (pendingInstalls.isEmpty() && pendingUninstalls.isEmpty()) {
             startWork(DlcTextCompat.translatable("dlc_manager.pack.applying"), DlcTextCompat.translatable("dlc_manager.pack.order_applied"), false, () -> {
                 try {
@@ -200,7 +207,6 @@ public class DlcServerPackManagerScreen extends DlcPackPageScreen {
                     if (orderResponse == null || !orderResponse.ok) {
                         return DlcTextCompat.translatable("dlc_manager.pack.apply_failed", orderResponse == null ? "save order failed" : orderResponse.message);
                     }
-                    entryOrder = new ArrayList<>(currentOrder);
                     return null;
                 } catch (Exception ex) {
                     return DlcTextCompat.translatable("dlc_manager.pack.apply_failed", ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage());
@@ -210,13 +216,17 @@ public class DlcServerPackManagerScreen extends DlcPackPageScreen {
         }
         working = true;
         updateButtonState();
-        Minecraft.getInstance().setScreen(new DlcServerPackApplyScreen(
+        var screen = new DlcServerPackApplyScreen(
             this,
             entry,
             new ArrayList<>(currentOrder),
             new ArrayList<>(pendingUninstalls),
             pendingInstalls.values().stream().map(pack -> pack.archivePath).toList()
-        ));
+        );
+        savingOrder.thenRunAsync(() -> {
+            if (Minecraft.getInstance().screen == this) Minecraft.getInstance().setScreen(screen);
+            else working = false;
+        }, Minecraft.getInstance());
     }
 
     public void finishServerPackApply(boolean success, String message) {
@@ -256,6 +266,7 @@ public class DlcServerPackManagerScreen extends DlcPackPageScreen {
         status = workingText;
         updateButtonState();
         new Thread(() -> {
+            savingOrder.join();
             Component error = action.run();
             Minecraft.getInstance().execute(() -> {
                 working = false;
@@ -343,12 +354,15 @@ public class DlcServerPackManagerScreen extends DlcPackPageScreen {
     }
 
     private void saveOrderLive(List<String> order) {
-        new Thread(() -> {
+        var snapshot = List.copyOf(order);
+        int revision = ++orderRevision;
+        savingOrder = savingOrder.thenRunAsync(() -> {
+            if (revision != orderRevision) return;
             try {
-                DlcServerConnection.savePackOrder(entry, TIMEOUT_MS, order);
+                DlcServerConnection.savePackOrder(entry, TIMEOUT_MS, snapshot);
             } catch (Exception ignored) {
             }
-        }, "dlc-server-pack-order").start();
+        });
     }
 
     private void onBackOrCancel() {
@@ -366,6 +380,7 @@ public class DlcServerPackManagerScreen extends DlcPackPageScreen {
     }
 
     private void returnToParent() {
+        refreshId++;
         releaseIconTextures();
         Minecraft.getInstance().setScreen(parent);
     }
@@ -701,6 +716,17 @@ public class DlcServerPackManagerScreen extends DlcPackPageScreen {
         mount(toolbar, refreshButton);
     }
     @Override protected void updatePage() { updateButtonState(); if (pageRevision != java.util.Objects.hash(archiveGroups, pendingInstalls, pendingUninstalls, loading, working, applyButton)) refreshPage(); }
-    private void selectServerVersion(PackGroup group, String key) { var selected = group.versions.stream().filter(version -> version.key.equals(key)).findFirst().orElse(null); if (selected == null) return; selectedVersionByIdentifier.put(group.identifier, key); archiveGroups = archiveGroups.stream().map(item -> item.identifier.equals(group.identifier) ? new PackGroup(item.identifier, item.versions, item.orderKey, key) : item).toList(); if (pendingInstalls.containsKey(group.identifier) && isEntryCurrentlyInstalled(selected)) pendingInstalls.remove(group.identifier); rebuildButtons(); refreshPage(); }
-
+    private void selectServerVersion(PackGroup group, String key) {
+        var selected = group.versions.stream().filter(version -> version.key.equals(key)).findFirst().orElse(null);
+        if (selected == null) return;
+        selectedVersionByIdentifier.put(group.identifier, key);
+        archiveGroups = archiveGroups.stream().map(item -> item.identifier.equals(group.identifier)
+            ? new PackGroup(item.identifier, item.versions, item.orderKey, key) : item).toList();
+        if (pendingInstalls.containsKey(group.identifier)) {
+            if (isEntryCurrentlyInstalled(selected)) pendingInstalls.remove(group.identifier);
+            else pendingInstalls.put(group.identifier, selected);
+        }
+        rebuildButtons();
+        refreshPage();
+    }
 }

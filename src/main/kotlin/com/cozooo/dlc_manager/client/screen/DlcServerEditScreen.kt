@@ -2,10 +2,9 @@ package com.cozooo.dlc_manager.client.screen
 
 import com.cozooo.dlc_manager.platform.DlcTextCompat
 import net.minecraft.client.gui.screens.Screen
-import net.minecraft.network.chat.Component
 import com.cozooo.dlc_manager.client.server.DlcServerEntry
-import java.util.function.Consumer
-class DlcServerEditScreen(parent: Screen?, private val editing: DlcServerEntry?, private val onSave: Consumer<DlcServerEntry>?) : DlcPageScreen(DlcUiPage.SERVER_EDIT, parent, DlcTextCompat.translatable("dlc_manager.server.edit_title")) {
+
+class DlcServerEditScreen(parent: Screen?, private val editing: DlcServerEntry?, private val onSave: (DlcServerEntry) -> Unit) : DlcPageScreen(DlcUiPage.SERVER_EDIT, parent, DlcTextCompat.translatable("dlc_manager.server.edit_title")) {
     private var name = editing?.name.orEmpty()
     private var host = editing?.host.orEmpty()
     private var port = (editing?.port?.takeIf { it > 0 } ?: 25565).toString()
@@ -31,7 +30,7 @@ class DlcServerEditScreen(parent: Screen?, private val editing: DlcServerEntry?,
         if (host.isBlank() || portNumber() !in 1..65535) return
         val entry = editing ?: DlcServerEntry()
         entry.name = name.trim(); entry.host = host.trim(); entry.port = portNumber(); entry.password = password.trim()
-        onSave?.accept(entry)
+        onSave(entry)
         onClose()
     }
 }

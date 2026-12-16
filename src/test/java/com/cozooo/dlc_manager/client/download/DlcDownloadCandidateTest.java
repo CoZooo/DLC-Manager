@@ -1,9 +1,9 @@
 package com.cozooo.dlc_manager.client.download;
 
-import com.google.gson.JsonArray;
-import com.google.gson.JsonNull;
-import com.google.gson.JsonObject;
-import com.google.gson.JsonPrimitive;
+import com.cozooo.dclanguage.DcArray;
+import com.cozooo.dclanguage.DcNull;
+import com.cozooo.dclanguage.DcObject;
+import com.cozooo.dclanguage.DcString;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -15,24 +15,24 @@ class DlcDownloadCandidateTest {
     @Test
     void parsePriorityReturnsEmptyForMissingOrUnsupportedValues() {
         assertEquals("", DlcDownloadCandidate.parsePriority(null));
-        assertEquals("", DlcDownloadCandidate.parsePriority(JsonNull.INSTANCE));
+        assertEquals("", DlcDownloadCandidate.parsePriority(DcNull.INSTANCE));
 
-        JsonObject object = new JsonObject();
+        DcObject object = new DcObject();
         assertEquals("", DlcDownloadCandidate.parsePriority(object));
     }
 
     @Test
     void parsePrioritySupportsStringValue() {
-        assertEquals("curseforge,modrinth", DlcDownloadCandidate.parsePriority(new JsonPrimitive("curseforge,modrinth")));
+        assertEquals("curseforge,modrinth", DlcDownloadCandidate.parsePriority(DcString.of("curseforge,modrinth")));
     }
 
     @Test
     void parsePrioritySupportsArrayValueAndSkipsBlankItems() {
-        JsonArray array = new JsonArray();
+        DcArray array = new DcArray();
         array.add(" curseforge ");
         array.add("");
         array.add("modrinth");
-        array.add(JsonNull.INSTANCE);
+        array.add(DcNull.INSTANCE);
         array.add(" directurl ");
 
         assertEquals("curseforge,modrinth,directurl", DlcDownloadCandidate.parsePriority(array));
@@ -40,11 +40,11 @@ class DlcDownloadCandidateTest {
 
     @Test
     void readPriorityIgnoresCase() {
-        JsonObject object = new JsonObject();
-        JsonArray array = new JsonArray();
+        DcObject object = new DcObject();
+        DcArray array = new DcArray();
         array.add("modrinth");
         array.add("curseforge");
-        object.add("Priority", array);
+        object.put("Priority", array);
 
         assertEquals("modrinth,curseforge", DlcDownloadCandidate.readPriority(object));
     }

@@ -1,5 +1,9 @@
 package com.cozooo.dlc_manager.client.update;
 
+import com.cozooo.dclanguage.DcBoolean;
+import com.cozooo.dclanguage.DcObject;
+import com.cozooo.dclanguage.DcString;
+import com.cozooo.dclanguage.DcValue;
 import com.cozooo.dlc_manager.client.screen.DlcUpdateManagerScreen;
 import com.cozooo.dlc_manager.client.screen.DlcUpdatePromptScreen;
 import com.cozooo.dlc_manager.client.update.DlcUpdateService.UpdateCheckResult;
@@ -46,12 +50,12 @@ public final class DlcUpdateClient {
         try {
             var result = DlcPendingUpdate.readResult();
             if (result == null) return false;
-            boolean success = result.get("success").getAsBoolean();
-            boolean restart = result.has("restart_required") && result.get("restart_required").getAsBoolean();
+            boolean success = readBoolean(result, "success");
+            boolean restart = readBoolean(result, "restart_required");
             var message = success
                 ? com.cozooo.dlc_manager.platform.DlcTextCompat.translatable(restart ? "dlc_manager.update.pending_fabric_restart" : "dlc_manager.update.success")
-                : com.cozooo.dlc_manager.platform.DlcTextCompat.translatable(result.has("rollback_complete") && !result.get("rollback_complete").getAsBoolean()
-                    ? "dlc_manager.update.pending_recovery_failed" : "dlc_manager.update.pending_failed", result.get("message").getAsString());
+                : com.cozooo.dlc_manager.platform.DlcTextCompat.translatable(result.has("rollback_complete") && !readBoolean(result, "rollback_complete")
+                    ? "dlc_manager.update.pending_recovery_failed" : "dlc_manager.update.pending_failed", String.valueOf(result.getString("message")));
             if (success && !restart) {
                 Minecraft.getInstance().setScreen(new com.cozooo.dlc_manager.client.screen.DlcSingleButtonScreen(parent,
                     com.cozooo.dlc_manager.platform.DlcTextCompat.translatable("dlc_manager.update.title"), message,
@@ -62,6 +66,14 @@ public final class DlcUpdateClient {
         } catch (java.io.IOException exception) {
             return false;
         }
+    }
+
+    private static boolean readBoolean(DcObject obj, String key) {
+        if (obj == null) return false;
+        DcValue value = obj.get(key);
+        if (value instanceof DcBoolean b) return b.value();
+        if (value instanceof DcString s) return Boolean.parseBoolean(s.value());
+        return false;
     }
 
     public static boolean tryShowFromTitle(Screen parent) {

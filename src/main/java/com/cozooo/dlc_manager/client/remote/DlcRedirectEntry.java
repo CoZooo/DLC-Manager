@@ -1,8 +1,8 @@
 package com.cozooo.dlc_manager.client.remote;
 
+import com.cozooo.dclanguage.DcArray;
+import com.cozooo.dclanguage.DcValue;
 import com.cozooo.dlc_manager.core.DlcDcConfigIO;
-import com.google.gson.JsonArray;
-import com.google.gson.JsonElement;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -34,21 +34,21 @@ public class DlcRedirectEntry {
         return available;
     }
 
-    public void setAvailable(JsonElement available) {
+    public void setAvailable(DcValue available) {
         this.availableLangs.clear();
         this.hidden = false;
         this.available = stringifyAvailable(available);
-        if (available == null || available.isJsonNull()) {
+        if (available == null || available.isNull()) {
             return;
         }
-        if (available.isJsonArray()) {
-            readAvailableArray(available.getAsJsonArray());
+        if (available instanceof DcArray array) {
+            readAvailableArray(array);
             return;
         }
-        if (!available.isJsonPrimitive()) {
+        if (!available.isScalar()) {
             return;
         }
-        readAvailableString(available.getAsString());
+        readAvailableString(available.asString());
     }
 
     public String getRedirectUrl() {
@@ -123,12 +123,12 @@ public class DlcRedirectEntry {
         return values.values().iterator().next();
     }
 
-    private void readAvailableArray(JsonArray array) {
-        for (JsonElement element : array) {
-            if (element == null || !element.isJsonPrimitive()) {
+    private void readAvailableArray(DcArray array) {
+        for (DcValue element : array) {
+            if (element == null || !element.isScalar()) {
                 continue;
             }
-            readAvailableString(element.getAsString());
+            readAvailableString(element.asString());
         }
     }
 
@@ -153,20 +153,20 @@ public class DlcRedirectEntry {
         }
     }
 
-    private static String stringifyAvailable(JsonElement available) {
-        if (available == null || available.isJsonNull()) {
+    private static String stringifyAvailable(DcValue available) {
+        if (available == null || available.isNull()) {
             return null;
         }
-        if (available.isJsonPrimitive()) {
-            return available.getAsString();
+        if (available.isScalar()) {
+            return available.asString();
         }
-        if (!available.isJsonArray()) {
+        if (!(available instanceof DcArray array)) {
             return null;
         }
         List<String> values = new ArrayList<>();
-        for (JsonElement element : available.getAsJsonArray()) {
-            if (element != null && element.isJsonPrimitive()) {
-                values.add(element.getAsString());
+        for (DcValue element : array) {
+            if (element != null && element.isScalar()) {
+                values.add(element.asString());
             }
         }
         return String.join(",", values);

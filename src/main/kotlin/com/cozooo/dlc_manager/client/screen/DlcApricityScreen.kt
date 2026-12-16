@@ -45,7 +45,7 @@ abstract class DlcApricityScreen private constructor(
     private var syncingInputs = false
     private val pendingInputs = linkedSetOf<Element>()
     private val searchApplications = DlcUiFrameTasks()
-    private val asyncSearch = DlcUiAsyncSearch<String>(searchWorker, searchApplications)
+    private var asyncSearch: DlcUiAsyncSearch<String>? = null
 
     init { setPauseGame(true) }
 
@@ -197,7 +197,7 @@ abstract class DlcApricityScreen private constructor(
         boundDocument = document
         boundGeneration = document.refreshGeneration
         inputBindings.clear()
-        asyncSearch.cancel()
+        asyncSearch?.cancel()
         searchApplications.clear()
         pendingInputs.clear()
         if (templateDocument !== document || templateGeneration != document.refreshGeneration) {
@@ -233,12 +233,13 @@ abstract class DlcApricityScreen private constructor(
 
     protected abstract fun bindDocument(document: Document)
 
-    protected fun filterAsync(query: String?, entries: List<DlcUiAsyncSearch.Entry<String>>, apply: java.util.function.Consumer<Set<String>>) {
+    protected fun filterAsync(query: String?, entries: List<DlcUiAsyncSearch.Entry<String>>, apply: (Set<String>) -> Unit) {
         val document = linkedDocument ?: return
         val generation = document.refreshGeneration
-        asyncSearch.request(query, entries) { matches ->
+        val search = asyncSearch ?: DlcUiAsyncSearch<String>(searchApplications).also { asyncSearch = it }
+        search.submit(query, entries) { matches ->
             if (Minecraft.getInstance().screen === this && linkedDocument === document && document.isCurrentGeneration(generation))
-                Document.runWithContext(document) { apply.accept(matches) }
+                Document.runWithContext(document) { apply(matches) }
         }
     }
 
@@ -246,7 +247,8 @@ abstract class DlcApricityScreen private constructor(
         transition.cancel()
         navigationPending = false
         renderedCurrentFrame = false
-        asyncSearch.cancel()
+        asyncSearch?.close()
+        asyncSearch = null
         searchApplications.clear()
         super.removed()
     }
@@ -254,7 +256,6 @@ abstract class DlcApricityScreen private constructor(
     companion object {
         private var preparedScreen: DlcApricityScreen? = null
 
-        @JvmStatic
         fun beforeScreenChange(next: Screen?) {
             cancelAbandonedNavigation(null)
             val current = Minecraft.getInstance().screen
@@ -266,7 +267,6 @@ abstract class DlcApricityScreen private constructor(
             if (next.navigationPending) preparedScreen = next
         }
 
-        @JvmStatic
         fun cancelAbandonedNavigation(current: Screen?) {
             val prepared = preparedScreen ?: return
             if (prepared !== current) {
@@ -278,30 +278,23 @@ abstract class DlcApricityScreen private constructor(
 
         private fun transitionDisabled(element: Element?): Boolean =
             element?.getAttribute("data-dlc-transition")?.trim().equals("none", ignoreCase = true)
-
-        private val searchWorker = java.util.concurrent.Executors.newFixedThreadPool(2) { task ->
-            Thread(task, "dlc-ui-search").apply { isDaemon = true }
-        }
     }
 
-    protected fun bindInput(document: Document, input: Element, change: java.util.function.Consumer<String>): DlcUiInputBinding = bindInput(document, input, change, false)
-
-    protected fun bindInput(document: Document, input: Element, change: java.util.function.Consumer<String>, deferred: Boolean): DlcUiInputBinding {
+    protected fun bindInput(document: Document, input: Element, change: (String) -> Unit, deferred: Boolean = false): DlcUiInputBinding {
         val generation = document.refreshGeneration
-        val current = java.util.function.BooleanSupplier {
+        val current = {
             Minecraft.getInstance().screen === this && document === linkedDocument
                 && document.isCurrentGeneration(generation) && input.isConnected
         }
         val binding = DlcUiInputBinding(input::getValue, current, change)
-        val synchronize = Runnable {
-            if (current.asBoolean) Document.runWithContext(document) {
+        input.addEventListener("input") {
+            if (current()) Document.runWithContext(document) {
                 if (deferred) pendingInputs.add(input)
                 else binding.run()
             }
         }
         inputBindings.keys.removeIf { !it.isConnected }
         inputBindings[input] = binding
-        input.addEventListener("input") { synchronize.run() }
         input.addEventListener("change") { Document.runWithContext(document, binding) }
         if (input is AbstractText) input.addEventListener("keydown") { event ->
             if (event is KeyEvent && !event.defaultPrevented && Minecraft.getInstance().screen === this
@@ -360,11 +353,11 @@ abstract class DlcApricityScreen private constructor(
         }
     }
 
-    protected fun button(document: Document, container: Element, label: String, action: Runnable): DlcUiButton {
+    protected fun button(document: Document, container: Element, label: String, action: () -> Unit): DlcUiButton {
         val generation = document.refreshGeneration
         return DlcUiButton(document, container, label) {
             if (Minecraft.getInstance().screen === this && document === linkedDocument && document.isCurrentGeneration(generation)) {
-                Document.runWithContext(document) { syncInputs(document, true); action.run() }
+                Document.runWithContext(document) { syncInputs(document, true); action() }
             }
         }
     }

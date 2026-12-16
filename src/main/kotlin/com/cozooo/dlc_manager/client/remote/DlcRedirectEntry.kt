@@ -1,8 +1,8 @@
 package com.cozooo.dlc_manager.client.remote
 
+import com.cozooo.dclanguage.DcArray
+import com.cozooo.dclanguage.DcValue
 import com.cozooo.dlc_manager.core.DlcDcConfigIO
-import com.google.gson.JsonArray
-import com.google.gson.JsonElement
 import java.nio.file.Path
 import java.util.LinkedHashSet
 
@@ -25,21 +25,21 @@ open class DlcRedirectEntry {
 
     fun getAvailable(): String? = available
 
-    fun setAvailable(available: JsonElement?) {
+    fun setAvailable(available: DcValue?) {
         availableLangs.clear()
         hidden = false
         this.available = stringifyAvailable(available)
-        if (available == null || available.isJsonNull) {
+        if (available == null || available.isNull) {
             return
         }
-        if (available.isJsonArray) {
-            readAvailableArray(available.asJsonArray)
+        if (available is DcArray) {
+            readAvailableArray(available)
             return
         }
-        if (!available.isJsonPrimitive) {
+        if (!available.isScalar) {
             return
         }
-        readAvailableString(available.asString)
+        readAvailableString(available.asString())
     }
 
     fun getRedirectUrl(): String? = redirectUrl
@@ -102,12 +102,12 @@ open class DlcRedirectEntry {
         return values.values.iterator().next()
     }
 
-    private fun readAvailableArray(array: JsonArray) {
+    private fun readAvailableArray(array: DcArray) {
         for (element in array) {
-            if (element == null || !element.isJsonPrimitive) {
+            if (element == null || !element.isScalar) {
                 continue
             }
-            readAvailableString(element.asString)
+            readAvailableString(element.asString())
         }
     }
 
@@ -133,20 +133,20 @@ open class DlcRedirectEntry {
     }
 
     companion object {
-        private fun stringifyAvailable(available: JsonElement?): String? {
-            if (available == null || available.isJsonNull) {
+        private fun stringifyAvailable(available: DcValue?): String? {
+            if (available == null || available.isNull) {
                 return null
             }
-            if (available.isJsonPrimitive) {
-                return available.asString
+            if (available.isScalar) {
+                return available.asString()
             }
-            if (!available.isJsonArray) {
+            if (available !is DcArray) {
                 return null
             }
             val values = ArrayList<String>()
-            for (element in available.asJsonArray) {
-                if (element != null && element.isJsonPrimitive) {
-                    values.add(element.asString)
+            for (element in available) {
+                if (element != null && element.isScalar) {
+                    values.add(element.asString())
                 }
             }
             return values.joinToString(",")

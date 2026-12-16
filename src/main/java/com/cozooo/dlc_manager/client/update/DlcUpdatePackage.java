@@ -1,6 +1,9 @@
 package com.cozooo.dlc_manager.client.update;
 
+import com.cozooo.dclanguage.DcObject;
 import com.cozooo.dlc_manager.client.core.DlcZipUtil;
+import com.cozooo.dlc_manager.core.DlcDcFormatUtil;
+import com.cozooo.dlc_manager.core.DlcDcJsonBridge;
 import com.cozooo.dlc_manager.core.DlcTmpPaths;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
@@ -96,25 +99,19 @@ public class DlcUpdatePackage {
             if (slash > 0) {
                 root = entryName.substring(0, slash);
             }
-            JsonObject obj = null;
+            DcObject obj;
             try (var in = zipFile.getInputStream(entry)) {
                 String text = new String(in.readAllBytes(), StandardCharsets.UTF_8);
-                if (entryName.toLowerCase(Locale.ROOT).endsWith(".dc")) {
-                    String trimmed = text == null ? "" : text.stripLeading();
-                    if (trimmed.startsWith("{")) {
-                        obj = GSON.fromJson(trimmed, JsonObject.class);
-                    } else {
-                        obj = DlcUpdateDcParser.parse(text);
-                    }
-                }
-                if (obj == null) {
-                    obj = GSON.fromJson(text, JsonObject.class);
+                if (DlcDcFormatUtil.isDcName(entryName)) {
+                    obj = DlcUpdateDcParser.parse(text);
+                } else {
+                    obj = DlcDcJsonBridge.fromGsonObject(GSON.fromJson(text, JsonObject.class));
                 }
             }
             if (obj == null) {
                 return null;
             }
-            DlcUpdateManifest manifest = DlcUpdateManifest.fromJsonObject(obj);
+            DlcUpdateManifest manifest = DlcUpdateManifest.fromDcObject(obj);
             return new ManifestInfo(manifest, root);
         } catch (Exception ignored) {
             return null;

@@ -13,7 +13,6 @@ import net.minecraft.client.gui.components.Button;
 import net.minecraft.network.chat.Component;
 
 import java.util.List;
-import java.util.concurrent.CompletableFuture;
 
 public class DlcServerPackApplyScreen extends DlcPageScreen {
     private static final int TIMEOUT_MS = 8000;
@@ -24,14 +23,17 @@ public class DlcServerPackApplyScreen extends DlcPageScreen {
     private final List<String> order;
     private final List<String> uninstallIdentifiers;
     private final List<String> installArchives;
-    private volatile DlcServerPackApplyStatus status;
-    private volatile Component statusText = DlcTextCompat.translatable("dlc_manager.pack.applying");
-    private volatile Component statusDetail;
-    private volatile boolean running;
-    private volatile boolean finished;
-    private volatile boolean canceling;
-    private volatile boolean paused;
-    private volatile boolean pausing;
+    private enum Command { PAUSE, RESUME, CANCEL }
+    private final Object signal = new Object();
+    private volatile Command pending;
+    private volatile int generation;
+    private boolean started;
+    private boolean running;
+    private boolean finished;
+    private boolean canceling;
+    private DlcServerPackApplyStatus status;
+    private Component statusText = DlcTextCompat.translatable("dlc_manager.pack.applying");
+    private Component statusDetail;
     private Button cancelButton;
     private Button backButton;
 
@@ -58,68 +60,90 @@ public class DlcServerPackApplyScreen extends DlcPageScreen {
             .build();
         addRenderableWidget(cancelButton);
         addRenderableWidget(backButton);
-        if (!running && !finished) {
-            startApply();
+        updateButtonState();
+        if (!running && !finished) startApply();
+    }
+
+    @Override public void removed() {
+        synchronized (signal) {
+            generation++;
+            running = false;
+            signal.notifyAll();
         }
+        super.removed();
     }
 
     private void startApply() {
         running = true;
-        CompletableFuture
-            .supplyAsync(() -> {
+        boolean start = !started;
+        started = true;
+        int request = generation;
+        Thread thread = new Thread(() -> {
+            if (start && request == generation) {
+                DlcServerPackApplyStatus first;
                 try {
-                    return DlcServerConnection.startPackApply(entry, TIMEOUT_MS, order, uninstallIdentifiers, installArchives);
+                    first = DlcServerConnection.startPackApply(entry, TIMEOUT_MS, order, uninstallIdentifiers, installArchives);
                 } catch (Exception ignored) {
-                    return null;
+                    first = null;
                 }
-            })
-            .whenComplete((started, throwable) -> {
-                if (started == null) {
-                    finish(false, "start failed");
+                if (first == null) {
+                    Minecraft.getInstance().execute(() -> {
+                        if (request == generation) finish(false, "start failed");
+                    });
                     return;
                 }
-                updateStatus(started);
-                startPolling();
-            });
-    }
-
-    private void startPolling() {
-        Thread thread = new Thread(() -> {
-            while (running) {
+                accept(request, first, null);
+                if (first.finished) return;
+            }
+            while (generation == request) {
+                Command action;
+                synchronized (signal) {
+                    if (pending == null) {
+                        try {
+                            signal.wait(250L);
+                        } catch (InterruptedException ignored) {
+                            return;
+                        }
+                    }
+                    if (generation != request) return;
+                    action = pending;
+                }
                 DlcServerPackApplyStatus next;
                 try {
-                    next = DlcServerConnection.fetchPackApplyStatus(entry, STATUS_TIMEOUT_MS);
+                    next = action == null ? DlcServerConnection.fetchPackApplyStatus(entry, STATUS_TIMEOUT_MS) : switch (action) {
+                        case PAUSE -> DlcServerConnection.pausePackApply(entry, TIMEOUT_MS);
+                        case RESUME -> DlcServerConnection.resumePackApply(entry, TIMEOUT_MS);
+                        case CANCEL -> DlcServerConnection.cancelPackApply(entry, TIMEOUT_MS);
+                    };
                 } catch (Exception ignored) {
                     next = null;
                 }
-                if (next != null) {
-                    updateStatus(next);
-                    if (next.finished) {
-                        finish(next.success, next.error == null ? next.message : next.error);
-                        break;
-                    }
-                }
-                try {
-                    Thread.sleep(250L);
-                } catch (InterruptedException ignored) {
-                    break;
-                }
+                accept(request, next, action);
+                if (next != null && next.finished) return;
             }
         }, "dlc-server-pack-apply-poll");
         thread.setDaemon(true);
         thread.start();
     }
 
-    private void updateStatus(DlcServerPackApplyStatus next) {
-        status = next;
-        paused = next.paused;
-        if (paused) {
-            pausing = false;
+    private void accept(int request, DlcServerPackApplyStatus next, Command action) {
+        synchronized (signal) {
+            if (generation != request) return;
+            if (pending == action) pending = null;
         }
-        String message = next.message;
-        statusText = formatRemoteStatus(message);
-        statusDetail = operationDetailFor(next.detail);
-        Minecraft.getInstance().execute(this::updateButtonState);
+        Minecraft.getInstance().execute(() -> {
+            if (generation != request || finished) return;
+            if (action == Command.CANCEL) canceling = next != null;
+            if (next != null) {
+                status = next;
+                statusDetail = operationDetailFor(next.detail);
+                if (next.finished) {
+                    finish(next.success, next.error == null ? next.message : next.error);
+                    return;
+                }
+            }
+            updateButtonState();
+        });
     }
 
     private Component formatRemoteStatus(String message) {
@@ -130,82 +154,44 @@ public class DlcServerPackApplyScreen extends DlcPageScreen {
     }
 
     private void togglePauseApply() {
-        if (canceling || finished) {
-            return;
-        }
-        if (paused) {
-            paused = false;
-            pausing = false;
-            statusText = DlcTextCompat.translatable("dlc_manager.pack.applying");
-            updateButtonState();
-            CompletableFuture.runAsync(() -> {
-                try {
-                    DlcServerConnection.resumePackApply(entry, TIMEOUT_MS);
-                } catch (Exception ignored) {
-                }
-            });
-            return;
-        }
-        pausing = true;
-        statusText = DlcTextCompat.translatable("dlc_manager.pack.pausing");
-        updateButtonState();
-        CompletableFuture.runAsync(() -> {
-            try {
-                DlcServerConnection.pausePackApply(entry, TIMEOUT_MS);
-            } catch (Exception ignored) {
-            }
-        });
+        if (status == null || canceling || finished || pending != null) return;
+        submit(status.paused ? Command.RESUME : Command.PAUSE);
     }
 
     private void cancelApply() {
-        if (canceling || finished) {
-            return;
-        }
+        if (canceling || finished) return;
         canceling = true;
-        statusText = DlcTextCompat.translatable("dlc_manager.pack.canceling");
+        submit(Command.CANCEL);
+    }
+
+    private void submit(Command action) {
+        synchronized (signal) {
+            pending = action;
+            signal.notifyAll();
+        }
         updateButtonState();
-        CompletableFuture.runAsync(() -> {
-            try {
-                DlcServerConnection.cancelPackApply(entry, TIMEOUT_MS);
-            } catch (Exception ignored) {
-            }
-        });
     }
 
     private void finish(boolean success, String message) {
         running = false;
         finished = true;
-        Minecraft.getInstance().execute(() -> {
-            if (cancelButton != null) {
-                cancelButton.active = false;
-            }
-            if (backButton != null) {
-                backButton.active = false;
-            }
-            manager.finishServerPackApply(success, message);
-            if (success) {
-                manager.showServerRestartPrompt();
-            } else {
-                Minecraft.getInstance().setScreen(manager);
-            }
-        });
+        if (Minecraft.getInstance().screen != this) return;
+        manager.finishServerPackApply(success, message);
+        if (success) manager.showServerRestartPrompt();
+        else Minecraft.getInstance().setScreen(manager);
     }
 
     private void updateButtonState() {
-        if (cancelButton != null) {
-            if (paused) {
-                cancelButton.setMessage(DlcTextCompat.translatable("dlc_manager.pack.continue_install"));
-            } else if (pausing) {
-                cancelButton.setMessage(DlcTextCompat.translatable("dlc_manager.pack.pausing"));
-            } else {
-                cancelButton.setMessage(DlcTextCompat.translatable("dlc_manager.pack.pause_install"));
-            }
-            cancelButton.active = !canceling && !finished;
-        }
-        if (backButton != null) {
-            backButton.setMessage(canceling ? DlcTextCompat.translatable("dlc_manager.pack.canceling") : DlcTextCompat.translatable("dlc_manager.pack.cancel_install"));
-            backButton.active = !canceling && !finished;
-        }
+        boolean paused = status != null && status.paused;
+        boolean pausing = pending == Command.PAUSE;
+        statusText = canceling ? DlcTextCompat.translatable("dlc_manager.pack.canceling")
+            : pausing ? DlcTextCompat.translatable("dlc_manager.pack.pausing")
+            : formatRemoteStatus(status == null || pending == Command.RESUME ? null : status.message);
+        cancelButton.setMessage(DlcTextCompat.translatable(pausing ? "dlc_manager.pack.pausing"
+            : paused ? "dlc_manager.pack.continue_install" : "dlc_manager.pack.pause_install"));
+        cancelButton.active = status != null && pending == null && !canceling && !finished;
+        backButton.setMessage(DlcTextCompat.translatable(canceling ? "dlc_manager.pack.canceling" : "dlc_manager.pack.cancel_install"));
+        backButton.active = !canceling && !finished;
     }
 
     private Component operationDetailFor(String raw) {
@@ -265,11 +251,10 @@ public class DlcServerPackApplyScreen extends DlcPageScreen {
         var body = node(content, "div", "page-dialog");
         live(body, () -> statusText.getString(), "section-title");
         progress(body, () -> status == null ? -1 : status.progress);
-        live(body, () -> status == null || status.progress < 0 ? "" : Math.round(status.progress * 100) + "%", "page-description");
+        live(body, () -> status == null || status.progress < 0 ? "" : Math.round(Math.min(1F, status.progress) * 100) + "%", "page-description");
         live(body, () -> statusDetail == null ? "" : statusDetail.getString(), "page-message");
         mount(footer, backButton).getElement().setAttribute("class", "button danger");
         mount(footer, cancelButton).getElement().setAttribute("class", "button primary");
     }
-    @Override protected void updatePage() { updateButtonState(); }
 
 }

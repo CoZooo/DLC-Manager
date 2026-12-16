@@ -4,13 +4,15 @@ import com.cozooo.dlc_manager.client.remote.DlcRemoteEntry
 import com.cozooo.dlc_manager.client.remote.DlcRemoteLoader
 import java.io.IOException
 import java.nio.file.FileVisitResult
-import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.SimpleFileVisitor
-import java.nio.file.attribute.BasicFileAttributes
 import java.util.EnumMap
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
+import kotlin.io.path.ExperimentalPathApi
+import kotlin.io.path.exists
+import kotlin.io.path.isDirectory
+import kotlin.io.path.name
+import kotlin.io.path.visitFileTree
 
 class DlcScanner {
     fun scan(): MutableMap<DlcType?, MutableList<DlcItem?>?> {
@@ -32,7 +34,7 @@ class DlcScanner {
             val mainTooltips = if (mainDlcRoot == null) emptyMap() else tooltipLoader.loadTooltips(mainDlcRoot)
             val seen = HashSet<Path>()
             for (root in roots) {
-                if (!Files.exists(root) || seen.contains(root)) {
+                if (!root.exists() || seen.contains(root)) {
                     continue
                 }
                 seen.add(root)
@@ -45,6 +47,7 @@ class DlcScanner {
         } finally { DlcFileMatch.endScan() }
     }
 
+    @OptIn(ExperimentalPathApi::class)
     private fun scanRoot(
         grouped: MutableMap<DlcType?, MutableList<DlcItem?>?>,
         root: Path,
@@ -65,85 +68,82 @@ class DlcScanner {
         val remoteMetadata = buildRemoteMetadata(root)
         addCollectionItems(grouped, root, tooltips, detectInstalledState)
         try {
-            Files.walkFileTree(
-                root,
-                object : SimpleFileVisitor<Path>() {
-                    override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
-                        if (dir.normalize().startsWith(root.resolve("downloaded/required").normalize())) return FileVisitResult.SKIP_SUBTREE
-                        if (root == dir) {
-                            return FileVisitResult.CONTINUE
-                        }
-                        if (isUnderInfoDir(dir, infoDir) || isUnderInfoDir(dir, localInfoDir)) {
-                            return FileVisitResult.SKIP_SUBTREE
-                        }
-                        if (isUnderRequiredDir(dir, localRequiredDir)) {
-                            return FileVisitResult.SKIP_SUBTREE
-                        }
-                        if (isUnderRemoteDir(dir, localRemoteDir)) {
-                            return FileVisitResult.SKIP_SUBTREE
-                        }
-                        if (isUnderPresetDir(dir, localPresetDir)) {
-                            return FileVisitResult.SKIP_SUBTREE
-                        }
-                        if (isUnderUpdateDir(dir, localUpdateDir) || isUnderUpdateDir(dir, localTmpDir) || isUnderUpdateDir(dir, localLegacyTmpDir)) {
-                            return FileVisitResult.SKIP_SUBTREE
-                        }
-                        if (collectionSources.contains(dir.normalize())) {
-                            return FileVisitResult.SKIP_SUBTREE
-                        }
-
-                        val relative = root.relativize(dir).toString().replace('\\', '/').removePrefix("downloaded/DLCs/")
-                        val metadata = findTooltip(relative, dir.fileName.toString(), tooltips, remoteMetadata)
-                        val type = if (metadata?.isTypeValid() == true && metadata.getType() == DlcType.TACZ_PACK) DlcType.TACZ_PACK else classifyDirectory(dir)
-                        if (type != null) {
-                            addItem(grouped, root, dir, type, tooltips, remoteMetadata, tooltipLoader, infoDir, detectInstalledState)
-                            return FileVisitResult.SKIP_SUBTREE
-                        }
-                        return FileVisitResult.CONTINUE
+            root.visitFileTree {
+                onPreVisitDirectory { dir, _ ->
+                    if (dir.normalize().startsWith(root.resolve("downloaded/required").normalize())) return@onPreVisitDirectory FileVisitResult.SKIP_SUBTREE
+                    if (root == dir) {
+                        return@onPreVisitDirectory FileVisitResult.CONTINUE
+                    }
+                    if (isUnderInfoDir(dir, infoDir) || isUnderInfoDir(dir, localInfoDir)) {
+                        return@onPreVisitDirectory FileVisitResult.SKIP_SUBTREE
+                    }
+                    if (isUnderRequiredDir(dir, localRequiredDir)) {
+                        return@onPreVisitDirectory FileVisitResult.SKIP_SUBTREE
+                    }
+                    if (isUnderRemoteDir(dir, localRemoteDir)) {
+                        return@onPreVisitDirectory FileVisitResult.SKIP_SUBTREE
+                    }
+                    if (isUnderPresetDir(dir, localPresetDir)) {
+                        return@onPreVisitDirectory FileVisitResult.SKIP_SUBTREE
+                    }
+                    if (isUnderUpdateDir(dir, localUpdateDir) || isUnderUpdateDir(dir, localTmpDir) || isUnderUpdateDir(dir, localLegacyTmpDir)) {
+                        return@onPreVisitDirectory FileVisitResult.SKIP_SUBTREE
+                    }
+                    if (collectionSources.contains(dir.normalize())) {
+                        return@onPreVisitDirectory FileVisitResult.SKIP_SUBTREE
                     }
 
-                    override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
-                        if (isUnderInfoDir(file, infoDir) || isUnderInfoDir(file, localInfoDir)) {
-                            return FileVisitResult.CONTINUE
-                        }
-                        if (isUnderRequiredDir(file, localRequiredDir)) {
-                            return FileVisitResult.CONTINUE
-                        }
-                        if (isUnderRemoteDir(file, localRemoteDir)) {
-                            return FileVisitResult.CONTINUE
-                        }
-                        if (isUnderPresetDir(file, localPresetDir)) {
-                            return FileVisitResult.CONTINUE
-                        }
-                        if (isUnderUpdateDir(file, localUpdateDir) || isUnderUpdateDir(file, localTmpDir) || isUnderUpdateDir(file, localLegacyTmpDir)) {
-                            return FileVisitResult.CONTINUE
-                        }
-                        if (collectionSources.contains(file.normalize())) {
-                            return FileVisitResult.CONTINUE
-                        }
-                        val name = file.fileName.toString()
-                        if (DlcDcFormatUtil.FOLDER_METADATA_FILE_NAME.equals(name, true)) return FileVisitResult.CONTINUE
-                        val relative = root.relativize(file).toString().replace('\\', '/')
-                        val owner = groupedOwners[relative]
-                        if (owner != null && owner != name) {
-                            return FileVisitResult.CONTINUE
-                        }
-                        if (name.endsWith(".jar")) {
-                            addItem(grouped, root, file, DlcType.MOD, tooltips, remoteMetadata, tooltipLoader, infoDir, detectInstalledState)
-                            return FileVisitResult.CONTINUE
-                        }
-                        if (name.endsWith(".zip")) {
-                            val type = classifyZip(file)
-                            addItem(grouped, root, file, type ?: DlcType.UNKNOWN, tooltips, remoteMetadata, tooltipLoader, infoDir, detectInstalledState)
-                            return FileVisitResult.CONTINUE
-                        }
-                        if (tooltips.containsKey(name) || remoteMetadata.contains(name)) {
-                            addItem(grouped, root, file, DlcType.UNKNOWN, tooltips, remoteMetadata, tooltipLoader, infoDir, detectInstalledState)
-                        }
-                        return FileVisitResult.CONTINUE
+                    val relative = root.relativize(dir).toString().replace('\\', '/').removePrefix("downloaded/DLCs/")
+                    val metadata = findTooltip(relative, dir.name, tooltips, remoteMetadata)
+                    val type = if (metadata?.typeValid == true && metadata.type == DlcType.TACZ_PACK) DlcType.TACZ_PACK else classifyDirectory(dir)
+                    if (type != null) {
+                        addItem(grouped, root, dir, type, tooltips, remoteMetadata, tooltipLoader, infoDir, detectInstalledState)
+                        return@onPreVisitDirectory FileVisitResult.SKIP_SUBTREE
                     }
-                },
-            )
+                    FileVisitResult.CONTINUE
+                }
+
+                onVisitFile { file, _ ->
+                    if (isUnderInfoDir(file, infoDir) || isUnderInfoDir(file, localInfoDir)) {
+                        return@onVisitFile FileVisitResult.CONTINUE
+                    }
+                    if (isUnderRequiredDir(file, localRequiredDir)) {
+                        return@onVisitFile FileVisitResult.CONTINUE
+                    }
+                    if (isUnderRemoteDir(file, localRemoteDir)) {
+                        return@onVisitFile FileVisitResult.CONTINUE
+                    }
+                    if (isUnderPresetDir(file, localPresetDir)) {
+                        return@onVisitFile FileVisitResult.CONTINUE
+                    }
+                    if (isUnderUpdateDir(file, localUpdateDir) || isUnderUpdateDir(file, localTmpDir) || isUnderUpdateDir(file, localLegacyTmpDir)) {
+                        return@onVisitFile FileVisitResult.CONTINUE
+                    }
+                    if (collectionSources.contains(file.normalize())) {
+                        return@onVisitFile FileVisitResult.CONTINUE
+                    }
+                    val name = file.name
+                    if (DlcDcFormatUtil.FOLDER_METADATA_FILE_NAME.equals(name, true)) return@onVisitFile FileVisitResult.CONTINUE
+                    val relative = root.relativize(file).toString().replace('\\', '/')
+                    val owner = groupedOwners[relative]
+                    if (owner != null && owner != name) {
+                        return@onVisitFile FileVisitResult.CONTINUE
+                    }
+                    if (name.endsWith(".jar")) {
+                        addItem(grouped, root, file, DlcType.MOD, tooltips, remoteMetadata, tooltipLoader, infoDir, detectInstalledState)
+                        return@onVisitFile FileVisitResult.CONTINUE
+                    }
+                    if (name.endsWith(".zip")) {
+                        val type = classifyZip(file)
+                        addItem(grouped, root, file, type ?: DlcType.UNKNOWN, tooltips, remoteMetadata, tooltipLoader, infoDir, detectInstalledState)
+                        return@onVisitFile FileVisitResult.CONTINUE
+                    }
+                    if (tooltips.containsKey(name) || remoteMetadata.contains(name)) {
+                        addItem(grouped, root, file, DlcType.UNKNOWN, tooltips, remoteMetadata, tooltipLoader, infoDir, detectInstalledState)
+                    }
+                    FileVisitResult.CONTINUE
+                }
+            }
         } catch (_: IOException) {
         }
     }
@@ -156,32 +156,32 @@ class DlcScanner {
     ) {
         val rootId = DlcPathUtil.toGameRelativePath(root).replace('\\', '/')
         for ((name, data) in tooltips) {
-            if (data.getType() != DlcType.COLLECTION || data.getSource().isNullOrBlank()) continue
-            val source = DlcCollectionSource.resolve(root, data.getSource()) ?: continue
+            if (data.type != DlcType.COLLECTION || data.source.isNullOrBlank()) continue
+            val source = DlcCollectionSource.resolve(root, data.source) ?: continue
             val item = DlcItem(
                 "collection:$rootId|$name",
-                data.getIdentifier().takeUnless { it.isNullOrBlank() } ?: name,
+                data.identifier.takeUnless { it.isNullOrBlank() } ?: name,
                 name,
                 DlcType.COLLECTION,
                 source,
                 emptyList<Path>(),
                 null,
                 false,
-                data.getTips(),
-                data.getDisplayName().ifEmpty { mapOf("en_us" to name) },
-                data.getDependencies(),
-                data.getConflicts(),
-                data.AllowEnableByAll(),
-                data.isHidden(),
+                data.tips,
+                data.displayName.ifEmpty { mapOf("en_us" to name) },
+                data.dependencies,
+                data.conflicts,
+                data.allowEnableByAll,
+                data.hidden,
                 false,
-                data.isAlarm(),
+                data.alarm,
             )
-            item.setAlarmTips(data.getAlarmTips())
-            item.setCollectionIncludeIdentifiers(data.getIncludes())
-            item.setCollectionRemoteEntries(data.getRemoteEntries())
-            item.setRedirectUrl(data.getRedirectUrl())
+            item.setAlarmTips(data.alarmTips)
+            item.setCollectionIncludeIdentifiers(data.includes)
+            item.setCollectionRemoteEntries(data.remoteEntries)
+            item.setRedirectUrl(data.redirectUrl)
             item.setDlcRoot(root)
-            item.setMatchMode(data.getMatchMode())
+            item.setMatchMode(data.matchMode)
             if (detectInstalledState) {
                 try {
                     val installed = DlcItemFiles.installed(item)
@@ -231,7 +231,7 @@ class DlcScanner {
         return state.enabled && targets.isNotEmpty() && targets.all { raw ->
             val path = DlcPaths.parsePathLenient(raw) ?: return@all false
             val resolved = if (path.isAbsolute) path else DlcPaths.gameDir().resolve(path)
-            Files.exists(resolved.normalize())
+            resolved.normalize().exists()
         }
     }
 
@@ -293,7 +293,7 @@ class DlcScanner {
         val rootId = DlcPathUtil.toGameRelativePath(root).replace('\\', '/')
         val name = source.fileName.toString()
         val tooltipData = findTooltip(relative, name, tooltips, remoteMetadata)
-        var fileNames = tooltipData?.getFileNames() ?: emptyList()
+        var fileNames = tooltipData?.fileNames ?: emptyList()
         if (fileNames.isNotEmpty() && fileNames.none { it == name }) {
             val merged = ArrayList(fileNames)
             merged.add(0, name)
@@ -302,9 +302,9 @@ class DlcScanner {
         var effectiveType = detectedType
         var typeValid = false
         if (tooltipData != null) {
-            typeValid = tooltipData.isTypeValid()
-            val tooltipType = tooltipData.getType()
-            if (tooltipData.isTypeValid() && tooltipType != null) {
+            typeValid = tooltipData.typeValid
+            val tooltipType = tooltipData.type
+            if (tooltipData.typeValid && tooltipType != null) {
                 effectiveType = tooltipType
             }
         }
@@ -313,26 +313,26 @@ class DlcScanner {
             typeValid = false
         }
         val id = effectiveType.name.lowercase() + ":" + rootId + "|" + relative
-        var identifier = tooltipData?.getIdentifier()
+        var identifier = tooltipData?.identifier
         if (identifier.isNullOrBlank()) {
             identifier = name
         }
-        val appliedTargetRaw = tooltipData?.getAppliedTargetRaw()
-        val configType = tooltipData != null && tooltipData.isConfigType()
+        val appliedTargetRaw = tooltipData?.appliedTargetRaw
+        val configType = tooltipData != null && tooltipData.configType
         if (effectiveType == DlcType.UNKNOWN && appliedTargetRaw.isNullOrBlank()) {
             return
         }
         val enabled = isEnabledInState(id)
-        val tips = tooltipData?.getTips()
-        val hidden = tooltipData != null && tooltipData.isHidden()
-        var displayNames = tooltipData?.getDisplayName()
+        val tips = tooltipData?.tips
+        val hidden = tooltipData != null && tooltipData.hidden
+        var displayNames = tooltipData?.displayName
         if (displayNames.isNullOrEmpty()) {
             displayNames = mapOf("en_us" to name)
         }
-        val dependencies = tooltipData?.getDependencies() ?: emptyList()
-        val conflicts = tooltipData?.getConflicts() ?: emptyList()
-        val alarm = tooltipData != null && tooltipData.isAlarm()
-        val allowEnableByAll = tooltipData == null || tooltipData.AllowEnableByAll()
+        val dependencies = tooltipData?.dependencies ?: emptyList()
+        val conflicts = tooltipData?.conflicts ?: emptyList()
+        val alarm = tooltipData != null && tooltipData.alarm
+        val allowEnableByAll = tooltipData == null || tooltipData.allowEnableByAll
         val sources = ArrayList<Path>()
         if (fileNames.isNotEmpty() && effectiveType == DlcType.UNKNOWN) {
             for (entry in fileNames) {
@@ -349,12 +349,12 @@ class DlcScanner {
             DlcItem(id, identifier, name, effectiveType, source, sources, appliedTargetRaw, enabled, tips, displayNames, dependencies, conflicts, allowEnableByAll, hidden, configType, alarm)
         }
         if (tooltipData != null) {
-            item.setRedirectUrl(tooltipData.getRedirectUrl())
-            item.setAlarmTips(tooltipData.getAlarmTips())
+            item.setRedirectUrl(tooltipData.redirectUrl)
+            item.setAlarmTips(tooltipData.alarmTips)
         }
         item.setDlcRoot(if (root in DlcConfig.getDlcRoots()) root else DlcConfig.getDlcRoot())
         item.setGroupDirectory(remoteMetadata.groupDirectories[relative])
-        item.setMatchMode(tooltipData?.getMatchMode() ?: "hash")
+        item.setMatchMode(tooltipData?.matchMode ?: "hash")
         if (detectInstalledState) {
             try {
                 val installed = DlcItemFiles.installed(item)
@@ -374,8 +374,8 @@ class DlcScanner {
         val sources = HashSet<Path>()
         if (tooltips == null) return sources
         for (data in tooltips.values) {
-            if (data.getType() != DlcType.COLLECTION) continue
-            val source = data.getSource()
+            if (data.type != DlcType.COLLECTION) continue
+            val source = data.source
             if (source.isNullOrBlank()) continue
             val resolved = DlcCollectionSource.resolve(root, source)
             if (resolved != null) sources.add(resolved.normalize())
@@ -392,10 +392,10 @@ class DlcScanner {
             if (primary.isBlank()) {
                 continue
             }
-            if (data.getType() != DlcType.UNKNOWN) {
+            if (data.type != DlcType.UNKNOWN) {
                 continue
             }
-            val fileNames = data.getFileNames()
+            val fileNames = data.fileNames
             if (fileNames.isNullOrEmpty()) {
                 continue
             }
@@ -412,9 +412,9 @@ class DlcScanner {
 
     private fun classifyDirectory(dir: Path): DlcType? {
         val packMeta = dir.resolve("pack.mcmeta")
-        val hasPack = Files.exists(packMeta)
-        val hasAssets = Files.exists(dir.resolve("assets"))
-        val hasData = Files.exists(dir.resolve("data"))
+        val hasPack = packMeta.exists()
+        val hasAssets = dir.resolve("assets").exists()
+        val hasData = dir.resolve("data").exists()
 
         if (hasPack && (hasAssets || hasData)) {
             if (hasAssets && !hasData) {
@@ -457,7 +457,7 @@ class DlcScanner {
     }
 
     private fun buildRemoteMetadata(root: Path?): RemoteMetadataLookup {
-        if (root == null || !Files.isDirectory(root)) {
+        if (root == null || !root.isDirectory()) {
             return RemoteMetadataLookup.empty()
         }
         val entries = DlcRemoteLoader.load(root)
@@ -471,23 +471,23 @@ class DlcScanner {
             if (entry == null) {
                 continue
             }
-            val fileName = entry.getFileNameHint()
+            val fileName = entry.fileNameHint
             if (fileName.isNullOrBlank()) {
                 continue
             }
             val newPath = entry.resolveTargetPath(fileName)
-            val legacy = if (entry.getType() == DlcType.DLC_PACK) root.resolve("pack").resolve(fileName) else entry.getBaseDir()?.resolve(fileName)
-            if (newPath != null && Files.exists(newPath) && legacy != null) lookup.shadowed.add(legacy.toAbsolutePath().normalize())
-            if (entry.getType() == DlcType.DLC_PACK) {
+            val legacy = if (entry.type == DlcType.DLC_PACK) root.resolve("pack").resolve(fileName) else entry.baseDir?.resolve(fileName)
+            if (newPath != null && newPath.exists() && legacy != null) lookup.shadowed.add(legacy.toAbsolutePath().normalize())
+            if (entry.type == DlcType.DLC_PACK) {
                 if (newPath != null) lookup.shadowed.add(newPath.toAbsolutePath().normalize())
                 if (legacy != null) lookup.shadowed.add(legacy.toAbsolutePath().normalize())
                 continue
             }
-            var identifier = entry.getDlcIdentifier()
+            var identifier = entry.dlcIdentifier
             if (identifier.isNullOrBlank()) {
                 identifier = fileName
             }
-            val type = entry.getType() ?: DlcType.MOD
+            val type = entry.type ?: DlcType.MOD
             val data = DlcTooltipLoader.TooltipData(
                 identifier,
                 entry.getTips(),
@@ -495,23 +495,23 @@ class DlcScanner {
                 type,
                 true,
                 true,
-                entry.isConfigType(),
-                entry.isHidden(),
-                entry.isAllowEnableByAll(),
+                entry.isConfigType,
+                entry.isHidden,
+                entry.isAllowEnableByAll,
                 entry.getResolvedDependencyNames(),
                 entry.getConflictNames(),
-                entry.getAppliedTargetRaw(),
-                entry.getRedirectUrl(),
+                entry.appliedTargetRaw,
+                entry.redirectUrl,
                 emptyList(),
                 null,
-                entry.isAlarm(),
+                entry.isAlarm,
+                entry.getAlarmTips(),
+                matchMode = DlcFileMatch.mode(entry.matchMode),
             )
-            data.setAlarmTips(entry.getAlarmTips())
-            data.setMatchMode(entry.getMatchMode())
             if (legacy != null) {
                 val relative = root.toAbsolutePath().normalize().relativize(legacy.toAbsolutePath().normalize()).toString().replace('\\', '/')
                 lookup.byPath[relative] = data
-                entry.getConfigPath()?.parent?.let { lookup.groupDirectories[relative] = it }
+                entry.configPath?.parent?.let { lookup.groupDirectories[relative] = it }
             }
             if (ambiguousFileNames.contains(fileName)) {
                 continue

@@ -6,6 +6,8 @@ import com.google.gson.JsonObject;
 import java.io.IOException;
 import java.nio.file.*;
 import java.util.*;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.Test;
@@ -17,6 +19,59 @@ class DlcSyncTest {
     private final Progress quiet = (phase, file, done, total) -> {};
     private File file(String id, String hash) { return new File(id, 3, hash); }
     private Item item(String key, String hash, boolean state) { return new Item(key, key, file(key, hash), List.of(file("data/" + key, "data")), state); }
+
+    @Test void replacingAnInFlightManifestStopsThePreviousScanAndReleasesItsGuard() throws Exception {
+        var started = new CountDownLatch(1);
+        var stopped = new AtomicBoolean();
+        var adapter = new Fixture(temp.resolve("local")) {
+            @Override public List<Item> manifest() throws IOException {
+                if (started.getCount() == 0) return super.manifest();
+                started.countDown();
+                try {
+                    new CountDownLatch(1).await(10, TimeUnit.SECONDS);
+                    throw new IOException("Previous scan was not interrupted");
+                } catch (InterruptedException interrupted) {
+                    stopped.set(true);
+                    throw new IOException(interrupted);
+                }
+            }
+        };
+        adapter.add("a", "config", "resource", false);
+        try (var endpoint = new DlcSyncEndpoint(adapter)) {
+            DlcSyncClient.checked(endpoint, DlcSyncClient.request("manifest_start"));
+            assertTrue(started.await(5, TimeUnit.SECONDS));
+            assertFalse(DlcSyncClient.checked(endpoint, DlcSyncClient.request("manifest_poll")).get("ready").getAsBoolean());
+            assertEquals("remote/a.dc", DlcSyncClient.manifest(endpoint).get(0).key());
+            assertTrue(stopped.get());
+            var begin = DlcSyncClient.request("begin");
+            begin.addProperty("operation", UUID.randomUUID().toString());
+            DlcSyncClient.checked(endpoint, begin);
+            DlcSyncClient.checked(endpoint, DlcSyncClient.request("rollback"));
+        }
+    }
+
+    @Test void cancelIsRejectedOnceCommitStartsAndRollbackRemainsAvailable() throws Exception {
+        Fixture left = new Fixture(temp.resolve("local")), right = new Fixture(temp.resolve("server"));
+        left.add("a", "new", "new data", true);
+        right.add("a", "old", "old data", false);
+        try (var source = new DlcSyncEndpoint(left); var target = new DlcSyncEndpoint(right)) {
+            var onCommit = new java.util.concurrent.atomic.AtomicReference<DlcSyncClient>();
+            Peer remote = request -> {
+                if ("commit".equals(request.get("action").getAsString())) assertFalse(onCommit.get().cancel());
+                return target.call(request);
+            };
+            var client = new DlcSyncClient(source, remote, target);
+            onCommit.set(client);
+            var result = client.execute(plan(source, target, true), Mode.FILES, true, quiet);
+            assertFalse(result.canceled());
+            assertEquals(1, result.completed());
+            assertFalse(client.cancel());
+            assertTrue(client.canRollback());
+            assertEquals("new data", Files.readString(right.root.resolve("data/a")));
+            client.rollback(source, target);
+            assertEquals("old data", Files.readString(right.root.resolve("data/a")));
+        }
+    }
 
     @Test void resolvesLocalizedNamesAndShowsOneStatusForEachDifference() {
         Item named = new Item("remote/a.dc", "internal-id", file("remote/a.dc", "same"), List.of(file("data/a", "data")), true,
@@ -125,6 +180,20 @@ class DlcSyncTest {
         assertEquals(Direction.PULL, DlcSyncModel.plan(List.of(installed), List.of(first), Direction.PUSH, true, Mode.FILES).get(0).direction());
         Item baseOnly = new Item("0:update/base.zip", "base", file("0:update/base.zip", "base"), List.of(), null, Map.of(), Map.of(), new Update("1.0.0", "1.0.0", "2.0.0", "1.0.0", "server"));
         assertEquals(Set.of(baseOnly.key()), DlcSyncModel.eligibleUpdates(List.of(baseOnly), List.of(installed)));
+    }
+    @Test void updateBranchesCanConvergeWithoutCrossingRootsOrReusingAShadowedPackage() {
+        var installed = update("0:info/version.dc", "1.0.0", "1.0.0", "server");
+        var direct = update("0:update/direct.zip", "1.0.0", "1.2.0", "server");
+        var bridge = update("0:update/bridge.zip", "1.0.0", "1.1.0", "server");
+        var viaBridge = update("0:update/indirect.zip", "1.1.0", "1.2.0", "server");
+        var last = update("0:update/last.zip", "1.2.0", "1.3.0", "server");
+        var other = update("1:update/other.zip", "1.2.0", "1.3.0", "server");
+        var shadow = update(bridge.key(), "1.0.0", "1.1.0", "client");
+        var target = List.of(installed, bridge);
+        assertEquals(Set.of(direct.key(), viaBridge.key(), last.key()),
+            DlcSyncModel.eligibleUpdates(List.of(last, viaBridge, other, direct), target));
+        assertEquals(Set.of(direct.key(), last.key()),
+            DlcSyncModel.eligibleUpdates(List.of(last, viaBridge, other, direct, shadow), target));
     }
     @Test void showsTheStateOptionOnlyForDifferentStatesOfSharedItems() {
         Item enabled = item("remote/a.dc", "same", true), disabled = item("remote/a.dc", "same", false);
