@@ -18,6 +18,7 @@ object DlcConfigClient {
     private val PACK_FUNC_ON = DlcConfigValue.BooleanValue("isPackFuncOn", DlcConfig.DEFAULT_PACK_FUNC_ON, "dlc_manager.config.comment.ui.isPackFuncOn", "dlc_manager.config.ui.isPackFuncOn")
     private val P_BUTTON = DlcConfigValue.BooleanValue("isPButtomShown", DlcConfig.DEFAULT_P_BUTTON_SHOWN, "dlc_manager.config.comment.ui.isPButtomShown", "dlc_manager.config.ui.isPButtomShown")
     private val SHOW_ON_FIRST_RUN = DlcConfigValue.BooleanValue("showOnFirstRun", DlcConfig.DEFAULT_SHOW_ON_FIRST_RUN, "dlc_manager.config.comment.ui.showOnFirstRun", "dlc_manager.config.ui.showOnFirstRun")
+    private val COMPLEMENT_MODE = DlcConfigValue.StringValue("complementMode", DlcConfig.DEFAULT_COMPLEMENT_MODE, "dlc_manager.config.comment.ui.complementMode", "dlc_manager.config.ui.complementMode")
     private val SHOW_DEPENDENCY_REMINDER = DlcConfigValue.BooleanValue("showDependencyReminder", DlcConfig.DEFAULT_SHOW_DEPENDENCY_REMINDER, "dlc_manager.config.comment.ui.showDependencyReminder", "dlc_manager.config.ui.showDependencyReminder")
     private val ALARM_WAITING_TIME = DlcConfigValue.IntegerValue("waitingTime", DlcConfig.DEFAULT_ALARM_WAITING_TIME, 0, 10, "dlc_manager.config.comment.ui.waitingTime", "dlc_manager.config.ui.waitingTime")
     private val API_ENABLED = DlcConfigValue.BooleanValue("apiEnabled", DlcConfig.DEFAULT_API_ENABLED, "dlc_manager.config.comment.ui.apiEnabled", "dlc_manager.config.ui.apiEnabled")
@@ -65,6 +66,7 @@ object DlcConfigClient {
         PACK_FUNC_ON,
         P_BUTTON,
         SHOW_ON_FIRST_RUN,
+        COMPLEMENT_MODE,
         SHOW_DEPENDENCY_REMINDER,
         ALARM_WAITING_TIME,
         NOTICE_DISPLAY_MODE,
@@ -109,16 +111,22 @@ object DlcConfigClient {
         DOWNLOAD_MIRROR_MODE,
     )
 
+    @JvmStatic
     fun getPathConfigs(): List<DlcConfigValue> = PATH_CONFIGS
 
+    @JvmStatic
     fun getUiConfigs(): List<DlcConfigValue> = UI_CONFIGS
 
+    @JvmStatic
     fun getModpackConfigs(): List<DlcConfigValue> = MODPACK_CONFIGS
 
+    @JvmStatic
     fun getServerConfigs(): List<DlcConfigValue> = SERVER_CONFIGS
 
+    @JvmStatic
     fun getDownloadConfigs(): List<DlcConfigValue> = DOWNLOAD_CONFIGS
 
+    @JvmStatic
     fun syncFromConfig() {
         DLC_ROOT.setValueFromString(DlcConfig.getDlcRootRaw())
         TACZ_ROOT.setValueFromString(DlcConfig.getTaczRootRaw())
@@ -134,6 +142,7 @@ object DlcConfigClient {
         PACK_FUNC_ON.booleanValue = DlcConfig.isPackFuncOn()
         P_BUTTON.booleanValue = DlcConfig.isPButtomShown()
         SHOW_ON_FIRST_RUN.booleanValue = DlcConfig.isShowOnFirstRun()
+        COMPLEMENT_MODE.setValueFromString(DlcConfig.getComplementMode())
         SHOW_DEPENDENCY_REMINDER.booleanValue = DlcConfig.isShowDependencyReminder()
         ALARM_WAITING_TIME.integerValue = DlcConfig.getAlarmWaitingTime()
         MODPACK.setValueFromString(DlcConfig.getModpack())
@@ -170,6 +179,7 @@ object DlcConfigClient {
         DOWNLOAD_MIRROR_MODE.setValueFromString(DlcConfig.getDownloadMirrorMode())
     }
 
+    @JvmStatic
     fun applyToConfig() {
         DlcConfig.setDlcRoot(DLC_ROOT.stringValue)
         DlcConfig.setTaczRoot(TACZ_ROOT.stringValue)
@@ -185,6 +195,7 @@ object DlcConfigClient {
         DlcConfig.setPackFuncOn(PACK_FUNC_ON.booleanValue)
         DlcConfig.setPButtomShown(P_BUTTON.booleanValue)
         DlcConfig.setShowOnFirstRun(SHOW_ON_FIRST_RUN.booleanValue)
+        DlcConfig.setComplementMode(COMPLEMENT_MODE.stringValue)
         DlcConfig.setShowDependencyReminder(SHOW_DEPENDENCY_REMINDER.booleanValue)
         DlcConfig.setAlarmWaitingTime(ALARM_WAITING_TIME.integerValue)
         DlcConfig.setModpack(MODPACK.stringValue)

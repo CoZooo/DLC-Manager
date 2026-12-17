@@ -19,6 +19,7 @@ public final class DlcConfigClient {
     private static final DlcConfigValue.BooleanValue PACK_FUNC_ON = new DlcConfigValue.BooleanValue("isPackFuncOn", DlcConfig.DEFAULT_PACK_FUNC_ON, "dlc_manager.config.comment.ui.isPackFuncOn", "dlc_manager.config.ui.isPackFuncOn");
     private static final DlcConfigValue.BooleanValue P_BUTTON = new DlcConfigValue.BooleanValue("isPButtomShown", DlcConfig.DEFAULT_P_BUTTON_SHOWN, "dlc_manager.config.comment.ui.isPButtomShown", "dlc_manager.config.ui.isPButtomShown");
     private static final DlcConfigValue.BooleanValue SHOW_ON_FIRST_RUN = new DlcConfigValue.BooleanValue("showOnFirstRun", DlcConfig.DEFAULT_SHOW_ON_FIRST_RUN, "dlc_manager.config.comment.ui.showOnFirstRun", "dlc_manager.config.ui.showOnFirstRun");
+    private static final DlcConfigValue.StringValue COMPLEMENT_MODE = new DlcConfigValue.StringValue("complementMode", DlcConfig.DEFAULT_COMPLEMENT_MODE, "dlc_manager.config.comment.ui.complementMode", "dlc_manager.config.ui.complementMode");
     private static final DlcConfigValue.BooleanValue SHOW_DEPENDENCY_REMINDER = new DlcConfigValue.BooleanValue("showDependencyReminder", DlcConfig.DEFAULT_SHOW_DEPENDENCY_REMINDER, "dlc_manager.config.comment.ui.showDependencyReminder", "dlc_manager.config.ui.showDependencyReminder");
     private static final DlcConfigValue.IntegerValue ALARM_WAITING_TIME = new DlcConfigValue.IntegerValue("waitingTime", DlcConfig.DEFAULT_ALARM_WAITING_TIME, 0, 10, "dlc_manager.config.comment.ui.waitingTime", "dlc_manager.config.ui.waitingTime");
     private static final DlcConfigValue.BooleanValue API_ENABLED = new DlcConfigValue.BooleanValue("apiEnabled", DlcConfig.DEFAULT_API_ENABLED, "dlc_manager.config.comment.ui.apiEnabled", "dlc_manager.config.ui.apiEnabled");
@@ -71,6 +72,7 @@ public final class DlcConfigClient {
             PACK_FUNC_ON,
             P_BUTTON,
             SHOW_ON_FIRST_RUN,
+            COMPLEMENT_MODE,
             SHOW_DEPENDENCY_REMINDER,
             ALARM_WAITING_TIME,
             NOTICE_DISPLAY_MODE,
@@ -153,6 +155,7 @@ public final class DlcConfigClient {
         PACK_FUNC_ON.setBooleanValue(DlcConfig.isPackFuncOn());
         P_BUTTON.setBooleanValue(DlcConfig.isPButtomShown());
         SHOW_ON_FIRST_RUN.setBooleanValue(DlcConfig.isShowOnFirstRun());
+        COMPLEMENT_MODE.setValueFromString(DlcConfig.getComplementMode());
         SHOW_DEPENDENCY_REMINDER.setBooleanValue(DlcConfig.isShowDependencyReminder());
         ALARM_WAITING_TIME.setIntegerValue(DlcConfig.getAlarmWaitingTime());
         MODPACK.setValueFromString(DlcConfig.getModpack());
@@ -204,6 +207,7 @@ public final class DlcConfigClient {
         DlcConfig.setPackFuncOn(PACK_FUNC_ON.getBooleanValue());
         DlcConfig.setPButtomShown(P_BUTTON.getBooleanValue());
         DlcConfig.setShowOnFirstRun(SHOW_ON_FIRST_RUN.getBooleanValue());
+        DlcConfig.setComplementMode(COMPLEMENT_MODE.getStringValue());
         DlcConfig.setShowDependencyReminder(SHOW_DEPENDENCY_REMINDER.getBooleanValue());
         DlcConfig.setAlarmWaitingTime(ALARM_WAITING_TIME.getIntegerValue());
         DlcConfig.setModpack(MODPACK.getStringValue());

@@ -69,7 +69,7 @@ public class DlcRemoteDownloadScreen extends DlcRemotePageScreen {
     }
 
     private void initControls() {
-        if (missing.isEmpty()) {
+        if (missing.isEmpty() || (DlcRemoteMarker.PART_DLC.equals(partMarkerKey) && !DlcConfig.isComplementPageEnabled())) {
             Minecraft.getInstance().setScreen(parent);
             return;
         }
@@ -382,7 +382,14 @@ public class DlcRemoteDownloadScreen extends DlcRemotePageScreen {
         return targets;
     }
 
+    private boolean shouldPersistSkipMarker() {
+        return !DlcRemoteMarker.PART_DLC.equals(partMarkerKey) || DlcConfig.isComplementSkipPersisted();
+    }
+
     private void writeSkipMarker() {
+        if (!shouldPersistSkipMarker()) {
+            return;
+        }
         Path dlcRoot = firstDlcRoot();
         if (dlcRoot == null) {
             return;
@@ -391,6 +398,9 @@ public class DlcRemoteDownloadScreen extends DlcRemotePageScreen {
     }
 
     private void clearSkipMarker() {
+        if (!shouldPersistSkipMarker()) {
+            return;
+        }
         Path dlcRoot = firstDlcRoot();
         if (dlcRoot == null) {
             return;
@@ -477,6 +487,10 @@ public class DlcRemoteDownloadScreen extends DlcRemotePageScreen {
     private boolean controlsReady;
     private int pageRevision;
     @Override protected void buildPage() {
+        if (missing.isEmpty() || (DlcRemoteMarker.PART_DLC.equals(partMarkerKey) && !DlcConfig.isComplementPageEnabled())) {
+            Minecraft.getInstance().setScreen(pageParent);
+            return;
+        }
         if (!controlsReady) { controlsReady = true; initControls(); }
         pageRevision = java.util.Objects.hash((previewQueue.isEmpty() ? missing : previewQueue), downloading, detecting);
         sourceButtons.clear();

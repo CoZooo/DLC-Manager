@@ -52,6 +52,10 @@ public class DlcConfig {
     public static final String DEFAULT_TITLE_UPDATE_ANCHOR = "auto";
     public static final int DEFAULT_TITLE_UPDATE_OFFSET_X = 0;
     public static final int DEFAULT_TITLE_UPDATE_OFFSET_Y = 0;
+    public static final String COMPLEMENT_MODE_SEPARATE = "separate";
+    public static final String COMPLEMENT_MODE_INLINE = "inline";
+    public static final String COMPLEMENT_MODE_UNIFIED = "unified";
+    public static final String DEFAULT_COMPLEMENT_MODE = COMPLEMENT_MODE_SEPARATE;
     public static final String DEFAULT_NOTICE_DISPLAY_MODE = "manager_button";
     public static final String DEFAULT_NOTICE_BUTTON_ANCHOR = "bottom_right";
     public static final int DEFAULT_NOTICE_BUTTON_OFFSET_X = 0;
@@ -110,6 +114,7 @@ public class DlcConfig {
     private static String titleUpdateAnchor = DEFAULT_TITLE_UPDATE_ANCHOR;
     private static int titleUpdateOffsetX = DEFAULT_TITLE_UPDATE_OFFSET_X;
     private static int titleUpdateOffsetY = DEFAULT_TITLE_UPDATE_OFFSET_Y;
+    private static String complementMode = DEFAULT_COMPLEMENT_MODE;
     private static String noticeDisplayMode = DEFAULT_NOTICE_DISPLAY_MODE;
     private static String noticeButtonAnchor = DEFAULT_NOTICE_BUTTON_ANCHOR;
     private static int noticeButtonOffsetX = DEFAULT_NOTICE_BUTTON_OFFSET_X;
@@ -420,6 +425,38 @@ public class DlcConfig {
 
     public static int getTitleUpdateOffsetY() {
         return titleUpdateOffsetY;
+    }
+
+    public static String getComplementMode() {
+        return complementMode == null || complementMode.isBlank() ? DEFAULT_COMPLEMENT_MODE : complementMode;
+    }
+
+    public static boolean isComplementModeSeparate() {
+        return COMPLEMENT_MODE_SEPARATE.equalsIgnoreCase(getComplementMode());
+    }
+
+    public static boolean isComplementModeInline() {
+        return COMPLEMENT_MODE_INLINE.equalsIgnoreCase(getComplementMode());
+    }
+
+    public static boolean isComplementModeUnified() {
+        return COMPLEMENT_MODE_UNIFIED.equalsIgnoreCase(getComplementMode());
+    }
+
+    public static boolean isComplementPageEnabled() {
+        return !isComplementModeInline();
+    }
+
+    public static boolean isComplementAutoPromptEnabled() {
+        return isComplementModeSeparate();
+    }
+
+    public static boolean isComplementSkipPersisted() {
+        return isComplementModeSeparate();
+    }
+
+    public static boolean isComplementInlineListEnabled() {
+        return isComplementModeInline() || isComplementModeUnified();
     }
 
     public static String getNoticeDisplayMode() {
@@ -772,6 +809,10 @@ public class DlcConfig {
         titleUpdateOffsetY = value;
     }
 
+    public static void setComplementMode(String value) {
+        complementMode = normalizeComplementMode(value);
+    }
+
     public static void setNoticeDisplayMode(String value) {
         noticeDisplayMode = normalizeNoticeDisplayMode(value);
     }
@@ -912,6 +953,7 @@ public class DlcConfig {
         titleUpdateAnchor = DEFAULT_TITLE_UPDATE_ANCHOR;
         titleUpdateOffsetX = DEFAULT_TITLE_UPDATE_OFFSET_X;
         titleUpdateOffsetY = DEFAULT_TITLE_UPDATE_OFFSET_Y;
+        complementMode = DEFAULT_COMPLEMENT_MODE;
         noticeDisplayMode = DEFAULT_NOTICE_DISPLAY_MODE;
         noticeButtonAnchor = DEFAULT_NOTICE_BUTTON_ANCHOR;
         noticeButtonOffsetX = DEFAULT_NOTICE_BUTTON_OFFSET_X;
@@ -1097,6 +1139,7 @@ public class DlcConfig {
         obj.put("titleUpdateAnchor", titleUpdateAnchor);
         obj.put("titleUpdateOffsetX", titleUpdateOffsetX);
         obj.put("titleUpdateOffsetY", titleUpdateOffsetY);
+        obj.put("complementMode", getComplementMode());
         obj.put("noticeDisplayMode", noticeDisplayMode);
         obj.put("noticeButtonAnchor", noticeButtonAnchor);
         obj.put("noticeButtonOffsetX", noticeButtonOffsetX);
@@ -1197,6 +1240,7 @@ public class DlcConfig {
         map.put("titleUpdateAnchor", value -> titleUpdateAnchor = asString(value, DEFAULT_TITLE_UPDATE_ANCHOR));
         map.put("titleUpdateOffsetX", value -> titleUpdateOffsetX = asInt(value, DEFAULT_TITLE_UPDATE_OFFSET_X));
         map.put("titleUpdateOffsetY", value -> titleUpdateOffsetY = asInt(value, DEFAULT_TITLE_UPDATE_OFFSET_Y));
+        map.put("complementMode", value -> complementMode = normalizeComplementMode(asString(value, DEFAULT_COMPLEMENT_MODE)));
         map.put("noticeDisplayMode", value -> noticeDisplayMode = normalizeNoticeDisplayMode(asString(value, DEFAULT_NOTICE_DISPLAY_MODE)));
         map.put("noticeButtonAnchor", value -> noticeButtonAnchor = asString(value, DEFAULT_NOTICE_BUTTON_ANCHOR));
         map.put("noticeButtonOffsetX", value -> noticeButtonOffsetX = Math.max(-MAX_NOTICE_OFFSET, Math.min(MAX_NOTICE_OFFSET, asInt(value, DEFAULT_NOTICE_BUTTON_OFFSET_X))));
@@ -1316,6 +1360,19 @@ public class DlcConfig {
             return fallback;
         }
         return value;
+    }
+
+    public static String normalizeComplementMode(String value) {
+        if (value == null || value.isBlank()) {
+            return DEFAULT_COMPLEMENT_MODE;
+        }
+        String normalized = value.trim().toLowerCase(Locale.ROOT).replace(' ', '_').replace('-', '_');
+        return switch (normalized) {
+            case COMPLEMENT_MODE_SEPARATE -> COMPLEMENT_MODE_SEPARATE;
+            case COMPLEMENT_MODE_INLINE -> COMPLEMENT_MODE_INLINE;
+            case COMPLEMENT_MODE_UNIFIED -> COMPLEMENT_MODE_UNIFIED;
+            default -> DEFAULT_COMPLEMENT_MODE;
+        };
     }
 
     private static String normalizeNoticeDisplayMode(String value) {

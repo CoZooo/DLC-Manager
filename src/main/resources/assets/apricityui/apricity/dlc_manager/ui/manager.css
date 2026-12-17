@@ -81,6 +81,15 @@ html, body { display: block; width: 100%; height: 100%; margin: 0; overflow: hid
 .button.toggle { min-width: 78px; min-height: 28px; padding: 5px 10px; font-size: 11px; border-radius: 14px; color: var(--muted); }
 .button.toggle.on { border-color: #35564a; color: var(--accent); background: #203831; }
 .button.toggle.on:hover { background: #2b4b3f; }
+.button.toggle.download { border-color: #3a566b; color: #9fd0f5; background: #1c2c3a; }
+.button.toggle.download:hover { background: #253b4d; border-color: #547b99; }
+.button.toggle.downloading { border-color: #614042; color: #ed9b9b; background: #2d1f23; }
+.button.toggle.downloading:hover { background: #3e292f; }
+.inline-download-progress { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.inline-download-percent { display: block; min-width: 36px; text-align: right; color: var(--muted); font-size: 11px; }
+.inline-download-progress .progress-track { display: block; width: 88px; height: 5px; background: #27323e; border-radius: 3px; overflow: hidden; flex-shrink: 0; }
+.inline-download-progress .progress-fill { display: block; height: 5px; width: 0%; background: var(--accent); transition: width 160ms; }
+.inline-download-error { display: block; padding: 2px 6px; border-radius: 4px; background: #3b2024; color: #ed9b9b; font-size: 10px; white-space: nowrap; flex-shrink: 0; }
 .dlc-row .item-name { color: var(--ink); }
 .redirect-row .item-name { color: var(--accent); }
 .empty-state { display: block; padding: 64px 24px; color: var(--muted); text-align: center; }
@@ -116,4 +125,7 @@ html, body { display: block; width: 100%; height: 100%; margin: 0; overflow: hid
 
 @media (max-width: 760px), (max-height: 520px) {
     .dlc-manager-ui { --back-left: 16px; --back-top: 12px; --header-height: 64px; }
+}
+@media (max-width: 760px) {
+    .inline-download-progress .progress-track { width: 60px; }
 }

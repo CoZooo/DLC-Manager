@@ -4,8 +4,10 @@ import com.cozooo.dlc_manager.platform.DlcTextCompat
 import com.cozooo.dlc_manager.client.notice.DlcNoticeConfig
 import com.cozooo.dlc_manager.client.notice.DlcNoticeManager
 import com.cozooo.dlc_manager.client.preset.DlcPresetRuntimeState
+import com.cozooo.dlc_manager.client.remote.DlcInlineRemoteDownloader
 import com.cozooo.dlc_manager.client.remote.DlcRedirectEntry
 import com.cozooo.dlc_manager.client.remote.DlcRedirectLoader
+import com.cozooo.dlc_manager.client.remote.DlcRemoteEntry
 import com.cozooo.dlc_manager.client.remote.DlcRemoteManager
 import com.cozooo.dlc_manager.client.required.DlcRequiredRuntimeState
 import com.cozooo.dlc_manager.client.required.DlcRequiredRuntime
@@ -41,7 +43,9 @@ import net.minecraft.client.gui.screens.TitleScreen
 import net.minecraft.network.chat.Component
 import net.minecraft.server.packs.repository.PackRepository
 import java.nio.file.Path
+import java.util.EnumMap
 import java.util.concurrent.CompletableFuture
+import java.util.function.Function
 import com.sighs.apricityui.init.Document
 import com.sighs.apricityui.init.Element
 import kotlin.io.path.copyTo
@@ -51,11 +55,15 @@ class DlcManagerScreen(private val parent: Screen?) : DlcManagerPageScreen(DlcUi
     private val rows: MutableList<DlcListRow> = ArrayList()
     private val items: MutableList<DlcItem> = ArrayList()
     private val allItems: MutableList<DlcItem> = ArrayList()
+    private val remoteEntries: MutableList<DlcRemoteEntry> = ArrayList()
+    private val allRemoteEntries: MutableList<DlcRemoteEntry> = ArrayList()
+    private val inlineDownloadBindings: MutableList<Runnable> = ArrayList()
     private var applyMode = DlcApplyMode.RESTART_ONLY
     private var hasModItems = false
     private var hasModChanges = false
     private var userSelectedDlcApplyMode = false
     private var noticeChecked = false
+    private var hasMissingRemoteEntries = false
     private var activeFilter: DlcType? = null
     private val hasTaczMod = DlcPlatformServices.isModLoaded("tacz")
     private val presetSnapshot: MutableSet<String> = LinkedHashSet()
@@ -64,18 +72,27 @@ class DlcManagerScreen(private val parent: Screen?) : DlcManagerPageScreen(DlcUi
     private var backButton: DlcUiButton? = null
     private var enableAllButton: DlcUiButton? = null
     private var disableAllButton: DlcUiButton? = null
+    private var sidebarCompleteButton: DlcUiButton? = null
     private var pendingScrollRestore = false
     private var savedScrollOffset = 0.0
     private var savedScrollFilter: DlcType? = null
+    private var observedInlineDownloadRevision = 0L
 
+    private class DisplayEntry(
+        val item: DlcItem? = null,
+        val remote: DlcRemoteEntry? = null,
+    )
 
     private fun canShowServerButton(): Boolean = DlcConfig.isServerSupportOn()
 
     private fun rebuildRows() {
+        observedInlineDownloadRevision = DlcInlineRemoteDownloader.getCompletionRevision()
         invalidateSearchEntries()
         rows.clear()
         items.clear()
         allItems.clear()
+        remoteEntries.clear()
+        allRemoteEntries.clear()
         hasModItems = false
         hasModChanges = false
         userSelectedDlcApplyMode = false
@@ -90,6 +107,15 @@ class DlcManagerScreen(private val parent: Screen?) : DlcManagerPageScreen(DlcUi
         val grouped = DlcScanner().scan()
         val folders = DlcFolderMetadata(DlcConfig.getDlcRoots(), DlcPaths.gameDir())
         val enabledById: MutableMap<String?, Boolean> = HashMap()
+        val collectionIncludedIds = LinkedHashSet<String>()
+        for (collection in grouped[DlcType.COLLECTION].orEmpty()) {
+            if (collection == null) continue
+            for (includedId in collection.getCollectionIncludeIdentifiers()) {
+                if (!includedId.isNullOrBlank()) {
+                    collectionIncludedIds.add(includedId)
+                }
+            }
+        }
         for (type in DlcType.values()) {
             if (type == DlcType.TACZ_PACK && !hasTaczMod) {
                 continue
@@ -108,32 +134,76 @@ class DlcManagerScreen(private val parent: Screen?) : DlcManagerPageScreen(DlcUi
                 DlcRuntimeState.getOverride(item.getId())?.let { item.setEnabled(it) }
                 allItems.add(item)
             }
+        }
+
+        val allMissing = DlcRemoteManager.collectMissing()
+        hasMissingRemoteEntries = allMissing.isNotEmpty()
+        val missingByType = EnumMap<DlcType, MutableList<DlcRemoteEntry>>(DlcType::class.java)
+        if (DlcConfig.isComplementInlineListEnabled()) {
+            for (remote in allMissing) {
+                if (remote.isHidden) continue
+                val effectiveType = remote.type ?: DlcType.MOD
+                if (effectiveType == DlcType.DLC_PACK || (effectiveType == DlcType.TACZ_PACK && !hasTaczMod)) {
+                    continue
+                }
+                if (effectiveType == DlcType.UNKNOWN && remote.appliedTargetRaw.isNullOrBlank()) {
+                    continue
+                }
+                val identifier = remote.dlcIdentifier
+                if (!identifier.isNullOrBlank() && identifier in collectionIncludedIds) {
+                    continue
+                }
+                missingByType.getOrPut(effectiveType) { ArrayList() }.add(remote)
+                allRemoteEntries.add(remote)
+            }
+        }
+
+        for (type in DlcType.values()) {
+            if (type == DlcType.DLC_PACK || (type == DlcType.TACZ_PACK && !hasTaczMod)) {
+                continue
+            }
             if (activeFilter != null && type != activeFilter) {
                 continue
             }
-            val visibleItems = typeItems.filter { !it.isHidden() && !it.isIncludedHidden() }
-            if (visibleItems.isEmpty()) {
+            val visibleItems = grouped[type].orEmpty().filterNotNull().filter { !it.isHidden() && !it.isIncludedHidden() }
+            val visibleRemotes = missingByType[type].orEmpty()
+            if (visibleItems.isEmpty() && visibleRemotes.isEmpty()) {
                 continue
             }
             if (activeFilter == null) {
                 rows.add(DlcListRow.GroupHeader(type))
             }
-            val byPath = folders.group(visibleItems, DlcPlatformServices.languageCode())
+            val combined = ArrayList<DisplayEntry>(visibleItems.size + visibleRemotes.size)
+            for (item in visibleItems) combined.add(DisplayEntry(item = item))
+            for (remote in visibleRemotes) combined.add(DisplayEntry(remote = remote))
+            val byPath = folders.groupBy(
+                combined,
+                Function { displayEntrySourcePath(it) },
+                Function { displayEntryGroupDir(it) },
+                DlcPlatformServices.languageCode(),
+            )
             val hasSubDir = byPath.any { !it.isRoot() }
             var firstPathHeader = true
             for (group in byPath) {
+                val groupLocalItems = group.items.mapNotNull { it.item }
+                val groupRemoteEntries = group.items.mapNotNull { it.remote }
                 if (!group.isRoot() || hasSubDir) {
                     val label = if (group.isRoot()) translate("dlc_manager.group.root") else group.label
-                    rows.add(DlcListRow.PathHeader(label, group.items, group.isRoot(), firstPathHeader, group.key))
+                    rows.add(DlcListRow.PathHeader(label, groupLocalItems, group.isRoot(), firstPathHeader, group.key, type, groupRemoteEntries))
                     firstPathHeader = false
                 }
-                for (item in group.items) {
-                    val enabled = enabledById[item.getId()] ?: item.isEnabled()
-                    DlcRuntimeState.ensureBaseline(item.getId(), enabled)
-                    DlcRuntimeState.getOverride(item.getId())?.let { item.setEnabled(it) }
-                    item.setDirty(isItemModified(item))
-                    rows.add(DlcListRow.Item(item))
-                    items.add(item)
+                for (displayEntry in group.items) {
+                    displayEntry.item?.let { item ->
+                        val enabled = enabledById[item.getId()] ?: item.isEnabled()
+                        DlcRuntimeState.ensureBaseline(item.getId(), enabled)
+                        DlcRuntimeState.getOverride(item.getId())?.let { item.setEnabled(it) }
+                        item.setDirty(isItemModified(item))
+                        rows.add(DlcListRow.Item(item))
+                        items.add(item)
+                    } ?: displayEntry.remote?.let { remote ->
+                        rows.add(DlcListRow.RemoteItem(remote))
+                        remoteEntries.add(remote)
+                    }
                 }
             }
         }
@@ -142,6 +212,12 @@ class DlcManagerScreen(private val parent: Screen?) : DlcManagerPageScreen(DlcUi
         hasModChanges = computeModReloadChanges()
         updateHeaderButtonsState()
     }
+
+    private fun displayEntrySourcePath(entry: DisplayEntry): Path? =
+        entry.item?.getSourcePath() ?: entry.remote?.let { it.configPath ?: it.baseDir }
+
+    private fun displayEntryGroupDir(entry: DisplayEntry): Path? =
+        entry.item?.getGroupDirectory() ?: entry.remote?.let { it.configPath?.parent ?: it.baseDir }
 
     private fun appendRedirectRows() {
         val redirectEntries: MutableList<DlcRedirectEntry> = ArrayList()
@@ -860,34 +936,10 @@ class DlcManagerScreen(private val parent: Screen?) : DlcManagerPageScreen(DlcUi
 
     override fun bindDocument(document: Document) {
         bindManagerLayout(document, translate("dlc_manager.title"))
-        val tools = document.getElementById("manager-tools")
-        clearUiContent(tools)
-        if (DlcConfig.isUpdateManagerOn() && !DlcConfig.isUButtomShown())
-            button(document, tools, translate("dlc_manager.update.manager")) { open { DlcUpdateClient.openUpdateManager(this) } }
-        if (DlcConfig.isNoticeDisplayModeManagerButton() && hasNoticeContent())
-            button(document, tools, translate("dlc_manager.notice")) { open { DlcNoticeManager.forceShow(this) } }
-        if (DlcConfig.isPresetFuncOn())
-            button(document, tools, translate("dlc_manager.preset.manager")) { open { Minecraft.getInstance().setScreen(DlcPresetManagerScreen(this)) } }
-        if (DlcConfig.isPackFuncOn() && !DlcConfig.isPButtomShown())
-            button(document, tools, translate("dlc_manager.pack.manager")) { open { Minecraft.getInstance().setScreen(DlcPackManagerScreen(this)) } }
-        if (canShowServerButton())
-            button(document, tools, translate("dlc_manager.server.manage")) { open { Minecraft.getInstance().setScreen(DlcServerListScreen(this)) } }
+        renderSidebarTools(document)
         val context = document.getElementById("manager-context")
         clearUiContent(context)
-        if (DlcConfig.isConfigButtonShown())
-            button(document, tools, translate("dlc_manager.config")) { open { Minecraft.getInstance().setScreen(DlcConfigScreen(this)) } }
-
-        for (tool in tools.children) tool.setAttribute("class", "button nav-button")
-        adjustSidebarWidth(document)
-        val batch = document.getElementById("batch-actions")
-        clearUiContent(batch)
-        if (DlcRemoteManager.hasMissing())
-            button(document, batch, translate("dlc_manager.remote.complete")) { open {
-                val missing = DlcRemoteManager.collectMissing()
-                if (missing.isNotEmpty()) Minecraft.getInstance().setScreen(DlcRemoteDownloadScreen(this, missing))
-            } }
-        enableAllButton = if (DlcConfig.isEnableAllButtonShown()) button(document, batch, "") { handleBatchToggle(true) } else null
-        disableAllButton = button(document, batch, "") { handleBatchToggle(false) }
+        renderBatchActions(document)
         val footer = document.getElementById("manager-actions")
         clearUiContent(footer)
         clearUiContent(document.getElementById("manager-mode"))
@@ -903,6 +955,50 @@ class DlcManagerScreen(private val parent: Screen?) : DlcManagerPageScreen(DlcUi
         if (searchQuery.isNotBlank()) onManagerSearch(document, searchQuery)
     }
 
+    private fun renderSidebarTools(document: Document) {
+        val tools = document.getElementById("manager-tools")
+        clearUiContent(tools)
+        sidebarCompleteButton = null
+        if (DlcConfig.isUpdateManagerOn() && !DlcConfig.isUButtomShown())
+            button(document, tools, translate("dlc_manager.update.manager")) { open { DlcUpdateClient.openUpdateManager(this) } }
+        if (DlcConfig.isNoticeDisplayModeManagerButton() && hasNoticeContent())
+            button(document, tools, translate("dlc_manager.notice")) { open { DlcNoticeManager.forceShow(this) } }
+        if (DlcConfig.isPresetFuncOn())
+            button(document, tools, translate("dlc_manager.preset.manager")) { open { Minecraft.getInstance().setScreen(DlcPresetManagerScreen(this)) } }
+        if (DlcConfig.isPackFuncOn() && !DlcConfig.isPButtomShown())
+            button(document, tools, translate("dlc_manager.pack.manager")) { open { Minecraft.getInstance().setScreen(DlcPackManagerScreen(this)) } }
+        if (canShowServerButton())
+            button(document, tools, translate("dlc_manager.server.manage")) { open { Minecraft.getInstance().setScreen(DlcServerListScreen(this)) } }
+        if (DlcConfig.isComplementModeUnified() && hasMissingRemoteEntries) {
+            sidebarCompleteButton = button(document, tools, translate("dlc_manager.remote.complete")) { openRemoteCompletionPage() }
+        }
+        if (DlcConfig.isConfigButtonShown())
+            button(document, tools, translate("dlc_manager.config")) { open { Minecraft.getInstance().setScreen(DlcConfigScreen(this)) } }
+        for (tool in tools.children) tool.setAttribute("class", "button nav-button")
+        adjustSidebarWidth(document)
+        sidebarCompleteButton?.setEnabled(!DlcInlineRemoteDownloader.hasActiveDownloads())
+    }
+
+    private fun renderBatchActions(document: Document) {
+        val batch = document.getElementById("batch-actions")
+        clearUiContent(batch)
+        if (DlcConfig.isComplementModeSeparate() && hasMissingRemoteEntries) {
+            button(document, batch, translate("dlc_manager.remote.complete")) { openRemoteCompletionPage() }
+        }
+        enableAllButton = if (DlcConfig.isEnableAllButtonShown()) button(document, batch, "") { handleBatchToggle(true) } else null
+        disableAllButton = button(document, batch, "") { handleBatchToggle(false) }
+    }
+
+    private fun openRemoteCompletionPage() {
+        if (DlcConfig.isComplementModeUnified() && DlcInlineRemoteDownloader.hasActiveDownloads()) {
+            return
+        }
+        open {
+            val missing = DlcRemoteManager.collectMissing()
+            if (missing.isNotEmpty()) Minecraft.getInstance().setScreen(DlcRemoteDownloadScreen(this, missing))
+        }
+    }
+
     private fun hasNoticeContent(): Boolean {
         val notice = DlcNoticeConfig.load()
         return notice.isNoticeEnabled() && notice.hasContent(DlcPlatformServices.languageCode())
@@ -910,15 +1006,21 @@ class DlcManagerScreen(private val parent: Screen?) : DlcManagerPageScreen(DlcUi
 
     private var searchMatches = emptySet<String>()
     override fun onManagerSearch(document: Document, query: String?) {
+        onManagerSearch(document, query, true)
+    }
+
+    private fun onManagerSearch(document: Document, query: String?, resetScroll: Boolean) {
         searchQuery = query.orEmpty()
         searchMatches = emptySet()
-        savedScrollOffset = 0.0
+        if (resetScroll) savedScrollOffset = 0.0
         val list = document.getElementById("manager-list")
-        list.setScrollTop(0.0); list.getStyle().setProperty("pointer-events", "none"); list.setAttribute("aria-busy", "true")
+        if (resetScroll) list.setScrollTop(0.0)
+        list.getStyle().setProperty("pointer-events", "none"); list.setAttribute("aria-busy", "true")
         searchClearButton?.setEnabled(searchQuery.isNotBlank())
         val apply: (Set<String>) -> Unit = { matches ->
             searchMatches = matches; list.getStyle().removeProperty("pointer-events"); list.removeAttribute("aria-busy")
             renderRows(document); updateHeaderButtonsState()
+            if (!resetScroll) restoreListScroll()
         }
         if (searchQuery.isBlank()) {
             filterAsync("", emptyList(), apply)
@@ -929,6 +1031,9 @@ class DlcManagerScreen(private val parent: Screen?) : DlcManagerPageScreen(DlcUi
             buildList {
                 for (item in allItems) {
                     add(DlcUiAsyncSearch.Entry("item:" + item.getId(), plain(DlcDisplayNameUtil.resolveDisplayName(item)), item.getIdentifier(), item.getSourcePath()?.toString()))
+                }
+                for (remote in allRemoteEntries) {
+                    add(DlcUiAsyncSearch.Entry("remote:" + DlcInlineRemoteDownloader.keyFor(remote), plain(remote.resolveDisplayName()), remote.dlcIdentifier, remote.fileNameHint))
                 }
                 for (row in rows.filterIsInstance<DlcListRow.RedirectItem>()) row.entry?.let { redirect ->
                     val label = plain(redirect.resolveDisplayName(language))
@@ -942,15 +1047,20 @@ class DlcManagerScreen(private val parent: Screen?) : DlcManagerPageScreen(DlcUi
     }
     private fun redirectSearchKey(redirect: DlcRedirectEntry): String = "redirect:" + plain(redirect.resolveDisplayName(DlcPlatformServices.languageCode())) + "\n" + redirect.getRedirectUrl()
     private fun matchesItem(item: DlcItem): Boolean = searchQuery.isBlank() || "item:" + item.getId() in searchMatches
+    private fun matchesRemote(remote: DlcRemoteEntry?): Boolean = remote != null && (searchQuery.isBlank() || "remote:" + DlcInlineRemoteDownloader.keyFor(remote) in searchMatches)
     private fun matchesRedirect(redirect: DlcRedirectEntry?): Boolean = redirect != null && (searchQuery.isBlank() || redirectSearchKey(redirect) in searchMatches)
 
     private fun matchesRow(row: DlcListRow): Boolean = when (row) {
         is DlcListRow.Item -> row.item?.let { matchesItem(it) } ?: false
-        is DlcListRow.PathHeader -> row.items.orEmpty().any { matchesItem(it) }
-        is DlcListRow.GroupHeader -> items.any { it.getType() == row.groupType && matchesItem(it) }
+        is DlcListRow.RemoteItem -> matchesRemote(row.entry)
+        is DlcListRow.PathHeader -> row.items.orEmpty().any { matchesItem(it) } || row.remoteEntries.any { matchesRemote(it) }
+        is DlcListRow.GroupHeader -> items.any { it.getType() == row.groupType && matchesItem(it) } ||
+            remoteEntries.any { effectiveRemoteType(it) == row.groupType && matchesRemote(it) }
         is DlcListRow.RedirectItem -> matchesRedirect(row.entry)
         is DlcListRow.RedirectHeader -> rows.filterIsInstance<DlcListRow.RedirectItem>().any { matchesRedirect(it.entry) }
     }
+
+    private fun effectiveRemoteType(remote: DlcRemoteEntry?): DlcType = remote?.type ?: DlcType.MOD
 
     private fun updatePendingStatus(document: Document) {
         val count = allItems.count { DlcRuntimeState.isBaselineDifferent(it.getId(), it.isEnabled()) }
@@ -1009,6 +1119,7 @@ class DlcManagerScreen(private val parent: Screen?) : DlcManagerPageScreen(DlcUi
 
     private fun renderRows(document: Document) {
         tooltip?.hide()
+        inlineDownloadBindings.clear()
         val list = document.getElementById("manager-list")
         val scroll = list.targetScrollTop
         clearUiContent(list)
@@ -1020,7 +1131,7 @@ class DlcManagerScreen(private val parent: Screen?) : DlcManagerPageScreen(DlcUi
         for (row in rows) {
             if (!matchesRow(row)) continue
             renderedRows++
-            if (row !is DlcListRow.Item) rowParent = list
+            if (row !is DlcListRow.Item && row !is DlcListRow.RemoteItem) rowParent = list
             val entry = rowParent.appendChild(document.createElement("div"))
             when (row) {
                 is DlcListRow.GroupHeader -> {
@@ -1035,14 +1146,16 @@ class DlcManagerScreen(private val parent: Screen?) : DlcManagerPageScreen(DlcUi
                     entry.setAttribute("class", "path-heading")
                     managerText(document, entry, "span", row.label, "path-label")
                     val groupItems = row.items.orEmpty().filter { matchesItem(it) }
+                    val groupRemotes = row.remoteEntries.filter { matchesRemote(it) }
                     if (!row.isRootPath && DlcItemActions.canToggleGroup(groupItems))
                         button(document, entry, DlcItemActions.groupToggleLabel(groupItems)) {
                             rememberListScroll()
                             DlcItemActions.toggleGroup(groupItems)
                             refreshAfterStateChange()
                         }
-                    val key = (groupItems.first().getType()?.name ?: "") + ":" + row.pathKey
-                    rowParent = addManagerGroup(document, list, entry, key, groupItems.size)
+                    val headerType = row.groupType ?: groupItems.firstOrNull()?.getType() ?: DlcType.MOD
+                    val key = headerType.name + ":" + row.pathKey
+                    rowParent = addManagerGroup(document, list, entry, key, groupItems.size + groupRemotes.size)
                 }
                 is DlcListRow.RedirectItem -> {
                     val redirect = row.entry ?: continue
@@ -1074,6 +1187,37 @@ class DlcManagerScreen(private val parent: Screen?) : DlcManagerPageScreen(DlcUi
                     }
                     toggle.setEnabled(!DlcPresetRuntimeState.isDlcBlocked(item.getIdentifier()) && (item.isEnabled() || !DlcRuntimeState.hasMissingDependencies(item)))
                 }
+                is DlcListRow.RemoteItem -> {
+                    val remote = row.entry ?: continue
+                    renderedDlcCount++
+                    entry.setAttribute("class", "dlc-row remote-dlc-row")
+                    val name = managerText(document, entry, "span", remote.resolveDisplayName(), "item-name")
+                    tooltip?.bind(entry) { remoteItemTooltip(remote) }
+                    if (!remote.redirectUrl.isNullOrBlank()) {
+                        val generation = document.refreshGeneration
+                        name.addEventListener("dblclick") {
+                            if (Minecraft.getInstance().screen === this && document.isCurrentGeneration(generation))
+                                open { Minecraft.getInstance().setScreen(DlcRedirectConfirmScreen(this, remote.redirectUrl!!, "")) }
+                        }
+                    }
+                    val errorTag = managerText(document, entry, "span", translate("dlc_manager.remote.inline_failed"), "inline-download-error")
+                    errorTag.setAttribute("style", "display:none")
+                    val meter = entry.appendChild(document.createElement("div"))
+                    meter.setAttribute("class", "inline-download-progress")
+                    meter.setAttribute("style", "display:none")
+                    val percentText = managerText(document, meter, "span", "0%", "inline-download-percent")
+                    val track = meter.appendChild(document.createElement("div"))
+                    track.setAttribute("class", "progress-track")
+                    track.setAttribute("role", "progressbar")
+                    track.setAttribute("aria-valuemin", "0")
+                    track.setAttribute("aria-valuemax", "100")
+                    val fill = track.appendChild(document.createElement("div"))
+                    fill.setAttribute("class", "progress-fill")
+                    val actionBtn = button(document, entry, translate("dlc_manager.remote.download")) { handleInlineDownloadClick(remote) }
+                    val binding = createInlineDownloadBinding(remote, errorTag, meter, percentText, track, fill, actionBtn)
+                    inlineDownloadBindings.add(binding)
+                    binding.run()
+                }
             }
         }
         if (renderedRows == 0) managerText(document, list, "p", translate(if (searchQuery.isBlank()) "dlc_manager.ui.empty" else "dlc_manager.ui.no_results"), "empty-state")
@@ -1081,6 +1225,131 @@ class DlcManagerScreen(private val parent: Screen?) : DlcManagerPageScreen(DlcUi
         updatePendingStatus(document)
         updateAnimations(document, System.nanoTime())
         list.setScrollTop(scroll)
+    }
+
+    private fun handleInlineDownloadClick(remote: DlcRemoteEntry?) {
+        if (remote == null) return
+        val status = DlcInlineRemoteDownloader.status(remote)
+        if (status.getPhase() == DlcInlineRemoteDownloader.Phase.QUEUED || status.getPhase() == DlcInlineRemoteDownloader.Phase.DOWNLOADING) {
+            DlcInlineRemoteDownloader.cancel(remote)
+        } else if (!status.isActive()) {
+            DlcInlineRemoteDownloader.start(remote)
+        }
+        syncInlineDownloads(linkedDocument, false)
+    }
+
+    private fun createInlineDownloadBinding(
+        remote: DlcRemoteEntry,
+        errorTag: Element,
+        meter: Element,
+        percentText: Element,
+        track: Element,
+        fill: Element,
+        actionBtn: DlcUiButton,
+    ): Runnable {
+        var lastPhase: DlcInlineRemoteDownloader.Phase? = null
+        var lastPercent = -1
+        return Runnable {
+            val status = DlcInlineRemoteDownloader.status(remote)
+            val phase = status.getPhase()
+            val percent = Math.round(status.getProgress().coerceIn(0.0, 1.0) * 100.0).toInt()
+            if (phase == lastPhase && percent == lastPercent) return@Runnable
+            lastPhase = phase
+            lastPercent = percent
+            when (phase) {
+                DlcInlineRemoteDownloader.Phase.QUEUED, DlcInlineRemoteDownloader.Phase.DOWNLOADING -> {
+                    errorTag.setAttribute("style", "display:none")
+                    meter.setAttribute("style", "")
+                    DlcUiText.set(percentText, "$percent%")
+                    fill.setAttribute("style", "width:$percent%")
+                    track.setAttribute("aria-valuenow", percent.toString())
+                    actionBtn.setDisplayString(translate("dlc_manager.remote.cancel"))
+                    actionBtn.getElement().setAttribute("class", "button toggle downloading")
+                    actionBtn.setEnabled(true)
+                }
+                DlcInlineRemoteDownloader.Phase.CANCELING -> {
+                    errorTag.setAttribute("style", "display:none")
+                    meter.setAttribute("style", "")
+                    DlcUiText.set(percentText, "$percent%")
+                    fill.setAttribute("style", "width:$percent%")
+                    track.setAttribute("aria-valuenow", percent.toString())
+                    actionBtn.setDisplayString(translate("dlc_manager.remote.canceling"))
+                    actionBtn.getElement().setAttribute("class", "button toggle downloading")
+                    actionBtn.setEnabled(false)
+                }
+                DlcInlineRemoteDownloader.Phase.FAILED -> {
+                    meter.setAttribute("style", "display:none")
+                    errorTag.setAttribute("style", "")
+                    actionBtn.setDisplayString(translate("dlc_manager.remote.download"))
+                    actionBtn.getElement().setAttribute("class", "button toggle download")
+                    actionBtn.setEnabled(true)
+                }
+                DlcInlineRemoteDownloader.Phase.IDLE -> {
+                    meter.setAttribute("style", "display:none")
+                    errorTag.setAttribute("style", "display:none")
+                    actionBtn.setDisplayString(translate("dlc_manager.remote.download"))
+                    actionBtn.getElement().setAttribute("class", "button toggle download")
+                    actionBtn.setEnabled(true)
+                }
+            }
+        }
+    }
+
+    private fun syncInlineDownloads(document: Document?, checkCompletion: Boolean) {
+        if (checkCompletion) {
+            val rev = DlcInlineRemoteDownloader.getCompletionRevision()
+            if (rev != observedInlineDownloadRevision) {
+                observedInlineDownloadRevision = rev
+                rememberListScroll()
+                syncVisibleItemOverrides()
+                val hadMissing = hasMissingRemoteEntries
+                rebuildRows()
+                if (document != null && document.isActive && Minecraft.getInstance().screen === this) {
+                    if (hadMissing != hasMissingRemoteEntries) {
+                        Document.runWithContext(document) {
+                            renderSidebarTools(document)
+                            renderBatchActions(document)
+                        }
+                    }
+                    if (searchQuery.isNotBlank()) {
+                        onManagerSearch(document, searchQuery, false)
+                    } else {
+                        Document.runWithContext(document) {
+                            renderRows(document)
+                            restoreListScroll()
+                        }
+                    }
+                }
+                updateModeAvailability()
+                updateHeaderButtonsState()
+                return
+            }
+        }
+        if (document != null && document.isActive) {
+            Document.runWithContext(document) {
+                inlineDownloadBindings.forEach(Runnable::run)
+                sidebarCompleteButton?.setEnabled(!DlcInlineRemoteDownloader.hasActiveDownloads())
+            }
+        }
+    }
+
+    private fun remoteItemTooltip(remote: DlcRemoteEntry): DlcUiTooltip.Content {
+        val details = ArrayList<DlcUiTooltip.Detail>()
+        val status = DlcInlineRemoteDownloader.status(remote)
+        val error = status.getError()
+        if (status.isFailed() && !error.isNullOrBlank()) {
+            details.add(DlcUiTooltip.Detail(translate("dlc_manager.remote.inline_failed"), error, true))
+        }
+        val tips = remote.getTips()
+        val description = if (tips.isEmpty()) "" else tips[DlcPlatformServices.languageCode()] ?: tips["en_us"] ?: tips.values.first()
+        val dependencies = remote.getResolvedDependencyNames()
+        if (dependencies.isNotEmpty()) details.add(DlcUiTooltip.Detail(translate("dlc_manager.tooltip.dependencies"),
+            dependencies.joinToString("&r, ") { DlcDisplayNameUtil.resolveDisplayName(it) }, false))
+        val conflicts = remote.getConflictNames()
+        if (conflicts.isNotEmpty()) details.add(DlcUiTooltip.Detail(translate("dlc_manager.tooltip.conflicts"),
+            conflicts.joinToString("&r, ") { DlcDisplayNameUtil.resolveDisplayName(it) }, true))
+        val hint = if (!remote.redirectUrl.isNullOrBlank()) translate("dlc_manager.tooltip.double_click_redirect") else ""
+        return DlcUiTooltip.Content(remote.resolveDisplayName(), description, details, hint)
     }
 
     private fun itemTooltip(item: DlcItem): DlcUiTooltip.Content {
@@ -1116,6 +1385,7 @@ class DlcManagerScreen(private val parent: Screen?) : DlcManagerPageScreen(DlcUi
     override fun tick() {
         super.tick()
         rememberListScroll()
+        syncInlineDownloads(linkedDocument, true)
         updateHeaderButtonsState()
         updateModeAvailability()
     }

@@ -31,8 +31,11 @@ class DlcRemoteDownloadScreen(
     private var error: String? = null
     private val selectable get() = entries != null && batch == null
 
+    private fun shouldPersistSkipMarker(): Boolean =
+        partMarkerKey != DlcRemoteMarker.PART_DLC || DlcConfig.isComplementSkipPersisted()
+
     private fun prepare() {
-        if (missing.isEmpty()) {
+        if (missing.isEmpty() || (partMarkerKey == DlcRemoteMarker.PART_DLC && !DlcConfig.isComplementPageEnabled())) {
             Minecraft.getInstance().setScreen(pageParent)
             return
         }
@@ -55,7 +58,9 @@ class DlcRemoteDownloadScreen(
 
     private fun skip() {
         if (batch != null) return
-        DlcRemoteMarker.writePartMarker(DlcConfig.getDlcRoots().firstOrNull(), partMarkerKey)
+        if (shouldPersistSkipMarker()) {
+            DlcRemoteMarker.writePartMarker(DlcConfig.getDlcRoots().firstOrNull(), partMarkerKey)
+        }
         Minecraft.getInstance().setScreen(pageParent)
     }
 
@@ -71,7 +76,7 @@ class DlcRemoteDownloadScreen(
         val all = excluded.isEmpty()
         val targets = if (all) entries else entries.filterNot { it.selectionKey() in excluded }
         val root = DlcConfig.getDlcRoots().firstOrNull()
-        if (!all) DlcRemoteMarker.writePartMarker(root, partMarkerKey)
+        if (!all && shouldPersistSkipMarker()) DlcRemoteMarker.writePartMarker(root, partMarkerKey)
         val transfer = DlcDownloadBatch(targets, "dlc_manager.remote", DlcRemoteEntry::resolveDisplayName)
         error = null
         batch = transfer
@@ -80,7 +85,7 @@ class DlcRemoteDownloadScreen(
             val success = transfer.run(DlcRemoteService::downloadOne)
             batch = null
             if (success) {
-                if (all) DlcRemoteMarker.clearPartMarker(root, partMarkerKey)
+                if (all && shouldPersistSkipMarker()) DlcRemoteMarker.clearPartMarker(root, partMarkerKey)
                 Minecraft.getInstance().setScreen(pageParent)
             } else {
                 error = transfer.error
@@ -90,7 +95,10 @@ class DlcRemoteDownloadScreen(
     }
 
     override fun buildPage() {
-        if (detecting && preview == null) prepare()
+        if (detecting && preview == null) {
+            prepare()
+            if (preview == null) return
+        }
         val transfer = batch
         val list = remoteList({ excluded.isEmpty() }, { selectable }, ::toggleAll)
         for (entry in entries ?: missing) {

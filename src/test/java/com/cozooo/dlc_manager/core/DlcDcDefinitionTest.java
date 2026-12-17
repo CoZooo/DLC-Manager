@@ -83,4 +83,19 @@ class DlcDcDefinitionTest {
             "[basic]\ntype=collection\ninclude=[\"child\"]\n[remote.example]\ntarget=\"mods/\"\ndirectUrl=\"https://example.com/child.jar\"\n"
         ).isEmpty());
     }
+
+    @Test void configUiComplementModeRegistersAllEnumValuesAndValidates() {
+        var catalog = DlcDcDefinition.catalog();
+        var config = catalog.profile("config");
+        var field = catalog.field(config, List.of("ui"), "complementMode");
+        assertNotNull(field);
+        assertEquals("string", field.type());
+        assertEquals(List.of("separate", "inline", "unified"), field.enumValues());
+        var service = new DcLanguageService(catalog);
+        for (String value : List.of("separate", "inline", "unified")) {
+            assertTrue(service.diagnostics("file:///config/dlc_manager/config.dc", "[ui]\ncomplementMode=\"" + value + "\"\n").isEmpty());
+        }
+        assertFalse(service.diagnostics("file:///config/dlc_manager/config.dc", "[ui]\ncomplementMode=\"both\"\n").isEmpty());
+        assertFalse(service.diagnostics("file:///config/dlc_manager/config.dc", "[ui]\ncomplementMode=\"invalid\"\n").isEmpty());
+    }
 }

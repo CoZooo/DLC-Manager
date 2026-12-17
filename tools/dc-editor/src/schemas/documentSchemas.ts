@@ -38,6 +38,12 @@ const packUpdateChannelOptions = [
   { value: "nightly", label: "nightly" }
 ];
 
+const complementModeOptions = [
+  { value: "separate", label: "separate" },
+  { value: "inline", label: "inline" },
+  { value: "unified", label: "unified" }
+];
+
 const basicFields = (options?: { includeType?: boolean; includeDlcPackType?: boolean; includeAppliedTarget?: boolean; targetOnlyFor?: string[]; includeCollectionInclude?: boolean }): SectionSchema => ({
   key: "basic",
   label: "[basic]",
@@ -339,6 +345,7 @@ const configUiSection: SectionSchema = {
     { key: "isPackFuncOn", label: "isPackFuncOn", kind: "boolean", help: "static.help.configPackFunc" },
     { key: "isPButtomShown", label: "isPButtomShown", kind: "boolean", help: "static.help.configPButton" },
     { key: "showOnFirstRun", label: "showOnFirstRun", kind: "boolean", help: "static.help.configShowOnFirstRun" },
+    { key: "complementMode", label: "complementMode", kind: "select", options: complementModeOptions, help: "static.help.configComplementMode" },
     { key: "showDependencyReminder", label: "showDependencyReminder", kind: "boolean", help: "static.help.configShowDependencyReminder" },
     { key: "waitingTime", label: "waitingTime", kind: "number", help: "static.help.configWaitingTime" },
     { key: "apiEnabled", label: "apiEnabled", kind: "boolean", help: "static.help.configApiEnabled" },

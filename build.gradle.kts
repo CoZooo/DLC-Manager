@@ -802,6 +802,7 @@ if (stoneNodes.contains(project.name)) {
     val hasOfficialKubeJs = !(loaderName == "fabric" && (minecraftVersion == "1.21.1" || minecraftVersion.startsWith("26.1")))
     tasks.withType<ProcessResources>().configureEach {
         if (name == "processResources") {
+            exclude("META-INF/dlc-manager/dlc-definition.json")
             from(rootProject.layout.projectDirectory.file("LICENSE")) { into("META-INF/dlc-manager") }
             val updateDefinition = rootProject.layout.projectDirectory.file("src/main/resources/META-INF/dlc-manager/dlc-definition.json")
             inputs.file(updateDefinition)

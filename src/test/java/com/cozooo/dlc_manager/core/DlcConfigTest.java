@@ -206,4 +206,55 @@ class DlcConfigTest {
         assertTrue(DlcConfig.isModpackAutoUpdateOn());
         assertTrue(DlcConfig.isModpackForceUpdateOn());
     }
+
+    @Test
+    void complementModeDefaultsNormalizesPersistsAndDrivesSemanticFlags() {
+        assertEquals(DlcConfig.COMPLEMENT_MODE_SEPARATE, DlcConfig.getComplementMode());
+        assertTrue(DlcConfig.isComplementModeSeparate());
+        assertFalse(DlcConfig.isComplementModeInline());
+        assertFalse(DlcConfig.isComplementModeUnified());
+        assertTrue(DlcConfig.isComplementPageEnabled());
+        assertTrue(DlcConfig.isComplementAutoPromptEnabled());
+        assertTrue(DlcConfig.isComplementSkipPersisted());
+        assertFalse(DlcConfig.isComplementInlineListEnabled());
+
+        DlcConfig.setComplementMode("INLINE");
+        assertEquals(DlcConfig.COMPLEMENT_MODE_INLINE, DlcConfig.getComplementMode());
+        assertTrue(DlcConfig.isComplementModeInline());
+        assertFalse(DlcConfig.isComplementModeUnified());
+        assertFalse(DlcConfig.isComplementPageEnabled());
+        assertFalse(DlcConfig.isComplementAutoPromptEnabled());
+        assertFalse(DlcConfig.isComplementSkipPersisted());
+        assertTrue(DlcConfig.isComplementInlineListEnabled());
+
+        DlcConfig.save();
+        DlcConfig.setComplementMode("separate");
+        DlcConfig.loadClient();
+        assertEquals(DlcConfig.COMPLEMENT_MODE_INLINE, DlcConfig.getComplementMode());
+
+        DlcConfig.setComplementMode(" Unified ");
+        assertEquals(DlcConfig.COMPLEMENT_MODE_UNIFIED, DlcConfig.getComplementMode());
+        assertTrue(DlcConfig.isComplementModeUnified());
+        assertFalse(DlcConfig.isComplementModeInline());
+        assertTrue(DlcConfig.isComplementPageEnabled());
+        assertFalse(DlcConfig.isComplementAutoPromptEnabled());
+        assertFalse(DlcConfig.isComplementSkipPersisted());
+        assertTrue(DlcConfig.isComplementInlineListEnabled());
+
+        com.cozooo.dlc_manager.client.config.DlcConfigClient.syncFromConfig();
+        com.cozooo.dlc_manager.client.config.DlcConfigValue option = com.cozooo.dlc_manager.client.config.DlcConfigClient.getUiConfigs().stream()
+            .filter(value -> "complementMode".equals(value.getName()))
+            .findFirst()
+            .orElseThrow();
+        assertEquals(DlcConfig.COMPLEMENT_MODE_UNIFIED, option.getStringValue());
+        option.setValueFromString("inline");
+        com.cozooo.dlc_manager.client.config.DlcConfigClient.applyToConfig();
+        assertEquals(DlcConfig.COMPLEMENT_MODE_INLINE, DlcConfig.getComplementMode());
+
+        DlcConfig.setComplementMode("both");
+        assertEquals(DlcConfig.COMPLEMENT_MODE_SEPARATE, DlcConfig.getComplementMode());
+
+        DlcConfig.setComplementMode("unknown");
+        assertEquals(DlcConfig.COMPLEMENT_MODE_SEPARATE, DlcConfig.getComplementMode());
+    }
 }

@@ -11,6 +11,7 @@ import com.cozooo.dlc_manager.client.update.DlcUpdatePackage
 import com.cozooo.dlc_manager.client.update.DlcUpdateService
 import com.cozooo.dlc_manager.client.update.DlcUpdateService.UpdateApplyResult
 import com.cozooo.dlc_manager.client.update.DlcUpdateService.UpdateCheckResult
+import com.cozooo.dlc_manager.core.DlcConfig
 import com.cozooo.dlc_manager.core.DlcPaths
 import com.cozooo.dlc_manager.platform.DlcTextCompat
 import kotlinx.coroutines.CancellationException
@@ -62,7 +63,7 @@ internal fun UpdateApplyResult.nextDestination(): UpdateDestination {
         val entries = DlcRequiredManager.collectMissingDownloadsForPrompt()
         if (entries.isNotEmpty()) return UpdateDestination.Required(this, entries)
     }
-    if (addedRemote) {
+    if (addedRemote && DlcConfig.isComplementAutoPromptEnabled()) {
         val entries = DlcRemoteManager.collectMissing()
         if (entries.isNotEmpty()) return UpdateDestination.Remote(this, entries)
     }

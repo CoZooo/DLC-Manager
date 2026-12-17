@@ -31,6 +31,11 @@ public final class DlcFxConfigModel {
     private static final List<String> NOTICE_DISPLAY_MODE_VALUES = List.of(
             "manager_button", "main_menu_button", "main_menu_panel"
     );
+    private static final List<String> COMPLEMENT_MODE_VALUES = List.of(
+            DlcConfig.COMPLEMENT_MODE_SEPARATE,
+            DlcConfig.COMPLEMENT_MODE_INLINE,
+            DlcConfig.COMPLEMENT_MODE_UNIFIED
+    );
     private static final List<String> DOWNLOAD_MIRROR_MODE_VALUES = List.of(
                         DlcConfig.DOWNLOAD_MIRROR_OFFICIAL_ONLY,
             DlcConfig.DOWNLOAD_MIRROR_MIRROR_ONLY,
@@ -76,6 +81,7 @@ public final class DlcFxConfigModel {
                 bool("isPackFuncOn", "ui", "isPackFuncOn", "dlc_manager.config.ui.isPackFuncOn", "dlc_manager.config.comment.ui.isPackFuncOn", DlcConfig.DEFAULT_PACK_FUNC_ON),
                 bool("isPButtomShown", "ui", "isPButtomShown", "dlc_manager.config.ui.isPButtomShown", "dlc_manager.config.comment.ui.isPButtomShown", DlcConfig.DEFAULT_P_BUTTON_SHOWN),
                 bool("showOnFirstRun", "ui", "showOnFirstRun", "dlc_manager.config.ui.showOnFirstRun", "dlc_manager.config.comment.ui.showOnFirstRun", DlcConfig.DEFAULT_SHOW_ON_FIRST_RUN),
+                choice("complementMode", "ui", "complementMode", "dlc_manager.config.ui.complementMode", "dlc_manager.config.comment.ui.complementMode", DlcConfig.DEFAULT_COMPLEMENT_MODE, COMPLEMENT_MODE_VALUES, "dlc_manager.config.ui.complementMode."),
                 bool("showDependencyReminder", "ui", "showDependencyReminder", "dlc_manager.config.ui.showDependencyReminder", "dlc_manager.config.comment.ui.showDependencyReminder", DlcConfig.DEFAULT_SHOW_DEPENDENCY_REMINDER),
                 integer("waitingTime", "ui", "waitingTime", "dlc_manager.config.ui.waitingTime", "dlc_manager.config.comment.ui.waitingTime", DlcConfig.DEFAULT_ALARM_WAITING_TIME, 0, 10),
                 choice("noticeDisplayMode", "ui", "noticeDisplayMode", "dlc_manager.config.ui.noticeDisplayMode", "dlc_manager.config.comment.ui.noticeDisplayMode", DlcConfig.DEFAULT_NOTICE_DISPLAY_MODE, NOTICE_DISPLAY_MODE_VALUES, "dlc_manager.config.ui.noticeDisplayMode."),

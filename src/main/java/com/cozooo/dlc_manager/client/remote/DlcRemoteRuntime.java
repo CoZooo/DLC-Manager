@@ -35,6 +35,9 @@ public final class DlcRemoteRuntime {
     }
 
     public static List<DlcRemoteEntry> pollMissingForManagerPrompt() {
+        if (!DlcConfig.isComplementAutoPromptEnabled()) {
+            return List.of();
+        }
         if (promptedThisSession) {
             return List.of();
         }
@@ -53,6 +56,10 @@ public final class DlcRemoteRuntime {
         promptedThisSession = true;
     }
 
+    public static void resetPromptState() {
+        promptedThisSession = false;
+    }
+
     public static List<DlcRemoteEntry> collectMissing() {
         return collectMissing(false);
     }
@@ -63,19 +70,25 @@ public final class DlcRemoteRuntime {
 
     private static List<DlcRemoteEntry> collectMissing(boolean dlcPackOnly) {
         List<DlcRemoteEntry> missing = new ArrayList<>();
-        Path dlcRoot = DlcConfig.getDlcRoots().isEmpty() ? null : DlcConfig.getDlcRoots().get(0);
-        if (dlcRoot == null) {
-            return missing;
-        }
-        List<DlcRemoteEntry> entries = DlcRemoteLoader.load(dlcRoot);
-        for (DlcRemoteEntry entry : entries) {
-            boolean isPack = entry.getType() == DlcType.DLC_PACK;
-            if (dlcPackOnly != isPack) {
+        java.util.Set<Path> seen = new java.util.LinkedHashSet<>();
+        for (Path dlcRoot : DlcConfig.getDlcRoots()) {
+            if (dlcRoot == null) {
                 continue;
             }
-            Path target = entry.getTargetPath();
-            if (target == null || !Files.exists(target)) {
-                missing.add(entry);
+            Path normalized = dlcRoot.toAbsolutePath().normalize();
+            if (!seen.add(normalized)) {
+                continue;
+            }
+            List<DlcRemoteEntry> entries = DlcRemoteLoader.load(dlcRoot);
+            for (DlcRemoteEntry entry : entries) {
+                boolean isPack = entry.getType() == DlcType.DLC_PACK;
+                if (dlcPackOnly != isPack) {
+                    continue;
+                }
+                Path target = entry.getTargetPath();
+                if (target == null || !Files.exists(target)) {
+                    missing.add(entry);
+                }
             }
         }
         return missing;

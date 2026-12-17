@@ -15,6 +15,7 @@ import com.cozooo.dlc_manager.client.required.DlcRequiredEntry;
 import com.cozooo.dlc_manager.client.required.DlcRequiredManager;
 import com.cozooo.dlc_manager.client.update.DlcUpdatePackage;
 import com.cozooo.dlc_manager.client.core.DlcMessageAdapter;
+import com.cozooo.dlc_manager.core.DlcConfig;
 import com.cozooo.dlc_manager.core.DlcPaths;
 import com.cozooo.dlc_manager.platform.DlcPlatformServices;
 import net.minecraft.client.Minecraft;
@@ -273,7 +274,7 @@ public class DlcUpdatePromptScreen extends DlcUpdatePageScreen {
                 return true;
             }
         }
-        if (result.hasRemoteAdd()) {
+        if (result.hasRemoteAdd() && DlcConfig.isComplementAutoPromptEnabled()) {
             List<DlcRemoteEntry> missing = DlcRemoteManager.collectMissing();
             if (!missing.isEmpty()) {
                 Minecraft.getInstance().setScreen(new DlcRemoteDownloadScreen(createSuccessResultScreen(result), missing));

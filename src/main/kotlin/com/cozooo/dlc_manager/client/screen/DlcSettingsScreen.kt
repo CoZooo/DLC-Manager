@@ -172,6 +172,7 @@ abstract class DlcSettingsScreen(page: DlcUiPage, parent: Screen?, title: Compon
     }
     private fun options(name: String): List<String> = when {
         name.endsWith("Anchor") -> (if (name == "titleAnchor") listOf("auto", DlcConfig.TITLE_ANCHOR_HIDDEN) else if (name == "titleUpdateAnchor") listOf("auto") else emptyList()) + listOf("top_left","top","top_right","left","center","right","bottom_left","bottom","bottom_right")
+        name == "complementMode" -> listOf(DlcConfig.COMPLEMENT_MODE_SEPARATE, DlcConfig.COMPLEMENT_MODE_INLINE, DlcConfig.COMPLEMENT_MODE_UNIFIED)
         name == "noticeDisplayMode" -> listOf("manager_button","main_menu_button","main_menu_panel")
         name == "downloadMirrorMode" -> listOf("official_only","mirror_only","official_first","mirror_first")
         else -> emptyList()

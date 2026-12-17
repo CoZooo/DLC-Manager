@@ -52,6 +52,10 @@ object DlcConfig {
     const val DEFAULT_TITLE_UPDATE_ANCHOR: String = "auto"
     const val DEFAULT_TITLE_UPDATE_OFFSET_X: Int = 0
     const val DEFAULT_TITLE_UPDATE_OFFSET_Y: Int = 0
+    const val COMPLEMENT_MODE_SEPARATE: String = "separate"
+    const val COMPLEMENT_MODE_INLINE: String = "inline"
+    const val COMPLEMENT_MODE_UNIFIED: String = "unified"
+    const val DEFAULT_COMPLEMENT_MODE: String = COMPLEMENT_MODE_SEPARATE
     const val DEFAULT_NOTICE_DISPLAY_MODE: String = "manager_button"
     const val DEFAULT_NOTICE_BUTTON_ANCHOR: String = "bottom_right"
     const val DEFAULT_NOTICE_BUTTON_OFFSET_X: Int = 0
@@ -109,6 +113,7 @@ object DlcConfig {
     private var titleUpdateAnchor = DEFAULT_TITLE_UPDATE_ANCHOR
     private var titleUpdateOffsetX = DEFAULT_TITLE_UPDATE_OFFSET_X
     private var titleUpdateOffsetY = DEFAULT_TITLE_UPDATE_OFFSET_Y
+    private var complementMode = DEFAULT_COMPLEMENT_MODE
     private var noticeDisplayMode = DEFAULT_NOTICE_DISPLAY_MODE
     private var noticeButtonAnchor = DEFAULT_NOTICE_BUTTON_ANCHOR
     private var noticeButtonOffsetX = DEFAULT_NOTICE_BUTTON_OFFSET_X
@@ -277,6 +282,14 @@ object DlcConfig {
     @JvmStatic fun getTitleUpdateAnchor(): String = titleUpdateAnchor
     @JvmStatic fun getTitleUpdateOffsetX(): Int = titleUpdateOffsetX
     @JvmStatic fun getTitleUpdateOffsetY(): Int = titleUpdateOffsetY
+    @JvmStatic fun getComplementMode(): String = complementMode.ifBlank { DEFAULT_COMPLEMENT_MODE }
+    @JvmStatic fun isComplementModeSeparate(): Boolean = COMPLEMENT_MODE_SEPARATE.equals(getComplementMode(), ignoreCase = true)
+    @JvmStatic fun isComplementModeInline(): Boolean = COMPLEMENT_MODE_INLINE.equals(getComplementMode(), ignoreCase = true)
+    @JvmStatic fun isComplementModeUnified(): Boolean = COMPLEMENT_MODE_UNIFIED.equals(getComplementMode(), ignoreCase = true)
+    @JvmStatic fun isComplementPageEnabled(): Boolean = !isComplementModeInline()
+    @JvmStatic fun isComplementAutoPromptEnabled(): Boolean = isComplementModeSeparate()
+    @JvmStatic fun isComplementSkipPersisted(): Boolean = isComplementModeSeparate()
+    @JvmStatic fun isComplementInlineListEnabled(): Boolean = isComplementModeInline() || isComplementModeUnified()
     @JvmStatic fun getNoticeDisplayMode(): String = noticeDisplayMode.ifBlank { DEFAULT_NOTICE_DISPLAY_MODE }
     @JvmStatic fun isNoticeDisplayModeManagerButton(): Boolean = getNoticeDisplayMode().equals("manager_button", ignoreCase = true)
     @JvmStatic fun isNoticeDisplayModeMainMenuButton(): Boolean = getNoticeDisplayMode().equals("main_menu_button", ignoreCase = true)
@@ -381,6 +394,7 @@ object DlcConfig {
     @JvmStatic fun setTitleUpdateAnchor(value: String?) { titleUpdateAnchor = value ?: DEFAULT_TITLE_UPDATE_ANCHOR }
     @JvmStatic fun setTitleUpdateOffsetX(value: Int) { titleUpdateOffsetX = value }
     @JvmStatic fun setTitleUpdateOffsetY(value: Int) { titleUpdateOffsetY = value }
+    @JvmStatic fun setComplementMode(value: String?) { complementMode = normalizeComplementMode(value) }
     @JvmStatic fun setNoticeDisplayMode(value: String?) { noticeDisplayMode = normalizeNoticeDisplayMode(value) }
     @JvmStatic fun setNoticeButtonAnchor(value: String?) { noticeButtonAnchor = if (value.isNullOrBlank()) DEFAULT_NOTICE_BUTTON_ANCHOR else value }
     @JvmStatic fun setNoticeButtonOffsetX(value: Int) { noticeButtonOffsetX = value.coerceIn(-MAX_NOTICE_OFFSET, MAX_NOTICE_OFFSET) }
@@ -448,6 +462,7 @@ object DlcConfig {
         titleUpdateAnchor = DEFAULT_TITLE_UPDATE_ANCHOR
         titleUpdateOffsetX = DEFAULT_TITLE_UPDATE_OFFSET_X
         titleUpdateOffsetY = DEFAULT_TITLE_UPDATE_OFFSET_Y
+        complementMode = DEFAULT_COMPLEMENT_MODE
         noticeDisplayMode = DEFAULT_NOTICE_DISPLAY_MODE
         noticeButtonAnchor = DEFAULT_NOTICE_BUTTON_ANCHOR
         noticeButtonOffsetX = DEFAULT_NOTICE_BUTTON_OFFSET_X
@@ -623,6 +638,7 @@ object DlcConfig {
         obj.put("titleUpdateAnchor", titleUpdateAnchor)
         obj.put("titleUpdateOffsetX", titleUpdateOffsetX)
         obj.put("titleUpdateOffsetY", titleUpdateOffsetY)
+        obj.put("complementMode", getComplementMode())
         obj.put("noticeDisplayMode", noticeDisplayMode)
         obj.put("noticeButtonAnchor", noticeButtonAnchor)
         obj.put("noticeButtonOffsetX", noticeButtonOffsetX)
@@ -715,6 +731,7 @@ object DlcConfig {
         "titleUpdateAnchor" to { value -> titleUpdateAnchor = asString(value, DEFAULT_TITLE_UPDATE_ANCHOR) },
         "titleUpdateOffsetX" to { value -> titleUpdateOffsetX = asInt(value, DEFAULT_TITLE_UPDATE_OFFSET_X) },
         "titleUpdateOffsetY" to { value -> titleUpdateOffsetY = asInt(value, DEFAULT_TITLE_UPDATE_OFFSET_Y) },
+        "complementMode" to { value -> complementMode = normalizeComplementMode(asString(value, DEFAULT_COMPLEMENT_MODE)) },
         "noticeDisplayMode" to { value -> noticeDisplayMode = normalizeNoticeDisplayMode(asString(value, DEFAULT_NOTICE_DISPLAY_MODE)) },
         "noticeButtonAnchor" to { value -> noticeButtonAnchor = asString(value, DEFAULT_NOTICE_BUTTON_ANCHOR) },
         "noticeButtonOffsetX" to { value -> noticeButtonOffsetX = asInt(value, DEFAULT_NOTICE_BUTTON_OFFSET_X).coerceIn(-MAX_NOTICE_OFFSET, MAX_NOTICE_OFFSET) },
@@ -814,6 +831,19 @@ object DlcConfig {
 
     private fun clampInt(value: Int, min: Int, max: Int, fallback: Int): Int {
         return if (value < min || value > max) fallback else value
+    }
+
+    @JvmStatic
+    fun normalizeComplementMode(value: String?): String {
+        if (value.isNullOrBlank()) {
+            return DEFAULT_COMPLEMENT_MODE
+        }
+        return when (value.trim().lowercase(Locale.ROOT).replace(' ', '_').replace('-', '_')) {
+            COMPLEMENT_MODE_SEPARATE -> COMPLEMENT_MODE_SEPARATE
+            COMPLEMENT_MODE_INLINE -> COMPLEMENT_MODE_INLINE
+            COMPLEMENT_MODE_UNIFIED -> COMPLEMENT_MODE_UNIFIED
+            else -> DEFAULT_COMPLEMENT_MODE
+        }
     }
 
     private fun normalizeNoticeDisplayMode(value: String?): String {

@@ -109,4 +109,28 @@ class DlcFolderMetadataTest {
         write("", "[broken\n");
         assertEquals("A", folders().group(List.of(item("A/a.jar")), "en_us").get(0).label());
     }
+
+    @Test void groupByMergesMatchingLocalAndMissingRemoteEntriesAndPreservesConflicts() throws Exception {
+        write("", "[Shared]\nDisplayName.en_US='Shared Folder'\n[OnlyLocal]\npriority=2\n[Conflict]\nDisplayName.en_US='Local Name'\n");
+        write("remote", "[Shared]\nDisplayName.en_US='Shared Folder'\n[OnlyRemote]\npriority=-1\n[Conflict]\nDisplayName.en_US='Remote Name'\n");
+
+        record Entry(Path source, Path dir) {}
+        Entry localShared = new Entry(root().resolve("Shared/local.jar"), null);
+        Entry remoteShared = new Entry(root().resolve("remote/Shared/remote.dc"), root().resolve("remote/Shared"));
+        Entry localConflict = new Entry(root().resolve("Conflict/a.jar"), null);
+        Entry remoteConflict = new Entry(root().resolve("remote/Conflict/b.dc"), root().resolve("remote/Conflict"));
+        Entry remoteOnly = new Entry(root().resolve("remote/OnlyRemote/c.dc"), root().resolve("remote/OnlyRemote"));
+        Entry localOnly = new Entry(root().resolve("OnlyLocal/d.jar"), null);
+
+        var groups = folders().groupBy(
+            List.of(localOnly, localShared, remoteShared, localConflict, remoteConflict, remoteOnly),
+            Entry::source,
+            Entry::dir,
+            "en_us"
+        );
+        assertEquals(List.of("OnlyRemote", "Local Name", "Remote Name", "Shared Folder", "OnlyLocal"),
+            groups.stream().map(DlcFolderMetadata.Grouped::label).toList());
+        var sharedGroup = groups.stream().filter(g -> g.label().equals("Shared Folder")).findFirst().orElseThrow();
+        assertEquals(List.of(localShared, remoteShared), sharedGroup.items());
+    }
 }

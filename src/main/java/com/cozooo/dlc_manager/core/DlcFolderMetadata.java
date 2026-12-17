@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.function.Function;
 
 public final class DlcFolderMetadata {
     public static final String FILE_NAME = DlcDcFormatUtil.FOLDER_METADATA_FILE_NAME;
@@ -35,6 +36,9 @@ public final class DlcFolderMetadata {
     public record Group(String key, String path, String label, List<DlcItem> items) {
         public boolean isRoot() { return path.isEmpty(); }
     }
+    public record Grouped<T>(String key, String path, String label, List<T> items) {
+        public boolean isRoot() { return path.isEmpty(); }
+    }
 
     public DlcFolderMetadata(List<Path> roots, Path gameDir) {
         this.roots = roots.stream().map(path -> path.toAbsolutePath().normalize())
@@ -43,15 +47,30 @@ public final class DlcFolderMetadata {
     }
 
     public List<Group> group(List<DlcItem> items, String language) {
-        Map<Key, List<DlcItem>> grouped = new LinkedHashMap<>();
-        for (DlcItem item : items) grouped.computeIfAbsent(key(item), ignored -> new ArrayList<>()).add(item);
+        List<Grouped<DlcItem>> grouped = groupBy(items, DlcItem::getSourcePath, DlcItem::getGroupDirectory, language);
+        List<Group> result = new ArrayList<>(grouped.size());
+        for (Grouped<DlcItem> group : grouped) {
+            result.add(new Group(group.key(), group.path(), group.label(), group.items()));
+        }
+        return List.copyOf(result);
+    }
+
+    public <T> List<Grouped<T>> groupBy(List<T> items, Function<T, Path> sourcePathOf, Function<T, Path> groupDirOf, String language) {
+        Map<Key, List<T>> grouped = new LinkedHashMap<>();
+        if (items != null) {
+            for (T item : items) {
+                Path source = sourcePathOf == null ? null : sourcePathOf.apply(item);
+                Path groupDirectory = groupDirOf == null ? null : groupDirOf.apply(item);
+                grouped.computeIfAbsent(key(source, groupDirectory), ignored -> new ArrayList<>()).add(item);
+            }
+        }
         List<Key> keys = new ArrayList<>(grouped.keySet());
         keys.sort(DlcFolderMetadata::compare);
-        List<Group> result = new ArrayList<>();
+        List<Grouped<T>> result = new ArrayList<>();
         for (Key key : keys) {
             String label = String.join("/", key.segments().stream()
                 .map(segment -> segment.metadata().displayName(segment.name(), language)).toList());
-            result.add(new Group(identity(key), key.path(), label, List.copyOf(grouped.get(key))));
+            result.add(new Grouped<>(identity(key), key.path(), label, List.copyOf(grouped.get(key))));
         }
         return List.copyOf(result);
     }
@@ -82,12 +101,11 @@ public final class DlcFolderMetadata {
         });
     }
 
-    private Key key(DlcItem item) {
-        Path source = item.getSourcePath();
+    private Key key(Path source, Path groupDirectory) {
         if (source == null) return new Key("", List.of());
         Path normalized = source.toAbsolutePath().normalize();
         Path root = roots.stream().filter(normalized::startsWith).findFirst().orElse(null);
-        Path directory = item.getGroupDirectory() == null ? normalized.getParent() : item.getGroupDirectory().toAbsolutePath().normalize();
+        Path directory = groupDirectory == null ? normalized.getParent() : groupDirectory.toAbsolutePath().normalize();
         if (directory == null) return new Key("", List.of());
         if (root == null) {
             try {

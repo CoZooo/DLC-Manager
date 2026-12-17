@@ -155,6 +155,7 @@ export function createEmptyTemplate(type: DocumentType, version: EditorTargetVer
         "isPackFuncOn = true",
         "isPButtomShown = true",
         "showOnFirstRun = false",
+        'complementMode = "separate"',
         "showDependencyReminder = false",
         "waitingTime = 0",
         "apiEnabled = false",

@@ -434,7 +434,7 @@ public class DlcRequiredDownloadScreen extends DlcPageScreen {
                 return true;
             }
         }
-        if (result.hasRemoteAdd()) {
+        if (result.hasRemoteAdd() && DlcConfig.isComplementAutoPromptEnabled()) {
             List<DlcRemoteEntry> missing = DlcRemoteManager.collectMissing();
             if (!missing.isEmpty()) {
                 Minecraft.getInstance().execute(() -> Minecraft.getInstance().setScreen(new DlcRemoteDownloadScreen(createPostUpdateResultScreen(result), missing)));

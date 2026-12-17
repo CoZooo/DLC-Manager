@@ -8,6 +8,7 @@ import com.cozooo.dclanguage.DcString
 import java.nio.file.Path
 import java.util.Locale
 import java.util.TreeMap
+import java.util.function.Function
 
 class DlcFolderMetadata(roots: List<Path>, gameDir: Path) {
     data class Entry(val priority: Int, val displayNames: Map<String, String>) {
@@ -28,16 +29,38 @@ class DlcFolderMetadata(roots: List<Path>, gameDir: Path) {
         fun label(): String = label
         fun items(): List<DlcItem> = items
     }
+    data class Grouped<T>(val key: String, val path: String, val label: String, val items: List<T>) {
+        fun isRoot(): Boolean = path.isEmpty()
+        fun key(): String = key
+        fun path(): String = path
+        fun label(): String = label
+        fun items(): List<T> = items
+    }
     private val roots = roots.map { it.toAbsolutePath().normalize() }.sortedByDescending { it.nameCount }
     private val gameDir = gameDir.toAbsolutePath().normalize()
     private val cache = HashMap<Path, Map<String, Entry>>()
 
-    fun group(items: List<DlcItem>, language: String?): List<Group> {
-        val grouped = linkedMapOf<Key, MutableList<DlcItem>>()
-        for (item in items) grouped.getOrPut(key(item)) { ArrayList() }.add(item)
+    fun group(items: List<DlcItem>, language: String?): List<Group> =
+        groupBy(items, Function { it.getSourcePath() }, Function { it.getGroupDirectory() }, language)
+            .map { Group(it.key, it.path, it.label, it.items) }
+
+    fun <T> groupBy(
+        items: List<T>?,
+        sourcePathOf: Function<T, Path?>?,
+        groupDirOf: Function<T, Path?>?,
+        language: String?,
+    ): List<Grouped<T>> {
+        val grouped = linkedMapOf<Key, MutableList<T>>()
+        if (items != null) {
+            for (item in items) {
+                val source = sourcePathOf?.apply(item)
+                val groupDir = groupDirOf?.apply(item)
+                grouped.getOrPut(key(source, groupDir)) { ArrayList() }.add(item)
+            }
+        }
         return grouped.keys.sortedWith { left, right -> compare(left, right) }.map { key ->
             val label = key.segments.joinToString("/") { it.metadata.displayName(it.name, language) }
-            Group(identity(key), key.path, label, grouped.getValue(key).toList())
+            Grouped(identity(key), key.path, label, grouped.getValue(key).toList())
         }
     }
 
@@ -65,11 +88,11 @@ class DlcFolderMetadata(roots: List<Path>, gameDir: Path) {
         }
     }
 
-    private fun key(item: DlcItem): Key {
-        val source = item.getSourcePath() ?: return Key("", emptyList())
-        val normalized = source.toAbsolutePath().normalize()
+    private fun key(source: Path?, groupDirectory: Path?): Key {
+        val nonNullSource = source ?: return Key("", emptyList())
+        val normalized = nonNullSource.toAbsolutePath().normalize()
         val root = roots.firstOrNull { normalized.startsWith(it) }
-        val directory = item.getGroupDirectory()?.toAbsolutePath()?.normalize() ?: normalized.parent ?: return Key("", emptyList())
+        val directory = groupDirectory?.toAbsolutePath()?.normalize() ?: normalized.parent ?: return Key("", emptyList())
         if (root == null) {
             return try {
                 val relative = gameDir.relativize(directory).toString().replace('\\', '/')

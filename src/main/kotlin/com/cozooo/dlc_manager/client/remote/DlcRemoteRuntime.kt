@@ -18,15 +18,21 @@ import kotlin.io.path.exists
 object DlcRemoteRuntime {
     private var promptedThisSession = false
 
+    @JvmStatic
     fun hasMissing(): Boolean {
         return collectMissing(false).isNotEmpty()
     }
 
+    @JvmStatic
     fun hasMissingDlcPacks(): Boolean {
         return collectMissing(true).isNotEmpty()
     }
 
+    @JvmStatic
     fun pollMissingForManagerPrompt(): List<DlcRemoteEntry> {
+        if (!DlcConfig.isComplementAutoPromptEnabled()) {
+            return emptyList()
+        }
         if (promptedThisSession) {
             return emptyList()
         }
@@ -41,35 +47,50 @@ object DlcRemoteRuntime {
         return missing
     }
 
+    @JvmStatic
     fun markPrompted() {
         promptedThisSession = true
     }
 
+    @JvmStatic
+    fun resetPromptState() {
+        promptedThisSession = false
+    }
+
+    @JvmStatic
     fun collectMissing(): List<DlcRemoteEntry> {
         return collectMissing(false)
     }
 
+    @JvmStatic
     fun collectMissingDlcPacks(): List<DlcRemoteEntry> {
         return collectMissing(true)
     }
 
     private fun collectMissing(dlcPackOnly: Boolean): List<DlcRemoteEntry> {
         val missing = ArrayList<DlcRemoteEntry>()
-        val dlcRoot = DlcConfig.getDlcRoots().firstOrNull() ?: return missing
-        val entries = DlcRemoteLoader.load(dlcRoot)
-        for (entry in entries) {
-            val isPack = entry.type == DlcType.DLC_PACK
-            if (dlcPackOnly != isPack) {
+        val seen = LinkedHashSet<java.nio.file.Path>()
+        for (dlcRoot in DlcConfig.getDlcRoots()) {
+            val normalized = dlcRoot.toAbsolutePath().normalize()
+            if (!seen.add(normalized)) {
                 continue
             }
-            val target = entry.getTargetPath()
-            if (target == null || !target.exists()) {
-                missing.add(entry)
+            val entries = DlcRemoteLoader.load(dlcRoot)
+            for (entry in entries) {
+                val isPack = entry.type == DlcType.DLC_PACK
+                if (dlcPackOnly != isPack) {
+                    continue
+                }
+                val target = entry.getTargetPath()
+                if (target == null || !target.exists()) {
+                    missing.add(entry)
+                }
             }
         }
         return missing
     }
 
+    @JvmStatic
     fun updateFileNameKey(entry: DlcRemoteEntry?, fileName: String?) {
         if (entry == null) {
             return
