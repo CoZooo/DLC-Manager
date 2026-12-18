@@ -233,6 +233,57 @@ class DlcUiTooltipTest {
         });
     }
 
+    @Test void scrollableTooltipReleasesWheelAtTopAndBottom() {
+        var document = new Document("dlc_manager/ui/page.html", false) {
+            @Override public ApricityViewport getViewport() { return new ApricityViewport(1120, 240, 1, 1); }
+            @Override public com.sighs.apricityui.layout.Size getViewportSize() { return new com.sighs.apricityui.layout.Size(1120, 240); }
+        };
+        Document.runWithContext(document, () -> {
+            initialize(document);
+            document.registerStylesheet("html,body{display:block;width:1120px;height:240px;overflow:hidden} .dlc-tooltip{position:fixed;width:240px;max-height:120px;padding:16px;overflow-y:auto} .tooltip-title,.tooltip-description,.tooltip-detail,.tooltip-hint{display:block} .tooltip-description{white-space:pre-wrap}", "dlc_manager/ui/page.css", 0);
+            var row = document.body.appendChild(document.createElement("div"));
+            var tooltip = new DlcUiTooltip(document);
+            String description = "Line\n".repeat(40);
+            tooltip.bind(row, () -> new DlcUiTooltip.Content("DLC", description, List.of(), ""));
+            document.commitPendingStyleRecalcForRender();
+            document.commitRenderState();
+
+            mouse(row, "mouseenter", 100, 100);
+            tooltip.update();
+            document.commitPendingStyleRecalcForRender();
+            document.commitRenderState();
+            tooltip.update();
+
+            var panel = document.getElementById("dlc-tooltip");
+            assertEquals("false", panel.getAttribute("aria-hidden"));
+            assertTrue(panel.hasVerticalScrollRange(), "Tooltip content must exceed viewport max-height");
+
+            var upAtTop = wheel(document, row, -50);
+            assertFalse(upAtTop.defaultPrevented);
+            assertEquals("true", panel.getAttribute("aria-hidden"));
+
+            mouse(row, "mouseenter", 100, 100);
+            tooltip.update();
+            document.commitPendingStyleRecalcForRender();
+            document.commitRenderState();
+            tooltip.update();
+            assertEquals("false", panel.getAttribute("aria-hidden"));
+
+            var down = wheel(document, row, 50);
+            assertTrue(down.defaultPrevented);
+            assertEquals("false", panel.getAttribute("aria-hidden"));
+            assertTrue(panel.getTargetScrollTop() > 0);
+
+            var downToBottom = wheel(document, row, 10000);
+            assertTrue(downToBottom.defaultPrevented);
+            assertEquals("false", panel.getAttribute("aria-hidden"));
+
+            var downAtBottom = wheel(document, row, 50);
+            assertFalse(downAtBottom.defaultPrevented);
+            assertEquals("true", panel.getAttribute("aria-hidden"));
+        });
+    }
+
     private static class TooltipDocument extends Document {
         final AtomicInteger dirtyMask = new AtomicInteger();
         final AtomicReference<ApricityViewport> viewport = new AtomicReference<>(new ApricityViewport(1120, 640, 1, 1));
@@ -268,5 +319,15 @@ class DlcUiTooltipTest {
         event.target = target;
         event.currentTarget = target;
         target.dispatchEvent(event);
+    }
+
+    private MouseEvent wheel(Document document, Element target, double delta) {
+        var event = new MouseEvent("wheel", new Position(100, 100), 0);
+        event.scrollDelta = delta;
+        event.deltaY = delta;
+        event.cancelable = true;
+        event.target = target;
+        document.dispatchEvent(event);
+        return event;
     }
 }

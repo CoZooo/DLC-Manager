@@ -19,9 +19,13 @@ final class DlcUiScroll {
     }
 
     static boolean scrollBy(Element element, double delta) {
+        if (!Double.isFinite(delta) || delta == 0) return false;
         double limit = limit(element);
-        if (limit == 0) return false;
-        element.scrollTo(0, clamp(element.getTargetScrollTop() + delta, limit));
+        if (limit <= 0) return false;
+        double current = clamp(element.getTargetScrollTop(), limit);
+        double next = clamp(current + delta, limit);
+        if (Math.abs(next - current) <= 1.0e-6) return false;
+        element.scrollTo(0, next);
         return true;
     }
 

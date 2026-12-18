@@ -80,6 +80,29 @@ class DlcUiScrollTest {
         });
     }
 
+    @Test void scrollByReturnsFalseAtTopAndBottomAndForInvalidDeltas() {
+        withDocument(newDocument(), document -> {
+            Element element = output(document, 500);
+            assertFalse(DlcUiScroll.scrollBy(element, 0));
+            assertFalse(DlcUiScroll.scrollBy(element, Double.NaN));
+            assertFalse(DlcUiScroll.scrollBy(element, Double.POSITIVE_INFINITY));
+            assertFalse(DlcUiScroll.scrollBy(element, -50));
+            assertEquals(0, element.getTargetScrollTop(), 0.001);
+
+            assertTrue(DlcUiScroll.scrollBy(element, 120));
+            assertEquals(120, element.getTargetScrollTop(), 0.001);
+
+            assertTrue(DlcUiScroll.scrollBy(element, 1000));
+            assertEquals(400, element.getTargetScrollTop(), 0.001);
+
+            assertFalse(DlcUiScroll.scrollBy(element, 50));
+            assertEquals(400, element.getTargetScrollTop(), 0.001);
+
+            assertTrue(DlcUiScroll.scrollBy(element, -80));
+            assertEquals(320, element.getTargetScrollTop(), 0.001);
+        });
+    }
+
     @Test void loadingTooltipContentDoesNotPullTheSyncListBackToTheTop() throws Exception {
         var document = newDocument();
         String cssRoot = "/assets/apricityui/apricity/dlc_manager/ui/";

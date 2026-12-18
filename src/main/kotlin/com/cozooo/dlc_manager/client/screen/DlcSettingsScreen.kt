@@ -69,7 +69,7 @@ abstract class DlcSettingsScreen(page: DlcUiPage, parent: Screen?, title: Compon
         filterAsync(query, if (query.isBlank()) emptyList() else searchEntries) { matches ->
             if (transitionRevision == categoryTransitionRevision && query.isBlank()) {
                 captureUiChange(list)
-                list.scrollTop = 0.0
+                list.setScrollTop(0.0)
             }
             val categoryNames = if (query.isBlank()) categories[category].orEmpty().map { it.name }.toSet() else emptySet()
             var count = 0
