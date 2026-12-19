@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import JSZip from "jszip";
+import { ChevronRight, FileCode2, FilePlus2, FolderOpen, PackageOpen } from "lucide-react";
 import { Sidebar } from "../components/Sidebar";
 import { NoticePreview } from "../components/NoticePreview";
 import { RawDcEditor } from "../components/RawDcEditor";
@@ -30,10 +31,18 @@ import {
 import { formatPresetListFieldsInRaw, serializeStructuredDocumentWithPreservedRaw } from "../services/document/simpleDc";
 import { EDITOR_LOCALE_STORAGE_KEY, EditorLocale, t, translateStaticText } from "../i18n/editorI18n";
 import { detectWorkspaceVersionHints } from "../services/modLookup/applyLookupResult";
+import {
+  EditorTheme,
+  applyEditorTheme,
+  isEditorTheme,
+  persistEditorTheme,
+  resolveInitialTheme
+} from "../services/theme";
 
 declare global {
   interface Window {
     __dlcEditorSetLocale?: (locale: EditorLocale) => void;
+    __dlcEditorSetTheme?: (theme: EditorTheme) => void;
   }
 }
 
@@ -333,6 +342,11 @@ function isEditableFocusTarget(target: EventTarget | null): boolean {
 
 export function App() {
   const initialLocale = loadInitialLocale();
+  const initialThemeRef = useRef<{ theme: EditorTheme; explicit: boolean } | null>(null);
+  if (initialThemeRef.current === null) {
+    initialThemeRef.current = resolveInitialTheme();
+  }
+  const themeExplicitRef = useRef<boolean>(initialThemeRef.current.explicit);
   const mainPanelRef = useRef<HTMLElement | null>(null);
   const scrollPositionsRef = useRef<Record<EditorView, number>>({
     form: 0,
@@ -344,6 +358,7 @@ export function App() {
   const currentDocumentIdRef = useRef<string | null>(null);
   const persisted = loadPersistedState();
   const [locale, setLocale] = useState<EditorLocale>(initialLocale);
+  const [theme, setTheme] = useState<EditorTheme>(initialThemeRef.current.theme);
   const [targetVersion, setTargetVersion] = useState<EditorTargetVersion>(persisted?.targetVersion ?? "5.0");
   const schemas = useMemo(() => getDocumentSchemas(targetVersion), [targetVersion]);
   const configurableTypes = useMemo(() => getConfigurableDocumentTypes(targetVersion), [targetVersion]);
@@ -363,6 +378,52 @@ export function App() {
     past: [],
     future: []
   });
+
+  useEffect(() => {
+    applyEditorTheme(theme);
+  }, [theme]);
+
+  useEffect(() => {
+    const media = window.matchMedia?.("(prefers-color-scheme: dark)");
+    const onSchemeChange = (event: MediaQueryListEvent) => {
+      if (!themeExplicitRef.current) {
+        setTheme(event.matches ? "dark" : "light");
+      }
+    };
+    media?.addEventListener?.("change", onSchemeChange);
+
+    const onHostTheme = (event: Event) => {
+      const nextTheme = (event as CustomEvent<unknown>).detail;
+      if (isEditorTheme(nextTheme)) {
+        themeExplicitRef.current = true;
+        setTheme(nextTheme);
+        persistEditorTheme(nextTheme);
+      }
+    };
+    window.addEventListener("dlc-editor-theme", onHostTheme);
+    window.__dlcEditorSetTheme = (nextTheme) => {
+      if (isEditorTheme(nextTheme)) {
+        themeExplicitRef.current = true;
+        setTheme(nextTheme);
+        persistEditorTheme(nextTheme);
+      }
+    };
+
+    return () => {
+      media?.removeEventListener?.("change", onSchemeChange);
+      window.removeEventListener("dlc-editor-theme", onHostTheme);
+      delete window.__dlcEditorSetTheme;
+    };
+  }, []);
+
+  const toggleTheme = () => {
+    themeExplicitRef.current = true;
+    setTheme((previous) => {
+      const next = previous === "dark" ? "light" : "dark";
+      persistEditorTheme(next);
+      return next;
+    });
+  };
 
   useEffect(() => {
     const onHostLocale = (event: Event) => {
@@ -913,6 +974,9 @@ export function App() {
 
   const selectDocument = (id: string) => {
     setActiveDocumentId(id);
+    if (homeVisible) {
+      setSidebarVisible(false);
+    }
     setHomeVisible(false);
   };
 
@@ -978,12 +1042,15 @@ export function App() {
         allowPreview={allowPreview}
         sidebarVisible={sidebarVisible}
         locale={locale}
+        theme={theme}
+        onChangeLocale={setLocale}
         onGoHome={() => {
           setHomeVisible(true);
           setSidebarVisible(true);
           setStatus(t(locale, "goHomeStatus"));
         }}
         onToggleSidebar={() => setSidebarVisible((previous) => !previous)}
+        onToggleTheme={toggleTheme}
         onChangeView={changeActiveView}
         onSelectDocument={selectDocument}
         onSelectPreviousDocument={selectPreviousDocument}
@@ -1005,7 +1072,6 @@ export function App() {
             showDocumentActions={!homeVisible}
             onTypeSelect={setCurrentType}
             onChangeTargetVersion={changeTargetVersion}
-            onChangeLocale={setLocale}
             onNew={createNew}
             onImport={importDocument}
           />
@@ -1014,18 +1080,33 @@ export function App() {
         <main className="main-panel" ref={mainPanelRef}>
           {homeVisible && (
             <section className="welcome">
+              <img className="welcome-logo" width="104" height="104" src={`${import.meta.env.BASE_URL}favicon.png`} alt="" />
               <h1>{t(locale, "homeTitle")}</h1>
-              <p>{t(locale, "homeDescription")}</p>
-              <div className={`welcome-actions${currentType === "info" ? "" : " welcome-actions-two"}`}>
-                <button onClick={createNew}>{t(locale, "newConfig")}</button>
-                <button onClick={importDocument}>{t(locale, "importDc")}</button>
+              <p className="welcome-selection">
+                <strong>{schemas[currentType].label}</strong>
+                <span>{translateStaticText(locale, schemas[currentType].summary)?.split("\n")[0]}</span>
+                <span>DLC Manager {targetVersion}</span>
+              </p>
+              <div className="welcome-actions">
+                <button className="primary-action" onClick={createNew}><FilePlus2 size={18} aria-hidden />{t(locale, "newConfig")}</button>
+                <button onClick={importDocument}><FolderOpen size={18} aria-hidden />{t(locale, "importDc")}</button>
                 {currentType === "info" ? (
-                  <button onClick={createFromDlcFile}>{t(locale, "importFromDlc")}</button>
+                  <button onClick={createFromDlcFile}><PackageOpen size={18} aria-hidden />{t(locale, "importFromDlc")}</button>
                 ) : null}
               </div>
-              <div className="welcome-note">
-                {t(locale, "homeNote")}
-              </div>
+              {documents.length > 0 && (
+                <div className="open-documents">
+                  <h2>{t(locale, "openDocuments")}</h2>
+                  {documents.map((item) => (
+                    <button key={item.id} onClick={() => selectDocument(item.id)}>
+                      <FileCode2 size={17} aria-hidden />
+                      <span>{item.name}</span>
+                      {item.isDirty && <span className="dirty-dot">{t(locale, "dirty")}</span>}
+                      <ChevronRight size={16} aria-hidden />
+                    </button>
+                  ))}
+                </div>
+              )}
             </section>
           )}
 
@@ -1069,9 +1150,9 @@ export function App() {
                 <section className="panel">
                   <div className="panel-title">{t(locale, "validationTitle")}</div>
                   <div className="validation-summary">
-                    <span>{t(locale, "validationError")}: {validationSummary.error}</span>
-                    <span>{t(locale, "validationWarning")}: {validationSummary.warning}</span>
-                    <span>{t(locale, "validationInfo")}: {validationSummary.info}</span>
+                    <span className="error">{t(locale, "validationError")}: {validationSummary.error}</span>
+                    <span className="warning">{t(locale, "validationWarning")}: {validationSummary.warning}</span>
+                    <span className="info">{t(locale, "validationInfo")}: {validationSummary.info}</span>
                   </div>
                   <div className="issue-list">
                     {editingDocument.issues.length === 0 && <div className="issue ok">{t(locale, "validationNoIssues")}</div>}

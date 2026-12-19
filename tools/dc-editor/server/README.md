@@ -33,7 +33,7 @@
 | `MOD_INDEX_URL` | 空 | 可选外部中文模组词库（JSON 或 CSV）的远程 URL |
 | `MOD_INDEX_RELOAD_MS` | `0` | 外部词库定时重载间隔（毫秒，最小 `10000`） |
 | `ALLOW_MCIM_FALLBACK` | `true` | 官方 CurseForge 瞬时 5xx 时是否回退到 MCIM |
-| `ENABLE_MCIM_TRANSLATE` | `true` | 是否附带 MCIM 中文简介 |
+| `ENABLE_MCIM_TRANSLATE` | `false` | 是否附带 MCIM 中文简介（因上游接口不稳定，当前默认关闭） |
 | `PREFER_MODRINTH_MIRROR` | `false` | 大陆服务器可设为 `true` 优先请求 MCIM Modrinth 镜像 |
 
 ### 外部词库格式（JSON / CSV 自动识别）

@@ -1,9 +1,15 @@
 import { ChangeEvent, InputHTMLAttributes, KeyboardEvent as ReactKeyboardEvent, MouseEvent, ReactElement, ReactNode, TextareaHTMLAttributes, cloneElement, isValidElement, useEffect, useLayoutEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
+import {
+  Bold, Code, FilePenLine, Heading, Italic, Link, List, ListOrdered, Minus,
+  Palette, Plus, Quote, RemoveFormatting, Search, Shuffle, Strikethrough,
+  Trash2, Underline
+} from "lucide-react";
 import { DocumentSchema, ROOT_SECTION_KEY, StructuredModel, StructuredValue } from "../models/editor";
 import { EditorLocale, t, translateStaticText } from "../i18n/editorI18n";
 import { inferDefaultResourceKind, sectionSupportsModLookup } from "../services/modLookup/applyLookupResult";
 import { ModLookupModal } from "./ModLookupModal";
+import { Dropdown } from "./Dropdown";
 
 interface StructuredEditorProps {
   schema: DocumentSchema;
@@ -83,15 +89,17 @@ export function StructuredEditor(props: StructuredEditorProps) {
   };
 
   return (
-    <section className="panel">
-      <div className="panel-title">{t(props.locale, "formTitle")}</div>
+    <section className="panel structured-panel">
+      <h1 className="panel-title">{t(props.locale, "formTitle")}</h1>
       {props.fileName !== undefined && props.onFileNameChange && (
         <div className="section-card document-name-card">
           <div className="field">
-            <label className="field-label">
+            <label className="field-label" htmlFor="document-name">
+              <FilePenLine size={17} aria-hidden />
               <span>{t(props.locale, "fileName")}</span>
             </label>
             <UndoableInput
+              id="document-name"
               type="text"
               value={props.fileName}
               onChangeValue={props.onFileNameChange}
@@ -104,14 +112,14 @@ export function StructuredEditor(props: StructuredEditorProps) {
         {[...props.schema.sections, ...generatedSections].map((section) => (
           <div key={section.key} className="section-card">
             <div className="section-header">
-              <div className="section-title">{translateStaticText(props.locale, section.label) || section.label}</div>
+              <h2 className="section-title">{translateStaticText(props.locale, section.label) || section.label}</h2>
               {sectionSupportsModLookup(section) && (
                 <button
                   type="button"
                   className="secondary-action mod-lookup-trigger"
                   onClick={() => setLookupSectionKey(section.key)}
                 >
-                  {t(props.locale, "modLookupButton")}
+                  <Search size={15} aria-hidden />{t(props.locale, "modLookupButton")}
                 </button>
               )}
             </div>
@@ -152,7 +160,7 @@ export function StructuredEditor(props: StructuredEditorProps) {
                 };
 
                 return (
-                  <div key={`${section.key}.${field.key}`} className="field">
+                  <div key={`${section.key}.${field.key}`} className={`field field-${field.kind}`}>
                     {label}
                     {props.schema.type === "update" && section.key === ROOT_SECTION_KEY && field.key === "UpdateDLCM" && (
                       <UpdateDLCMField
@@ -221,7 +229,9 @@ export function StructuredEditor(props: StructuredEditorProps) {
                     {field.kind === "boolean" && (
                       <ToggleButton
                         checked={Boolean(value)}
-                        label={resolveToggleLabel(props.locale, field.help, field.toggleLabels)}
+                        ariaLabel={field.toggleLabels
+                          ? `${field.label} (${translateStaticText(props.locale, field.toggleLabels.checked)})`
+                          : field.label}
                         onToggle={() =>
                           props.onChange(withValue(model, section.key, field.key, !Boolean(value)))
                         }
@@ -285,27 +295,12 @@ export function StructuredEditor(props: StructuredEditorProps) {
                       />
                     )}
                     {field.kind === "select" && (
-                      <select
-                        className={
-                          field.key === "mode"
-                            ? "compact-select compact-select-mode"
-                            : field.key === "type"
-                            ? "compact-select"
-                            : field.key === "platform" && section.key === "version"
-                              ? "compact-select compact-select-platform"
-                            : field.key === "ShowFrequency"
-                              ? "compact-select compact-select-frequency"
-                              : undefined
-                        }
+                      <Dropdown
+                        label={field.label}
+                        options={field.options ?? []}
                         value={typeof value === "string" ? value : field.options?.[0]?.value || ""}
-                        onChange={(event) => props.onChange(withValue(model, section.key, field.key, event.target.value))}
-                      >
-                        {(field.options || []).map((option) => (
-                          <option key={option.value} value={option.value}>
-                            {option.label}
-                          </option>
-                        ))}
-                      </select>
+                        onChange={(next) => props.onChange(withValue(model, section.key, field.key, next))}
+                      />
                     )}
                   </div>
                 );
@@ -328,7 +323,8 @@ export function StructuredEditor(props: StructuredEditorProps) {
               />
             )}
             {prefixKeyOf(section.key) && (
-              <button type="button" className="secondary-action" onClick={() => removeSection(section.key)}>
+              <button type="button" className="secondary-action danger-action" onClick={() => removeSection(section.key)}>
+                <Trash2 size={15} aria-hidden />
                 {t(props.locale, "removeRemoteEntry")}
               </button>
             )}
@@ -417,11 +413,15 @@ function UpdateDLCMField(props: UpdateDLCMFieldProps) {
 
   return (
     <div className="update-dlcm-field">
-      <select
-        className="compact-select"
+      <Dropdown
+        label="UpdateDLCM"
         value={mode}
-        onChange={(event) => {
-          const nextMode = event.target.value as "off" | "latest" | "version";
+        options={[
+          { value: "off", label: t(props.locale, "updateDLCMOff") },
+          { value: "latest", label: t(props.locale, "updateDLCMLatest") },
+          { value: "version", label: t(props.locale, "updateDLCMVersion") }
+        ]}
+        onChange={(nextMode) => {
           setMode(nextMode);
           if (nextMode === "off") {
             props.onChange(undefined);
@@ -432,11 +432,7 @@ function UpdateDLCMField(props: UpdateDLCMFieldProps) {
             return;
           }
         }}
-      >
-        <option value="off">{t(props.locale, "updateDLCMOff")}</option>
-        <option value="latest">{t(props.locale, "updateDLCMLatest")}</option>
-        <option value="version">{t(props.locale, "updateDLCMVersion")}</option>
-      </select>
+      />
       {mode === "version" && (
         <UndoableInput
           type="text"
@@ -548,8 +544,8 @@ function FolderMetadataEditor(props: StructuredEditorProps & { model: Structured
           .map(([field, value]) => [field.slice(12), value]));
         return (
           <div className="section-card" key={section}>
-            <div className="section-title">{JSON.parse(section)}</div>
-            <div className="field">
+            <div className="section-header"><h2 className="section-title">{JSON.parse(section)}</h2></div>
+            <div className="field field-number">
               <label className="field-label">{t(props.locale, "folderPriority")}</label>
               <UndoableInput className="folder-priority" type="number" step="1" min="-2147483648" max="2147483647" value={String(values.priority ?? 0)} onChangeValue={(value) => {
                 const number = Number(value);
@@ -566,7 +562,7 @@ function FolderMetadataEditor(props: StructuredEditorProps & { model: Structured
                 }
                 props.onChange({ ...props.model, [section]: remaining });
               }} />
-            <button type="button" className="secondary-action" onClick={() => {
+            <button type="button" className="secondary-action danger-action" onClick={() => {
               const { [section]: removed, ...remaining } = props.model;
               props.onChange(remaining);
             }}>{t(props.locale, "removeFolder")}</button>
@@ -665,6 +661,7 @@ function DynamicLocaleSection(props: DynamicLocaleSectionProps) {
             <div className="locale-row-actions">
               <label className="field-label field-label-ghost">{t(props.locale, "action")}</label>
               <button type="button" onClick={() => removeRow(index)} disabled={rows.length === 1 && !row.locale && !row.value}>
+                <Trash2 size={15} aria-hidden />
                 {t(props.locale, "delete")}
               </button>
             </div>
@@ -672,6 +669,7 @@ function DynamicLocaleSection(props: DynamicLocaleSectionProps) {
         </div>
       ))}
       <button type="button" className="secondary-action" onClick={addRow}>
+        <Plus size={15} aria-hidden />
         {t(props.locale, "addLanguage")}
       </button>
     </div>
@@ -735,6 +733,7 @@ function LocalizedLinksEditor(props: LocalizedLinksEditorProps) {
       {rows.map((row, index) => (
         <div key={row.id} className="locale-row localized-link-row">
           <button type="button" className="localized-link-delete-button" onClick={() => removeRow(index)}>
+            <Trash2 size={15} aria-hidden />
             {t(props.locale, "delete")}
           </button>
           <div className="localized-link-row-main">
@@ -757,6 +756,7 @@ function LocalizedLinksEditor(props: LocalizedLinksEditorProps) {
         </div>
       ))}
       <button type="button" className="secondary-action" onClick={addRow}>
+        <Plus size={15} aria-hidden />
         {t(props.locale, "addLocalizedLinks")}
       </button>
     </div>
@@ -1579,32 +1579,32 @@ function FormattedTextarea(props: FormattedTextareaProps) {
       {toolbarMode === "mc-markdown" && (
         <div className="format-toolbar markdown-toolbar">
           <span className="format-toolbar-label">{t(locale, "markdownToolbar")}</span>
-          <button type="button" title={t(locale, "markdownHeading")} onMouseDown={keepTextareaSelection} onClick={() => applyMarkdownLinePrefix("# ")}>
-            {t(locale, "markdownHeading")}
+          <button type="button" title={t(locale, "markdownHeading")} aria-label={t(locale, "markdownHeading")} onMouseDown={keepTextareaSelection} onClick={() => applyMarkdownLinePrefix("# ")}>
+            <Heading size={16} aria-hidden />
           </button>
-          <button type="button" title={t(locale, "markdownBold")} onMouseDown={keepTextareaSelection} onClick={() => applyMarkdownWrap("**")}>
-            {t(locale, "markdownBold")}
+          <button type="button" title={t(locale, "markdownBold")} aria-label={t(locale, "markdownBold")} onMouseDown={keepTextareaSelection} onClick={() => applyMarkdownWrap("**")}>
+            <Bold size={16} aria-hidden />
           </button>
-          <button type="button" title={t(locale, "markdownItalic")} onMouseDown={keepTextareaSelection} onClick={() => applyMarkdownWrap("*")}>
-            {t(locale, "markdownItalic")}
+          <button type="button" title={t(locale, "markdownItalic")} aria-label={t(locale, "markdownItalic")} onMouseDown={keepTextareaSelection} onClick={() => applyMarkdownWrap("*")}>
+            <Italic size={16} aria-hidden />
           </button>
-          <button type="button" title={t(locale, "markdownQuote")} onMouseDown={keepTextareaSelection} onClick={() => applyMarkdownLinePrefix("> ")}>
-            {t(locale, "markdownQuote")}
+          <button type="button" title={t(locale, "markdownQuote")} aria-label={t(locale, "markdownQuote")} onMouseDown={keepTextareaSelection} onClick={() => applyMarkdownLinePrefix("> ")}>
+            <Quote size={16} aria-hidden />
           </button>
-          <button type="button" title={t(locale, "markdownList")} onMouseDown={keepTextareaSelection} onClick={() => applyMarkdownLinePrefix("- ")}>
-            {t(locale, "markdownList")}
+          <button type="button" title={t(locale, "markdownList")} aria-label={t(locale, "markdownList")} onMouseDown={keepTextareaSelection} onClick={() => applyMarkdownLinePrefix("- ")}>
+            <List size={16} aria-hidden />
           </button>
-          <button type="button" title={t(locale, "markdownOrderedList")} onMouseDown={keepTextareaSelection} onClick={insertMarkdownOrderedList}>
-            {t(locale, "markdownOrderedList")}
+          <button type="button" title={t(locale, "markdownOrderedList")} aria-label={t(locale, "markdownOrderedList")} onMouseDown={keepTextareaSelection} onClick={insertMarkdownOrderedList}>
+            <ListOrdered size={16} aria-hidden />
           </button>
-          <button type="button" title={t(locale, "markdownLink")} onMouseDown={keepTextareaSelection} onClick={insertMarkdownLink}>
-            {t(locale, "markdownLink")}
+          <button type="button" title={t(locale, "markdownLink")} aria-label={t(locale, "markdownLink")} onMouseDown={keepTextareaSelection} onClick={insertMarkdownLink}>
+            <Link size={16} aria-hidden />
           </button>
-          <button type="button" title={t(locale, "markdownInlineCode")} onMouseDown={keepTextareaSelection} onClick={() => applyMarkdownWrap("`")}>
-            {t(locale, "markdownInlineCode")}
+          <button type="button" title={t(locale, "markdownInlineCode")} aria-label={t(locale, "markdownInlineCode")} onMouseDown={keepTextareaSelection} onClick={() => applyMarkdownWrap("`")}>
+            <Code size={16} aria-hidden />
           </button>
-          <button type="button" title={t(locale, "markdownDivider")} onMouseDown={keepTextareaSelection} onClick={() => insertAtCursor("\n---\n")}>
-            {t(locale, "markdownDivider")}
+          <button type="button" title={t(locale, "markdownDivider")} aria-label={t(locale, "markdownDivider")} onMouseDown={keepTextareaSelection} onClick={() => insertAtCursor("\n---\n")}>
+            <Minus size={16} aria-hidden />
           </button>
         </div>
       )}
@@ -1612,15 +1612,27 @@ function FormattedTextarea(props: FormattedTextareaProps) {
         {toolbarMode === "mc-markdown" && (
           <span className="format-toolbar-label">{t(locale, "mcToolbar")}</span>
         )}
-        <button type="button" title={t(locale, "mcBold")} onMouseDown={keepTextareaSelection} onClick={() => applyWrap("§l")}>{t(locale, "mcBold")}</button>
-        <button type="button" title={t(locale, "mcItalic")} onMouseDown={keepTextareaSelection} onClick={() => applyWrap("§o")}>{t(locale, "mcItalic")}</button>
-        <button type="button" title={t(locale, "mcUnderline")} onMouseDown={keepTextareaSelection} onClick={() => applyWrap("§n")}>{t(locale, "mcUnderline")}</button>
-        <button type="button" title={t(locale, "mcStrikethrough")} onMouseDown={keepTextareaSelection} onClick={() => applyWrap("§m")}>{t(locale, "mcStrikethrough")}</button>
-        <button type="button" title={t(locale, "mcObfuscated")} onMouseDown={keepTextareaSelection} onClick={() => applyWrap("§k")}>{t(locale, "mcObfuscated")}</button>
-        <button type="button" title={t(locale, "mcReset")} onMouseDown={keepTextareaSelection} onClick={() => insertAtCursor("§r")}>{t(locale, "mcReset")}</button>
+        <button type="button" title={t(locale, "mcBold")} aria-label={t(locale, "mcBold")} onMouseDown={keepTextareaSelection} onClick={() => applyWrap("§l")}>
+          <Bold size={16} aria-hidden />
+        </button>
+        <button type="button" title={t(locale, "mcItalic")} aria-label={t(locale, "mcItalic")} onMouseDown={keepTextareaSelection} onClick={() => applyWrap("§o")}>
+          <Italic size={16} aria-hidden />
+        </button>
+        <button type="button" title={t(locale, "mcUnderline")} aria-label={t(locale, "mcUnderline")} onMouseDown={keepTextareaSelection} onClick={() => applyWrap("§n")}>
+          <Underline size={16} aria-hidden />
+        </button>
+        <button type="button" title={t(locale, "mcStrikethrough")} aria-label={t(locale, "mcStrikethrough")} onMouseDown={keepTextareaSelection} onClick={() => applyWrap("§m")}>
+          <Strikethrough size={16} aria-hidden />
+        </button>
+        <button type="button" title={t(locale, "mcObfuscated")} aria-label={t(locale, "mcObfuscated")} onMouseDown={keepTextareaSelection} onClick={() => applyWrap("§k")}>
+          <Shuffle size={16} aria-hidden />
+        </button>
+        <button type="button" title={t(locale, "mcReset")} aria-label={t(locale, "mcReset")} onMouseDown={keepTextareaSelection} onClick={() => insertAtCursor("§r")}>
+          <RemoveFormatting size={16} aria-hidden />
+        </button>
         <div className="format-color-picker">
-          <button type="button" title={t(locale, "mcColor")} onMouseDown={keepTextareaSelection} onClick={() => setShowColorPicker((value) => !value)}>
-            {t(locale, "mcColor")}
+          <button type="button" title={t(locale, "mcColor")} aria-label={t(locale, "mcColor")} onMouseDown={keepTextareaSelection} onClick={() => setShowColorPicker((value) => !value)} aria-expanded={showColorPicker}>
+            <Palette size={16} aria-hidden />
           </button>
           {showColorPicker && (
             <div className="format-color-popover">
@@ -1909,24 +1921,23 @@ function toLanguageVisibilityValue(items: string[]): string[] {
   return items.map((item) => item.trim()).filter(Boolean);
 }
 
-interface ToggleButtonProps {
+type ToggleButtonProps = {
   checked: boolean;
-  label: string;
   onToggle(): void;
-}
+} & ({ label: string; ariaLabel?: never } | { label?: never; ariaLabel: string });
 
 function ToggleButton(props: ToggleButtonProps) {
   return (
     <button
       type="button"
-      className={`toggle-button${props.checked ? " is-active" : ""}`}
-      aria-pressed={props.checked}
+      className="toggle-button"
+      role="switch"
+      aria-label={props.ariaLabel}
+      aria-checked={props.checked}
       onClick={props.onToggle}
     >
-      <span className={`toggle-button-box${props.checked ? " is-active" : ""}`} aria-hidden="true">
-        {props.checked ? "✓" : ""}
-      </span>
-      <span className="toggle-button-label">{props.label}</span>
+      <span className="toggle-button-box" aria-hidden="true" />
+      {props.label && <span className="toggle-button-label">{props.label}</span>}
     </button>
   );
 }
@@ -2209,18 +2220,4 @@ function parseUpdateModifyRows(value: string): Array<{ target: string; find: str
       return { target, find, replace, which };
     });
   return rows.length > 0 ? rows : [{ target: "", find: "", replace: "", which: "" }];
-}
-
-function resolveToggleLabel(
-  locale: EditorLocale,
-  help: string | undefined,
-  toggleLabels: { checked: string; unchecked: string } | undefined
-): string {
-  if (toggleLabels) {
-    return translateStaticText(locale, toggleLabels.checked) || toggleLabels.checked;
-  }
-  if (help?.includes("是否")) {
-    return t(locale, "yes");
-  }
-  return t(locale, "enabled");
 }

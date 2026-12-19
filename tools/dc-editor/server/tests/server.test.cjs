@@ -750,3 +750,67 @@ test("search server gzips large JSON responses and resolves slimmed CF items fro
     await handle.stop();
   }
 });
+
+test("search server sets Access-Control-Max-Age and omits CORS headers when disableCors is true", async () => {
+  const baseConfig = {
+    port: 0,
+    host: "127.0.0.1",
+    rateLimitRpm: 0,
+    trustProxy: false,
+    modIndexReloadMs: 0,
+    allowMcimFallback: true,
+    enableMcimTranslate: false,
+    preferModrinthMirror: false,
+    userAgent: "TestAgent/1.0"
+  };
+
+  const handleWithCors = createSearchHttpServer(
+    { ...baseConfig, allowedOrigins: ["https://dc.cozooo.com"] },
+    { logger: { info: () => {}, warn: () => {}, error: () => {} } }
+  );
+  const boundWithCors = await handleWithCors.start();
+  try {
+    const preflight = await rawHttpRequest(
+      boundWithCors.port,
+      "OPTIONS",
+      "/v1/search?q=dlc",
+      undefined,
+      { Origin: "https://dc.cozooo.com" }
+    );
+    assert.equal(preflight.status, 204);
+    assert.equal(preflight.headers["access-control-allow-origin"], "https://dc.cozooo.com");
+    assert.equal(preflight.headers["access-control-max-age"], "86400");
+  } finally {
+    await handleWithCors.stop();
+  }
+
+  const handleWithoutCors = createSearchHttpServer(
+    { ...baseConfig, allowedOrigins: [], disableCors: true },
+    { logger: { info: () => {}, warn: () => {}, error: () => {} } }
+  );
+  const boundWithoutCors = await handleWithoutCors.start();
+  try {
+    const preflight = await rawHttpRequest(
+      boundWithoutCors.port,
+      "OPTIONS",
+      "/v1/search?q=dlc",
+      undefined,
+      { Origin: "https://dc.cozooo.com" }
+    );
+    assert.equal(preflight.status, 204);
+    assert.equal(preflight.headers["access-control-allow-origin"], undefined);
+    assert.equal(preflight.headers["access-control-max-age"], undefined);
+
+    const health = await rawHttpRequest(
+      boundWithoutCors.port,
+      "GET",
+      "/healthz",
+      undefined,
+      { Origin: "https://dc.cozooo.com" }
+    );
+    assert.equal(health.status, 200);
+    assert.equal(health.headers["access-control-allow-origin"], undefined);
+  } finally {
+    await handleWithoutCors.stop();
+  }
+});

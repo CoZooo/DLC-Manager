@@ -22,6 +22,7 @@ export interface SearchServerConfig {
   curseforgeApiKey?: string;
   apiKeys?: string[];
   allowedOrigins: string[];
+  disableCors?: boolean;
   corsAllowHeaders?: string[];
   rateLimitRpm: number;
   trustProxy: boolean;
@@ -370,15 +371,20 @@ export function createSearchHttpServer(
 
   const server = http.createServer(async (req, res) => {
     const requestOrigin = typeof req.headers.origin === "string" ? req.headers.origin : undefined;
-    const cors = parseAllowedOrigin(requestOrigin, config.allowedOrigins);
-    const corsHeaders: Record<string, string> = cors.allowed
-      ? {
-          "Access-Control-Allow-Origin": cors.headerValue,
-          "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-          "Access-Control-Allow-Headers": corsAllowHeadersValue,
-          Vary: "Origin"
-        }
-      : { Vary: "Origin" };
+    const cors = config.disableCors
+      ? { allowed: true, headerValue: "" }
+      : parseAllowedOrigin(requestOrigin, config.allowedOrigins);
+    const corsHeaders: Record<string, string> = config.disableCors
+      ? {}
+      : cors.allowed
+        ? {
+            "Access-Control-Allow-Origin": cors.headerValue,
+            "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+            "Access-Control-Allow-Headers": corsAllowHeadersValue,
+            "Access-Control-Max-Age": "86400",
+            Vary: "Origin"
+          }
+        : { Vary: "Origin" };
 
     if (req.method === "OPTIONS") {
       if (!cors.allowed) {

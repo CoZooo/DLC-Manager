@@ -4,10 +4,16 @@ function loadConfigFromEnv(): SearchServerConfig {
   const port = Number.parseInt(process.env.PORT || "8787", 10);
   const rateLimitRpm = Number.parseInt(process.env.RATE_LIMIT_RPM || "120", 10);
   const modIndexReloadMs = Number.parseInt(process.env.MOD_INDEX_RELOAD_MS || "0", 10);
-  const rawOrigins = (process.env.ALLOWED_ORIGINS || "*")
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
+  const rawAllowedOriginsEnv = (process.env.ALLOWED_ORIGINS || "*").trim();
+  const disableCors =
+    process.env.CORS_ENABLED === "false"
+    || rawAllowedOriginsEnv.toLowerCase() === "off";
+  const rawOrigins = disableCors
+    ? []
+    : rawAllowedOriginsEnv
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
   const corsAllowHeaders = (process.env.CORS_ALLOW_HEADERS || "")
     .split(",")
     .map((s) => s.trim())
@@ -29,7 +35,8 @@ function loadConfigFromEnv(): SearchServerConfig {
     basePath: process.env.BASE_PATH?.trim() || undefined,
     curseforgeApiKey: process.env.CURSEFORGE_API_KEY?.trim() || undefined,
     apiKeys,
-    allowedOrigins: rawOrigins.length > 0 ? rawOrigins : ["*"],
+    allowedOrigins: disableCors ? [] : rawOrigins.length > 0 ? rawOrigins : ["*"],
+    disableCors,
     corsAllowHeaders,
     rateLimitRpm: Number.isFinite(rateLimitRpm) && rateLimitRpm >= 0 ? rateLimitRpm : 120,
     trustProxy: process.env.TRUST_PROXY === "true",
@@ -37,7 +44,7 @@ function loadConfigFromEnv(): SearchServerConfig {
     modIndexUrl: process.env.MOD_INDEX_URL?.trim() || undefined,
     modIndexReloadMs: Number.isFinite(modIndexReloadMs) ? modIndexReloadMs : 0,
     allowMcimFallback: process.env.ALLOW_MCIM_FALLBACK !== "false",
-    enableMcimTranslate: process.env.ENABLE_MCIM_TRANSLATE !== "false",
+    enableMcimTranslate: process.env.ENABLE_MCIM_TRANSLATE === "true",
     preferModrinthMirror: process.env.PREFER_MODRINTH_MIRROR === "true",
     userAgent: (process.env.USER_AGENT || "DLC-Manager-DC-Editor-Search/1.0").trim()
   };

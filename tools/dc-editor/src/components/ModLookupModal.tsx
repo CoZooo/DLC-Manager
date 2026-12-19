@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { EditorLocale, t } from "../i18n/editorI18n";
+import { Dropdown } from "./Dropdown";
 import { DocumentSchema, StructuredModel } from "../models/editor";
 import {
   AvailableHelperFillOptions,
@@ -1073,43 +1074,37 @@ export function ModLookupModal(props: ModLookupModalProps) {
             <div className="mod-lookup-detail-layout">
               <div className="mod-lookup-detail-main">
                 <div className="mod-lookup-version-filters">
-                  <select
+                  <Dropdown
+                    label={t(props.locale, "modLookupEnvMcLabel")}
                     value={filterMcVersion}
-                    onChange={(e) => {
-                      const nextMc = e.target.value;
+                    options={[
+                      { value: "all", label: t(props.locale, "modLookupAllMcVersions") },
+                      ...gvOptions.map((gv) => ({ value: gv, label: `MC ${gv}` }))
+                    ]}
+                    onChange={(nextMc) => {
                       setFilterMcVersion(nextMc);
                       savePreferredMcEnvironment({ gameVersion: nextMc });
                       void loadVersionsForProject(selectedProject, nextMc, filterLoader, includePreRelease, {
                         skipResolve: true
                       });
                     }}
-                  >
-                    <option value="all">{t(props.locale, "modLookupAllMcVersions")}</option>
-                    {gvOptions.map((gv) => (
-                      <option key={gv} value={gv}>
-                        MC {gv}
-                      </option>
-                    ))}
-                  </select>
+                  />
 
-                  <select
+                  <Dropdown
+                    label={t(props.locale, "modLookupEnvLoaderLabel")}
                     value={filterLoader}
-                    onChange={(e) => {
-                      const nextLoader = e.target.value;
+                    options={[
+                      { value: "all", label: t(props.locale, "modLookupAllLoaders") },
+                      ...loaderOptions.map((loader) => ({ value: loader, label: loader }))
+                    ]}
+                    onChange={(nextLoader) => {
                       setFilterLoader(nextLoader);
                       savePreferredMcEnvironment({ modLoader: nextLoader });
                       void loadVersionsForProject(selectedProject, filterMcVersion, nextLoader, includePreRelease, {
                         skipResolve: true
                       });
                     }}
-                  >
-                    <option value="all">{t(props.locale, "modLookupAllLoaders")}</option>
-                    {loaderOptions.map((loader) => (
-                      <option key={loader} value={loader}>
-                        {loader}
-                      </option>
-                    ))}
-                  </select>
+                  />
 
                   <label className="mod-lookup-checkbox">
                     <input
@@ -1360,31 +1355,32 @@ export function ModLookupModal(props: ModLookupModalProps) {
                     <div className="mod-lookup-manual-stack">
                       <div className="mod-lookup-select-field">
                         <label>{t(props.locale, "modLookupManualCfFile")}</label>
-                        <select
+                        <Dropdown
+                          label={t(props.locale, "modLookupManualCfFile")}
                           value={overrideCfFileId}
-                          onChange={(e) => setOverrideCfFileId(e.target.value)}
-                        >
-                          <option value="">{t(props.locale, "modLookupLeaveEmpty")}</option>
-                          {versionsResult.allCurseForgeFiles.map((file) => (
-                            <option key={file.id} value={file.id}>
-                              #{file.id} - {file.fileName || file.displayName}
-                            </option>
-                          ))}
-                        </select>
+                          options={[
+                            { value: "", label: t(props.locale, "modLookupLeaveEmpty") },
+                            ...versionsResult.allCurseForgeFiles.map((file) => ({
+                              value: file.id, label: `#${file.id} - ${file.fileName || file.displayName}`
+                            }))
+                          ]}
+                          onChange={setOverrideCfFileId}
+                        />
                       </div>
                       <div className="mod-lookup-select-field">
                         <label>{t(props.locale, "modLookupManualMrVersion")}</label>
-                        <select
+                        <Dropdown
+                          label={t(props.locale, "modLookupManualMrVersion")}
                           value={overrideMrVersionId}
-                          onChange={(e) => setOverrideMrVersionId(e.target.value)}
-                        >
-                          <option value="">{t(props.locale, "modLookupLeaveEmpty")}</option>
-                          {mrDropdownOptions.map((ver) => (
-                            <option key={ver.id} value={ver.id}>
-                              {ver.id} - {ver.versionNumber} ({ver.loaders.join("/")} {ver.gameVersions.slice(0, 2).join(",")})
-                            </option>
-                          ))}
-                        </select>
+                          options={[
+                            { value: "", label: t(props.locale, "modLookupLeaveEmpty") },
+                            ...mrDropdownOptions.map((ver) => ({
+                              value: ver.id,
+                              label: `${ver.id} - ${ver.versionNumber} (${ver.loaders.join("/")} ${ver.gameVersions.slice(0, 2).join(",")})`
+                            }))
+                          ]}
+                          onChange={setOverrideMrVersionId}
+                        />
                       </div>
                     </div>
 

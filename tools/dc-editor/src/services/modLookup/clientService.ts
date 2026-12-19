@@ -9,7 +9,6 @@ import {
 import {
   CurseForgeClient,
   FetchLike,
-  McimTranslateClient,
   ModrinthClient
 } from "./core/upstreamClients";
 import { BUILTIN_ZH_DICTIONARY } from "./core/zhDictionary";
@@ -91,11 +90,21 @@ export function applyBackendAuth(
   return { path, headers: nextHeaders };
 }
 
-function isAbortError(error: unknown, signal?: AbortSignal): boolean {
-  if (signal?.aborted) {
-    return true;
+function isAbortError(_error: unknown, externalSignal?: AbortSignal): boolean {
+  return Boolean(externalSignal?.aborted);
+}
+
+function formatSafeBackendBase(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return "(unset)";
   }
-  return error instanceof Error && (error.name === "AbortError" || error.message === "Aborted");
+  try {
+    const parsed = new URL(trimmed);
+    return `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, "");
+  } catch {
+    return trimmed.split("?")[0].split("#")[0];
+  }
 }
 
 function normalizeBaseUrl(raw: string): string {
@@ -122,6 +131,7 @@ export class ModLookupClientService {
   private backendCooldownUntil = 0;
   private lastBackendError: string | undefined;
   private lastActiveMode: LookupSourceMode;
+  private loggedMissingBackend = false;
   private zhIndex: ZhModIndex = createZhModIndex(BUILTIN_ZH_DICTIONARY);
   private loadedExternalUrl = "";
   private loadingExternalPromise: Promise<void> | null = null;
@@ -136,7 +146,7 @@ export class ModLookupClientService {
         })
       : loadModLookupSettings(this.envDefaults);
     this.fetchImpl = options.fetchImpl ?? fetch;
-    this.backendTimeoutMs = options.backendTimeoutMs ?? 6000;
+    this.backendTimeoutMs = options.backendTimeoutMs ?? 10000;
     this.cooldownMs = options.cooldownMs ?? 90_000;
     this.persistSettings = options.persistSettings ?? true;
     this.externalLoader =
@@ -221,8 +231,15 @@ export class ModLookupClientService {
 
   private tripBackendBreaker(error: unknown): void {
     this.backendCooldownUntil = Date.now() + this.cooldownMs;
-    this.lastBackendError = error instanceof Error ? error.message : String(error);
+    const reason = error instanceof Error ? error.message : String(error);
+    this.lastBackendError = reason;
     this.lastActiveMode = this.inferDefaultMode();
+    if (typeof console !== "undefined") {
+      const safeBase = formatSafeBackendBase(this.settings.backendBaseUrl);
+      console.warn(
+        `[mod-lookup] Primary backend (${safeBase}) failed (${reason}); falling back to local mode for ${Math.round(this.cooldownMs / 1000)}s.`
+      );
+    }
   }
 
   private async ensureExternalIndexReady(): Promise<void> {
@@ -308,7 +325,6 @@ export class ModLookupClientService {
     this.localOrchestrator = new ModSearchOrchestrator({
       modrinth,
       curseforgeClients,
-      translate: new McimTranslateClient({ fetchImpl: this.fetchImpl }),
       getZhIndex: () => this.zhIndex,
       sourceModeForClient,
       defaultSourceMode
@@ -360,6 +376,11 @@ export class ModLookupClientService {
         throw new Error(`Backend HTTP ${response.status}`);
       }
       return (await response.json()) as T;
+    } catch (error) {
+      if (!externalSignal?.aborted && controller.signal.aborted) {
+        throw new Error(`Backend timeout after ${this.backendTimeoutMs}ms`);
+      }
+      throw error;
     } finally {
       clearTimeout(timer);
       if (externalSignal) {
@@ -374,6 +395,12 @@ export class ModLookupClientService {
     limit = 12,
     signal?: AbortSignal
   ): Promise<SearchResponse> {
+    if (!this.settings.backendBaseUrl.trim() && !this.loggedMissingBackend) {
+      this.loggedMissingBackend = true;
+      if (typeof console !== "undefined") {
+        console.info("[mod-lookup] VITE_MOD_SEARCH_API_BASE is not set; using local lookup mode.");
+      }
+    }
     if (this.isBackendReady()) {
       try {
         const params = new URLSearchParams({

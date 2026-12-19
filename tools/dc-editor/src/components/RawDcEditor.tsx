@@ -118,23 +118,23 @@ const dcLanguage = StreamLanguage.define<DcStreamState>({
 });
 
 const dcHighlightStyle = HighlightStyle.define([
-  { tag: tags.keyword, color: "#0033b3" },
-  { tag: tags.propertyName, color: "#871094" },
-  { tag: tags.string, color: "#067d17" },
-  { tag: tags.number, color: "#1750eb" },
-  { tag: tags.bool, color: "#0033b3" },
-  { tag: tags.comment, color: "#8c8c8c" },
-  { tag: tags.operator, color: "#1d2a32" },
-  { tag: [tags.bracket, tags.squareBracket, tags.punctuation], color: "#0033b3" }
+  { tag: tags.keyword, color: "var(--dc-section)" },
+  { tag: tags.propertyName, color: "var(--dc-key)" },
+  { tag: tags.string, color: "var(--dc-string)" },
+  { tag: tags.number, color: "var(--dc-number)" },
+  { tag: tags.bool, color: "var(--dc-boolean)" },
+  { tag: tags.comment, color: "var(--dc-comment)" },
+  { tag: tags.operator, color: "var(--dc-operator)" },
+  { tag: [tags.bracket, tags.squareBracket, tags.punctuation], color: "var(--dc-punct)" }
 ]);
 
 const dcTheme = EditorView.theme({
   "&": {
     minHeight: "62vh",
     fontFamily: "var(--code-font-family)",
-    fontSize: "13px",
-    backgroundColor: "#fcfbf8",
-    color: "#1d2a32"
+    fontSize: "var(--text-base)",
+    backgroundColor: "var(--cm-bg)",
+    color: "var(--ink)"
   },
   ".cm-scroller": {
     overflow: "auto",
@@ -151,24 +151,25 @@ const dcTheme = EditorView.theme({
     whiteSpace: "pre"
   },
   ".cm-content": {
-    caretColor: "#1d2a32"
+    caretColor: "var(--cm-caret)"
   },
   ".cm-cursor, .cm-dropCursor": {
-    borderLeftColor: "#1d2a32"
+    borderLeftColor: "var(--cm-caret)"
   },
   ".cm-selectionBackground, &.cm-focused .cm-selectionBackground, .cm-content ::selection": {
-    backgroundColor: "rgba(88, 116, 212, 0.22)"
+    backgroundColor: "var(--cm-selection)"
   },
   ".cm-gutters": {
-    backgroundColor: "#f6f1e8",
-    color: "#8c8c8c",
-    borderRight: "1px solid #d9cfbf"
+    backgroundColor: "var(--cm-gutter-bg)",
+    color: "var(--cm-gutter-ink)",
+    borderRight: "1px solid var(--cm-gutter-border)"
   },
   ".cm-activeLineGutter": {
-    backgroundColor: "#efe5d4"
+    backgroundColor: "var(--cm-active-gutter-bg)",
+    color: "var(--cm-active-gutter-ink)"
   },
   ".cm-activeLine": {
-    backgroundColor: "rgba(13, 107, 95, 0.06)"
+    backgroundColor: "var(--cm-active-line)"
   },
   ".cm-focused": {
     outline: "none"
