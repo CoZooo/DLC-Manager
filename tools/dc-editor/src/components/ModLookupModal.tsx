@@ -5,11 +5,16 @@ import {
   AvailableHelperFillOptions,
   HelperFillOptions,
   applyModLookupToModel,
+  detectExistingVersionFilters,
   extractSectionLookupIds,
   getAvailableHelperFillOptions
 } from "../services/modLookup/applyLookupResult";
 import { ModLookupClientService } from "../services/modLookup/clientService";
-import { getDefaultModLookupSettings } from "../services/modLookup/config";
+import {
+  getDefaultModLookupSettings,
+  loadPreferredMcEnvironment,
+  savePreferredMcEnvironment
+} from "../services/modLookup/config";
 import { getBuildEnvDefaults } from "../services/modLookup/envDefaults";
 import { parseDirectLookupInput } from "../services/modLookup/core/urlParser";
 import {
@@ -30,6 +35,15 @@ export interface ModLookupModalProps {
   onApply(nextModel: StructuredModel): void;
   onClose(): void;
 }
+
+const ALL_HELPERS_ENABLED: HelperFillOptions = {
+  fillSource: true,
+  fillIdentifier: true,
+  fillDisplayName: true,
+  fillPriority: true
+};
+
+const INITIAL_VISIBLE_MC_VERSIONS = 18;
 
 function SearchIcon() {
   return (
@@ -105,6 +119,52 @@ function formatDate(raw: string): string {
   return new Date(parsed).toISOString().slice(0, 10);
 }
 
+function mergeProjectMeta(base: UnifiedModProject, incoming: UnifiedModProject): UnifiedModProject {
+  const isMeaningful = (value: string | undefined, id: string | undefined) =>
+    Boolean(value && value.trim() && value.trim() !== id);
+
+  return {
+    ...base,
+    ...incoming,
+    title: isMeaningful(incoming.title, incoming.curseforge?.id || incoming.modrinth?.id)
+      ? incoming.title
+      : base.title,
+    zhName: incoming.zhName || base.zhName,
+    slug: isMeaningful(incoming.slug, incoming.curseforge?.id || incoming.modrinth?.id)
+      ? incoming.slug
+      : base.slug,
+    summary: incoming.summary || base.summary,
+    zhSummary: incoming.zhSummary || base.zhSummary,
+    iconUrl: incoming.iconUrl || base.iconUrl,
+    authors: incoming.authors.length > 0 ? incoming.authors : base.authors,
+    downloads: incoming.downloads > 0 ? incoming.downloads : base.downloads,
+    curseforge: incoming.curseforge
+      ? {
+          ...(base.curseforge || {}),
+          ...incoming.curseforge,
+          slug: isMeaningful(incoming.curseforge.slug, incoming.curseforge.id)
+            ? incoming.curseforge.slug
+            : (base.curseforge?.slug || incoming.curseforge.slug),
+          name: isMeaningful(incoming.curseforge.name, incoming.curseforge.id)
+            ? incoming.curseforge.name
+            : (base.curseforge?.name || incoming.curseforge.name)
+        }
+      : base.curseforge,
+    modrinth: incoming.modrinth
+      ? {
+          ...(base.modrinth || {}),
+          ...incoming.modrinth,
+          slug: isMeaningful(incoming.modrinth.slug, incoming.modrinth.id)
+            ? incoming.modrinth.slug
+            : (base.modrinth?.slug || incoming.modrinth.slug),
+          title: isMeaningful(incoming.modrinth.title, incoming.modrinth.id)
+            ? incoming.modrinth.title
+            : (base.modrinth?.title || incoming.modrinth.title)
+        }
+      : base.modrinth
+  };
+}
+
 let sharedBrowserClient: ModLookupClientService | null = null;
 
 function getSharedBrowserClient(): ModLookupClientService {
@@ -128,8 +188,13 @@ export function ModLookupModal(props: ModLookupModalProps) {
     () => getAvailableHelperFillOptions(props.schema, props.targetSectionKey),
     [props.schema, props.targetSectionKey]
   );
+  const hasAnyHelper =
+    availableHelpers.supportsSource
+    || availableHelpers.supportsIdentifier
+    || availableHelpers.supportsDisplayName
+    || availableHelpers.supportsPriority;
 
-  const [step, setStep] = useState<"search" | "versions">("search");
+  const [step, setStep] = useState<"search" | "env" | "versions">("search");
   const [query, setQuery] = useState("");
   const [resourceKind, setResourceKind] = useState<ModResourceKind>(props.initialResourceKind);
   const [searching, setSearching] = useState(false);
@@ -137,24 +202,30 @@ export function ModLookupModal(props: ModLookupModalProps) {
   const [searchResponse, setSearchResponse] = useState<SearchResponse | null>(null);
 
   const [selectedProject, setSelectedProject] = useState<UnifiedModProject | null>(null);
+
+  const [envLoading, setEnvLoading] = useState(false);
+  const [envError, setEnvError] = useState<string | null>(null);
+  const [envMetaResult, setEnvMetaResult] = useState<VersionsQueryResult | null>(null);
+  const [envGameVersion, setEnvGameVersion] = useState("all");
+  const [envLoader, setEnvLoader] = useState("all");
+  const [envShowAllVersions, setEnvShowAllVersions] = useState(false);
+  const [envHintVersionOrFileId, setEnvHintVersionOrFileId] = useState<string | undefined>(undefined);
+
   const [versionsLoading, setVersionsLoading] = useState(false);
   const [versionsError, setVersionsError] = useState<string | null>(null);
   const [versionsResult, setVersionsResult] = useState<VersionsQueryResult | null>(null);
+  const [availableGvPool, setAvailableGvPool] = useState<string[]>([]);
+  const [availableLoaderPool, setAvailableLoaderPool] = useState<string[]>([]);
   const [filterMcVersion, setFilterMcVersion] = useState("all");
   const [filterLoader, setFilterLoader] = useState("all");
-  const [includePreRelease, setIncludePreRelease] = useState(true);
-  const [autoRelaxedNotice, setAutoRelaxedNotice] = useState(false);
+  const [includePreRelease, setIncludePreRelease] = useState(false);
 
   const [selectedVersionKey, setSelectedVersionKey] = useState("");
   const [overrideCfFileId, setOverrideCfFileId] = useState("");
   const [overrideMrVersionId, setOverrideMrVersionId] = useState("");
 
-  const [helperOptions, setHelperOptions] = useState<HelperFillOptions>({
-    fillSource: false,
-    fillIdentifier: false,
-    fillDisplayName: false,
-    fillPriority: false
-  });
+  const [oneClickFill, setOneClickFill] = useState(true);
+  const [helperOptions, setHelperOptions] = useState<HelperFillOptions>({ ...ALL_HELPERS_ENABLED });
 
   const [replaceTarget, setReplaceTarget] = useState<"curseforge" | "modrinth" | null>(null);
   const [replaceQuery, setReplaceQuery] = useState("");
@@ -257,25 +328,33 @@ export function ModLookupModal(props: ModLookupModalProps) {
       mcVersion: string,
       loader: string,
       preRelease: boolean,
-      options: { skipResolve?: boolean; allowWorkspaceAutoRelax?: boolean; hintVersionOrFileId?: string } = {}
+      options: {
+        skipResolve?: boolean;
+        hintVersionOrFileId?: string;
+        controller?: AbortController;
+      } = {}
     ) => {
-      versionsAbortRef.current?.abort();
-      const controller = new AbortController();
-      versionsAbortRef.current = controller;
+      let controller = options.controller;
+      if (!controller) {
+        versionsAbortRef.current?.abort();
+        controller = new AbortController();
+        versionsAbortRef.current = controller;
+      }
       setVersionsLoading(true);
       setVersionsError(null);
 
       try {
         let resolvedProject = project;
         if (!options.skipResolve && (!project.curseforge || !project.modrinth)) {
-          resolvedProject = await modLookupClient.resolveProjectPair(project, controller.signal);
+          const paired = await modLookupClient.resolveProjectPair(project, controller.signal);
           if (controller.signal.aborted) {
             return;
           }
+          resolvedProject = mergeProjectMeta(project, paired);
           setSelectedProject(resolvedProject);
         }
 
-        let res = await modLookupClient.fetchPairedVersions(
+        const res = await modLookupClient.fetchPairedVersions(
           resolvedProject,
           {
             gameVersion: mcVersion,
@@ -289,31 +368,15 @@ export function ModLookupModal(props: ModLookupModalProps) {
           return;
         }
 
-        if (
-          options.allowWorkspaceAutoRelax
-          && res.versions.length === 0
-          && (mcVersion !== "all" || loader !== "all")
-        ) {
-          setFilterMcVersion("all");
-          setFilterLoader("all");
-          setAutoRelaxedNotice(true);
-          res = await modLookupClient.fetchPairedVersions(
-            resolvedProject,
-            {
-              gameVersion: "all",
-              loader: "all",
-              includePreRelease: preRelease,
-              skipResolve: true
-            },
-            controller.signal
-          );
-          if (controller.signal.aborted) {
-            return;
-          }
+        const mergedProject = mergeProjectMeta(resolvedProject, res.project);
+        setSelectedProject(mergedProject);
+        setVersionsResult({ ...res, project: mergedProject });
+        if (res.availableGameVersions.length > 0) {
+          setAvailableGvPool((prev) => (prev.length >= res.availableGameVersions.length ? prev : res.availableGameVersions));
         }
-
-        setSelectedProject(res.project);
-        setVersionsResult(res);
+        if (res.availableLoaders.length > 0) {
+          setAvailableLoaderPool((prev) => (prev.length >= res.availableLoaders.length ? prev : res.availableLoaders));
+        }
 
         const hintId = options.hintVersionOrFileId;
         const hintedRow = hintId
@@ -341,28 +404,99 @@ export function ModLookupModal(props: ModLookupModalProps) {
     [applySelectedVersionRow, modLookupClient, props.locale]
   );
 
-  const openVersionsStep = (project: UnifiedModProject) => {
-    const initialMc = props.workspaceVersionHints.gameVersion || "all";
-    const initialLoader = project.kind === "mod" && props.workspaceVersionHints.modLoader
-      ? props.workspaceVersionHints.modLoader
-      : "all";
-    const parsedDirect = parseDirectLookupInput(query);
+  const openEnvStep = async (project: UnifiedModProject) => {
+    versionsAbortRef.current?.abort();
+    const controller = new AbortController();
+    versionsAbortRef.current = controller;
 
-    setStep("versions");
+    const parsedDirect = parseDirectLookupInput(query);
+    setEnvHintVersionOrFileId(parsedDirect?.versionOrFileId);
+
+    setStep("env");
     setSelectedProject(project);
-    setVersionsResult(null);
+    setEnvMetaResult(null);
+    setEnvError(null);
+    setEnvLoading(true);
+    setEnvShowAllVersions(false);
     setReplaceTarget(null);
-    setAutoRelaxedNotice(false);
-    setFilterMcVersion(initialMc);
-    setFilterLoader(initialLoader);
+    setVersionsResult(null);
     setSelectedVersionKey("");
     setOverrideCfFileId("");
     setOverrideMrVersionId("");
 
-    void loadVersionsForProject(project, initialMc, initialLoader, includePreRelease, {
-      skipResolve: false,
-      allowWorkspaceAutoRelax: initialMc !== "all" || initialLoader !== "all",
-      hintVersionOrFileId: parsedDirect?.versionOrFileId
+    try {
+      let resolvedProject = project;
+      if (!project.curseforge || !project.modrinth) {
+        const paired = await modLookupClient.resolveProjectPair(project, controller.signal);
+        if (controller.signal.aborted) {
+          return;
+        }
+        resolvedProject = mergeProjectMeta(project, paired);
+        setSelectedProject(resolvedProject);
+      }
+
+      const metaRes = await modLookupClient.fetchPairedVersions(
+        resolvedProject,
+        {
+          gameVersion: "all",
+          loader: "all",
+          includePreRelease: true,
+          skipResolve: true
+        },
+        controller.signal
+      );
+      if (controller.signal.aborted) {
+        return;
+      }
+
+      const mergedProject = mergeProjectMeta(resolvedProject, metaRes.project);
+      setSelectedProject(mergedProject);
+      setEnvMetaResult({ ...metaRes, project: mergedProject });
+      setAvailableGvPool(metaRes.availableGameVersions);
+      setAvailableLoaderPool(metaRes.availableLoaders);
+
+      const pref = loadPreferredMcEnvironment();
+      const preferredGv = pref.gameVersion || props.workspaceVersionHints.gameVersion;
+      const initialGv = preferredGv && metaRes.availableGameVersions.includes(preferredGv)
+        ? preferredGv
+        : (metaRes.availableGameVersions[0] || "all");
+
+      const preferredLoader = pref.modLoader || props.workspaceVersionHints.modLoader;
+      const initialLoader =
+        mergedProject.kind === "mod" && metaRes.availableLoaders.length > 0
+          ? (preferredLoader && metaRes.availableLoaders.includes(preferredLoader)
+              ? preferredLoader
+              : metaRes.availableLoaders[0])
+          : "all";
+
+      setEnvGameVersion(initialGv);
+      setEnvLoader(initialLoader);
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setEnvError(error instanceof Error ? error.message : t(props.locale, "modLookupVersionsFailed"));
+      }
+    } finally {
+      if (!controller.signal.aborted) {
+        setEnvLoading(false);
+      }
+    }
+  };
+
+  const confirmEnvAndEnterDetail = () => {
+    if (!selectedProject) {
+      return;
+    }
+    savePreferredMcEnvironment({
+      gameVersion: envGameVersion,
+      modLoader: envLoader
+    });
+    setFilterMcVersion(envGameVersion);
+    setFilterLoader(envLoader);
+    setIncludePreRelease(false);
+    setStep("versions");
+    void loadVersionsForProject(selectedProject, envGameVersion, envLoader, false, {
+      skipResolve: true,
+      hintVersionOrFileId: envHintVersionOrFileId
     });
   };
 
@@ -370,9 +504,14 @@ export function ModLookupModal(props: ModLookupModalProps) {
     versionsAbortRef.current?.abort();
     const controller = new AbortController();
     versionsAbortRef.current = controller;
+
     setStep("versions");
     setVersionsLoading(true);
     setVersionsError(null);
+    setVersionsResult(null);
+    setReplaceTarget(null);
+    setIncludePreRelease(false);
+
     try {
       const resolved = await modLookupClient.resolveExistingIds(
         { cfId: existingIds.cfId, mrId: existingIds.mrId },
@@ -387,17 +526,52 @@ export function ModLookupModal(props: ModLookupModalProps) {
         setVersionsLoading(false);
         return;
       }
-      const initialMc = props.workspaceVersionHints.gameVersion || "all";
-      const initialLoader = resolved.kind === "mod" && props.workspaceVersionHints.modLoader
-        ? props.workspaceVersionHints.modLoader
-        : "all";
+
       setSelectedProject(resolved);
-      setFilterMcVersion(initialMc);
-      setFilterLoader(initialLoader);
-      await loadVersionsForProject(resolved, initialMc, initialLoader, includePreRelease, {
-        skipResolve: true,
-        allowWorkspaceAutoRelax: initialMc !== "all" || initialLoader !== "all"
-      });
+
+      const metaRes = await modLookupClient.fetchPairedVersions(
+        resolved,
+        {
+          gameVersion: "all",
+          loader: "all",
+          includePreRelease: true,
+          skipResolve: true
+        },
+        controller.signal
+      );
+      if (controller.signal.aborted) {
+        return;
+      }
+
+      const mergedProject = mergeProjectMeta(resolved, metaRes.project);
+      setSelectedProject(mergedProject);
+      setAvailableGvPool(metaRes.availableGameVersions);
+      setAvailableLoaderPool(metaRes.availableLoaders);
+
+      const pref = loadPreferredMcEnvironment();
+      const detected = detectExistingVersionFilters(
+        { ...metaRes, project: mergedProject },
+        existingIds,
+        {
+          gameVersion: props.workspaceVersionHints.gameVersion || pref.gameVersion,
+          modLoader: props.workspaceVersionHints.modLoader || pref.modLoader
+        }
+      );
+
+      setFilterMcVersion(detected.gameVersion);
+      setFilterLoader(detected.loader);
+
+      await loadVersionsForProject(
+        mergedProject,
+        detected.gameVersion,
+        detected.loader,
+        false,
+        {
+          skipResolve: true,
+          hintVersionOrFileId: existingIds.mrVersionId || existingIds.cfFileId,
+          controller
+        }
+      );
     } catch (error) {
       if (!controller.signal.aborted) {
         setStep("search");
@@ -510,6 +684,13 @@ export function ModLookupModal(props: ModLookupModalProps) {
     return (filtered.length > 0 ? filtered : all).slice(0, 60);
   }, [filterLoader, filterMcVersion, overrideMrVersionId, versionsResult?.allModrinthVersions]);
 
+  const gvOptions = availableGvPool.length > 0
+    ? availableGvPool
+    : (versionsResult?.availableGameVersions || []);
+  const loaderOptions = availableLoaderPool.length > 0
+    ? availableLoaderPool
+    : (versionsResult?.availableLoaders || []);
+
   const canConfirm = Boolean(selectedProject && (chosenCfFile || chosenMrVersion));
 
   const previewIds = {
@@ -523,6 +704,7 @@ export function ModLookupModal(props: ModLookupModalProps) {
     if (!selectedProject || (!chosenCfFile && !chosenMrVersion)) {
       return;
     }
+    const effectiveHelpers = oneClickFill ? ALL_HELPERS_ENABLED : helperOptions;
     const nextModel = applyModLookupToModel(
       props.model,
       props.schema,
@@ -532,7 +714,7 @@ export function ModLookupModal(props: ModLookupModalProps) {
         curseforgeFile: chosenCfFile,
         modrinthVersion: chosenMrVersion
       },
-      helperOptions
+      effectiveHelpers
     );
     props.onApply(nextModel);
   };
@@ -544,6 +726,17 @@ export function ModLookupModal(props: ModLookupModalProps) {
     { value: "shader", labelKey: "modLookupKindShader" },
     { value: "all", labelKey: "modLookupKindAll" }
   ];
+
+  const envAvailableGvs = envMetaResult?.availableGameVersions || [];
+  const envVisibleGvs = envShowAllVersions
+    ? envAvailableGvs
+    : envAvailableGvs.slice(0, INITIAL_VISIBLE_MC_VERSIONS);
+  const envHiddenGvCount = Math.max(0, envAvailableGvs.length - envVisibleGvs.length);
+  const envAvailableLoaders = envMetaResult?.availableLoaders || [];
+  const showEnvLoaders = Boolean(selectedProject?.kind === "mod" && envAvailableLoaders.length > 0);
+
+  const modalSizeClass =
+    step === "versions" ? "is-versions" : step === "env" ? "is-env" : "is-search";
 
   return (
     <div
@@ -557,7 +750,7 @@ export function ModLookupModal(props: ModLookupModalProps) {
         }
       }}
     >
-      <div className={`mod-lookup-modal ${step === "versions" ? "is-versions" : "is-search"}`}>
+      <div className={`mod-lookup-modal ${modalSizeClass}`}>
         <div className="mod-lookup-header">
           {step === "search" ? (
             <h2 className="mod-lookup-title">{t(props.locale, "modLookupTitle")}</h2>
@@ -586,7 +779,7 @@ export function ModLookupModal(props: ModLookupModalProps) {
                   </div>
                   <strong className="mod-lookup-header-project-title">{selectedProject.title}</strong>
                   {selectedProject.zhName && selectedProject.zhName.toLowerCase() !== selectedProject.title.toLowerCase() && (
-                    <span className="mod-lookup-zh-tag">{selectedProject.zhName}</span>
+                    <span className="mod-lookup-zh-name">{selectedProject.zhName}</span>
                   )}
                 </div>
               )}
@@ -720,7 +913,7 @@ export function ModLookupModal(props: ModLookupModalProps) {
                       key={item.key}
                       type="button"
                       className="mod-lookup-project-card"
-                      onClick={() => openVersionsStep(item)}
+                      onClick={() => void openEnvStep(item)}
                     >
                       <div className="mod-lookup-project-icon">
                         {item.iconUrl ? (
@@ -733,7 +926,7 @@ export function ModLookupModal(props: ModLookupModalProps) {
                         <div className="mod-lookup-project-top">
                           <span className="mod-lookup-project-title">{item.title}</span>
                           {item.zhName && item.zhName.toLowerCase() !== item.title.toLowerCase() && (
-                            <span className="mod-lookup-zh-tag">{item.zhName}</span>
+                            <span className="mod-lookup-zh-name">{item.zhName}</span>
                           )}
                         </div>
                         {((props.locale === "zh_cn" ? item.zhSummary : undefined) || item.summary) && (
@@ -769,376 +962,517 @@ export function ModLookupModal(props: ModLookupModalProps) {
           </>
         )}
 
+        {step === "env" && selectedProject && (
+          <>
+            <div className="mod-lookup-body mod-lookup-env-body">
+              <div className="mod-lookup-env-heading">{t(props.locale, "modLookupEnvStepTitle")}</div>
+
+              {envError && <div className="mod-lookup-notice error">{envError}</div>}
+
+              {envLoading ? (
+                <div className="mod-lookup-loading">
+                  <span className="mod-lookup-spinner" aria-hidden="true" />
+                  <span>{t(props.locale, "modLookupEnvLoading")}</span>
+                </div>
+              ) : (
+                <>
+                  <div className="mod-lookup-env-group">
+                    <div className="mod-lookup-env-label">{t(props.locale, "modLookupEnvMcLabel")}</div>
+                    <div className="mod-lookup-pill-grid">
+                      <button
+                        type="button"
+                        className={`mod-lookup-pill ${envGameVersion === "all" ? "active" : ""}`}
+                        onClick={() => setEnvGameVersion("all")}
+                      >
+                        {t(props.locale, "modLookupAllMcVersions")}
+                      </button>
+                      {envVisibleGvs.map((gv) => (
+                        <button
+                          key={gv}
+                          type="button"
+                          className={`mod-lookup-pill ${envGameVersion === gv ? "active" : ""}`}
+                          onClick={() => setEnvGameVersion(gv)}
+                        >
+                          {gv}
+                        </button>
+                      ))}
+                      {envHiddenGvCount > 0 && (
+                        <button
+                          type="button"
+                          className="mod-lookup-pill is-more"
+                          onClick={() => setEnvShowAllVersions(true)}
+                        >
+                          {t(props.locale, "modLookupShowMoreVersions", { count: envHiddenGvCount })}
+                        </button>
+                      )}
+                      {envShowAllVersions && envAvailableGvs.length > INITIAL_VISIBLE_MC_VERSIONS && (
+                        <button
+                          type="button"
+                          className="mod-lookup-pill is-more"
+                          onClick={() => setEnvShowAllVersions(false)}
+                        >
+                          {t(props.locale, "modLookupCollapseVersions")}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {showEnvLoaders && (
+                    <div className="mod-lookup-env-group">
+                      <div className="mod-lookup-env-label">{t(props.locale, "modLookupEnvLoaderLabel")}</div>
+                      <div className="mod-lookup-pill-grid">
+                        <button
+                          type="button"
+                          className={`mod-lookup-pill ${envLoader === "all" ? "active" : ""}`}
+                          onClick={() => setEnvLoader("all")}
+                        >
+                          {t(props.locale, "modLookupAllLoaders")}
+                        </button>
+                        {envAvailableLoaders.map((loader) => (
+                          <button
+                            key={loader}
+                            type="button"
+                            className={`mod-lookup-pill ${envLoader === loader ? "active" : ""}`}
+                            onClick={() => setEnvLoader(loader)}
+                          >
+                            {loader}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+
+            <div className="mod-lookup-footer">
+              <button
+                type="button"
+                className="mod-lookup-secondary-btn"
+                onClick={() => {
+                  versionsAbortRef.current?.abort();
+                  setStep("search");
+                }}
+              >
+                {t(props.locale, "modLookupBackToSearch")}
+              </button>
+              <button
+                type="button"
+                className="mod-lookup-primary-btn"
+                disabled={envLoading}
+                onClick={confirmEnvAndEnterDetail}
+              >
+                {t(props.locale, "modLookupEnterDetail")}
+              </button>
+            </div>
+          </>
+        )}
+
         {step === "versions" && selectedProject && (
           <>
-            <div className="mod-lookup-body mod-lookup-versions-body">
-              <div className="mod-lookup-pair-grid">
-                <div className={`mod-lookup-pair-card ${selectedProject.curseforge ? "is-bound" : "is-unbound"}`}>
-                  <div className="mod-lookup-pair-card-head">
-                    <span className="mod-lookup-platform-label">
-                      <span className="mod-lookup-dot cf" aria-hidden="true" />
-                      CurseForge
-                    </span>
-                    <div className="mod-lookup-pair-actions">
-                      <button
-                        type="button"
-                        className="mod-lookup-ghost-btn"
-                        onClick={() => {
-                          setReplaceTarget(replaceTarget === "curseforge" ? null : "curseforge");
-                          setReplaceQuery(selectedProject.title);
-                          setReplaceCandidates([]);
-                        }}
-                      >
-                        {t(props.locale, "modLookupReplacePlatform")}
-                      </button>
-                      {selectedProject.curseforge && selectedProject.modrinth && (
-                        <button
-                          type="button"
-                          className="mod-lookup-ghost-btn is-muted"
-                          onClick={() => clearPlatformBinding("curseforge")}
-                        >
-                          {t(props.locale, "modLookupClearPlatform")}
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  {selectedProject.curseforge ? (
-                    <div className="mod-lookup-pair-body">
-                      <div className="mod-lookup-pair-name">{selectedProject.curseforge.name}</div>
-                      <div className="mod-lookup-pair-sub">
-                        <code>{selectedProject.curseforge.id}</code> · <code>{selectedProject.curseforge.slug}</code>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="mod-lookup-pair-missing">{t(props.locale, "modLookupPlatformUnbound")}</div>
-                  )}
-                </div>
-
-                <div className={`mod-lookup-pair-card ${selectedProject.modrinth ? "is-bound" : "is-unbound"}`}>
-                  <div className="mod-lookup-pair-card-head">
-                    <span className="mod-lookup-platform-label">
-                      <span className="mod-lookup-dot mr" aria-hidden="true" />
-                      Modrinth
-                    </span>
-                    <div className="mod-lookup-pair-actions">
-                      <button
-                        type="button"
-                        className="mod-lookup-ghost-btn"
-                        onClick={() => {
-                          setReplaceTarget(replaceTarget === "modrinth" ? null : "modrinth");
-                          setReplaceQuery(selectedProject.title);
-                          setReplaceCandidates([]);
-                        }}
-                      >
-                        {t(props.locale, "modLookupReplacePlatform")}
-                      </button>
-                      {selectedProject.modrinth && selectedProject.curseforge && (
-                        <button
-                          type="button"
-                          className="mod-lookup-ghost-btn is-muted"
-                          onClick={() => clearPlatformBinding("modrinth")}
-                        >
-                          {t(props.locale, "modLookupClearPlatform")}
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  {selectedProject.modrinth ? (
-                    <div className="mod-lookup-pair-body">
-                      <div className="mod-lookup-pair-name">{selectedProject.modrinth.title}</div>
-                      <div className="mod-lookup-pair-sub">
-                        <code>{selectedProject.modrinth.id}</code> · <code>{selectedProject.modrinth.slug}</code>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="mod-lookup-pair-missing">{t(props.locale, "modLookupPlatformUnbound")}</div>
-                  )}
-                </div>
-              </div>
-
-              {replaceTarget && (
-                <div className="mod-lookup-replace-box">
-                  <div className="mod-lookup-search-box is-compact">
-                    <span className="mod-lookup-search-icon">
-                      <SearchIcon />
-                    </span>
-                    <input
-                      type="text"
-                      value={replaceQuery}
-                      placeholder={t(props.locale, "modLookupReplacePlaceholder", {
-                        platform: replaceTarget === "curseforge" ? "CurseForge" : "Modrinth"
-                      })}
-                      onChange={(e) => setReplaceQuery(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") {
-                          void runPlatformReplaceSearch(replaceTarget, replaceQuery);
-                        }
-                      }}
-                    />
-                    <button
-                      type="button"
-                      className="mod-lookup-primary-btn"
-                      disabled={replaceSearching || !replaceQuery.trim()}
-                      onClick={() => void runPlatformReplaceSearch(replaceTarget, replaceQuery)}
-                    >
-                      {replaceSearching ? t(props.locale, "modLookupSearching") : t(props.locale, "modLookupSearchBtn")}
-                    </button>
-                  </div>
-                  {replaceCandidates.length > 0 && (
-                    <div className="mod-lookup-replace-list">
-                      {replaceCandidates.map((cand) => {
-                        const side = replaceTarget === "curseforge" ? cand.curseforge : cand.modrinth;
-                        if (!side) {
-                          return null;
-                        }
-                        return (
-                          <button
-                            key={`${replaceTarget}-${side.id}`}
-                            type="button"
-                            className="mod-lookup-replace-item"
-                            onClick={() => applyPlatformReplacement(replaceTarget, cand)}
-                          >
-                            <span className="mod-lookup-replace-item-title">
-                              <strong>{cand.title}</strong>
-                              <code>{side.id}</code>
-                            </span>
-                            <span className="mod-lookup-pair-sub">{side.slug}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              <div className="mod-lookup-version-filters">
-                <select
-                  value={filterMcVersion}
-                  onChange={(e) => {
-                    const nextMc = e.target.value;
-                    setAutoRelaxedNotice(false);
-                    setFilterMcVersion(nextMc);
-                    void loadVersionsForProject(selectedProject, nextMc, filterLoader, includePreRelease, {
-                      skipResolve: true
-                    });
-                  }}
-                >
-                  <option value="all">{t(props.locale, "modLookupAllMcVersions")}</option>
-                  {(versionsResult?.availableGameVersions || []).map((gv) => (
-                    <option key={gv} value={gv}>
-                      MC {gv}
-                    </option>
-                  ))}
-                </select>
-
-                <select
-                  value={filterLoader}
-                  onChange={(e) => {
-                    const nextLoader = e.target.value;
-                    setAutoRelaxedNotice(false);
-                    setFilterLoader(nextLoader);
-                    void loadVersionsForProject(selectedProject, filterMcVersion, nextLoader, includePreRelease, {
-                      skipResolve: true
-                    });
-                  }}
-                >
-                  <option value="all">{t(props.locale, "modLookupAllLoaders")}</option>
-                  {(versionsResult?.availableLoaders || []).map((loader) => (
-                    <option key={loader} value={loader}>
-                      {loader}
-                    </option>
-                  ))}
-                </select>
-
-                <label className="mod-lookup-checkbox">
-                  <input
-                    type="checkbox"
-                    checked={includePreRelease}
+            <div className="mod-lookup-detail-layout">
+              <div className="mod-lookup-detail-main">
+                <div className="mod-lookup-version-filters">
+                  <select
+                    value={filterMcVersion}
                     onChange={(e) => {
-                      const nextPre = e.target.checked;
-                      setIncludePreRelease(nextPre);
-                      void loadVersionsForProject(selectedProject, filterMcVersion, filterLoader, nextPre, {
+                      const nextMc = e.target.value;
+                      setFilterMcVersion(nextMc);
+                      savePreferredMcEnvironment({ gameVersion: nextMc });
+                      void loadVersionsForProject(selectedProject, nextMc, filterLoader, includePreRelease, {
                         skipResolve: true
                       });
                     }}
-                  />
-                  <span>{t(props.locale, "modLookupIncludePreRelease")}</span>
-                </label>
+                  >
+                    <option value="all">{t(props.locale, "modLookupAllMcVersions")}</option>
+                    {gvOptions.map((gv) => (
+                      <option key={gv} value={gv}>
+                        MC {gv}
+                      </option>
+                    ))}
+                  </select>
+
+                  <select
+                    value={filterLoader}
+                    onChange={(e) => {
+                      const nextLoader = e.target.value;
+                      setFilterLoader(nextLoader);
+                      savePreferredMcEnvironment({ modLoader: nextLoader });
+                      void loadVersionsForProject(selectedProject, filterMcVersion, nextLoader, includePreRelease, {
+                        skipResolve: true
+                      });
+                    }}
+                  >
+                    <option value="all">{t(props.locale, "modLookupAllLoaders")}</option>
+                    {loaderOptions.map((loader) => (
+                      <option key={loader} value={loader}>
+                        {loader}
+                      </option>
+                    ))}
+                  </select>
+
+                  <label className="mod-lookup-checkbox">
+                    <input
+                      type="checkbox"
+                      checked={includePreRelease}
+                      onChange={(e) => {
+                        const nextPre = e.target.checked;
+                        setIncludePreRelease(nextPre);
+                        void loadVersionsForProject(selectedProject, filterMcVersion, filterLoader, nextPre, {
+                          skipResolve: true
+                        });
+                      }}
+                    />
+                    <span>{t(props.locale, "modLookupIncludePreRelease")}</span>
+                  </label>
+                </div>
+
+                {versionsResult?.warnings && versionsResult.warnings.length > 0 && (
+                  <div className="mod-lookup-notice warn">{versionsResult.warnings.join(" | ")}</div>
+                )}
+                {versionsError && <div className="mod-lookup-notice error">{versionsError}</div>}
+
+                {versionsLoading ? (
+                  <div className="mod-lookup-loading mod-lookup-detail-loading">
+                    <span className="mod-lookup-spinner" aria-hidden="true" />
+                    <span>{t(props.locale, "modLookupLoadingVersions")}</span>
+                  </div>
+                ) : (
+                  <div className="mod-lookup-versions-list">
+                    {(!versionsResult || versionsResult.versions.length === 0) && (
+                      <div className="mod-lookup-empty-state is-inline">
+                        <p>
+                          {t(
+                            props.locale,
+                            !includePreRelease ? "modLookupNoReleaseHint" : "modLookupNoVersions"
+                          )}
+                        </p>
+                      </div>
+                    )}
+                    {(versionsResult?.versions || []).map((ver) => {
+                      const isSelected = selectedVersionKey === ver.key;
+                      const isCurrentConfigured = Boolean(
+                        (existingIds.cfFileId && ver.curseforgeFile?.id === existingIds.cfFileId)
+                        || (existingIds.mrVersionId && ver.modrinthVersion?.id === existingIds.mrVersionId)
+                      );
+                      return (
+                        <button
+                          key={ver.key}
+                          type="button"
+                          className={`mod-lookup-version-row ${isSelected ? "selected" : ""}`}
+                          onClick={() => applySelectedVersionRow(ver)}
+                        >
+                          <div className="mod-lookup-version-main">
+                            <span className="mod-lookup-version-left">
+                              <span className="mod-lookup-version-num">{ver.displayVersion}</span>
+                              <span className={`mod-lookup-channel ${ver.releaseChannel}`}>
+                                {ver.releaseChannel}
+                              </span>
+                              {isCurrentConfigured && (
+                                <span className="mod-lookup-current-tag">
+                                  {t(props.locale, "modLookupCurrentVersionTag")}
+                                </span>
+                              )}
+                              {ver.loaders.length > 0 && (
+                                <span className="mod-lookup-tags">{ver.loaders.join(" / ")}</span>
+                              )}
+                              {ver.gameVersions.length > 0 && (
+                                <span className="mod-lookup-tags">
+                                  {ver.gameVersions.slice(0, 3).join(", ")}
+                                  {ver.gameVersions.length > 3 ? ` +${ver.gameVersions.length - 3}` : ""}
+                                </span>
+                              )}
+                            </span>
+                            <span className="mod-lookup-version-right">
+                              <span className="mod-lookup-version-date">{formatDate(ver.datePublished)}</span>
+                              {isSelected && (
+                                <span className="mod-lookup-check-icon">
+                                  <CheckIcon />
+                                </span>
+                              )}
+                            </span>
+                          </div>
+                          <div className="mod-lookup-version-sub">
+                            <span>
+                              {ver.curseforgeFile
+                                ? `CF #${ver.curseforgeFile.id} · ${ver.curseforgeFile.fileName}`
+                                : "CF: —"}
+                            </span>
+                            <span>
+                              {ver.modrinthVersion
+                                ? `MR ${ver.modrinthVersion.id} · ${ver.modrinthVersion.primaryFile?.filename || ver.modrinthVersion.versionNumber}`
+                                : "MR: —"}
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
-              {autoRelaxedNotice && (
-                <div className="mod-lookup-notice info">{t(props.locale, "modLookupAutoRelaxedFilter")}</div>
-              )}
-              {versionsResult?.warnings && versionsResult.warnings.length > 0 && (
-                <div className="mod-lookup-notice warn">{versionsResult.warnings.join(" | ")}</div>
-              )}
-              {versionsError && <div className="mod-lookup-notice error">{versionsError}</div>}
-
-              {versionsLoading ? (
-                <div className="mod-lookup-loading">
-                  <span className="mod-lookup-spinner" aria-hidden="true" />
-                  <span>{t(props.locale, "modLookupLoadingVersions")}</span>
-                </div>
-              ) : (
-                <div className="mod-lookup-versions-list">
-                  {(!versionsResult || versionsResult.versions.length === 0) && (
-                    <div className="mod-lookup-empty-state is-inline">
-                      <p>{t(props.locale, "modLookupNoVersions")}</p>
-                    </div>
-                  )}
-                  {(versionsResult?.versions || []).map((ver) => {
-                    const isSelected = selectedVersionKey === ver.key;
-                    return (
-                      <button
-                        key={ver.key}
-                        type="button"
-                        className={`mod-lookup-version-row ${isSelected ? "selected" : ""}`}
-                        onClick={() => applySelectedVersionRow(ver)}
-                      >
-                        <div className="mod-lookup-version-main">
-                          <span className="mod-lookup-version-left">
-                            <span className="mod-lookup-version-num">{ver.displayVersion}</span>
-                            <span className={`mod-lookup-channel ${ver.releaseChannel}`}>
-                              {ver.releaseChannel}
-                            </span>
-                            {ver.loaders.length > 0 && (
-                              <span className="mod-lookup-tags">{ver.loaders.join(" / ")}</span>
-                            )}
-                            {ver.gameVersions.length > 0 && (
-                              <span className="mod-lookup-tags">
-                                {ver.gameVersions.slice(0, 3).join(", ")}
-                                {ver.gameVersions.length > 3 ? ` +${ver.gameVersions.length - 3}` : ""}
-                              </span>
-                            )}
-                          </span>
-                          <span className="mod-lookup-version-right">
-                            <span className="mod-lookup-version-date">{formatDate(ver.datePublished)}</span>
-                            {isSelected && (
-                              <span className="mod-lookup-check-icon">
-                                <CheckIcon />
-                              </span>
-                            )}
-                          </span>
+              <aside className="mod-lookup-detail-side">
+                <div className="mod-lookup-side-card">
+                  <div className="mod-lookup-side-title">{t(props.locale, "modLookupSectionPlatforms")}</div>
+                  <div className="mod-lookup-pair-stack">
+                    <div className={`mod-lookup-pair-card ${selectedProject.curseforge ? "is-bound" : "is-unbound"}`}>
+                      <div className="mod-lookup-pair-card-head">
+                        <span className="mod-lookup-platform-label">
+                          <span className="mod-lookup-dot cf" aria-hidden="true" />
+                          CurseForge
+                        </span>
+                        <div className="mod-lookup-pair-actions">
+                          <button
+                            type="button"
+                            className="mod-lookup-ghost-btn"
+                            onClick={() => {
+                              setReplaceTarget(replaceTarget === "curseforge" ? null : "curseforge");
+                              setReplaceQuery(selectedProject.title);
+                              setReplaceCandidates([]);
+                            }}
+                          >
+                            {t(props.locale, "modLookupReplacePlatform")}
+                          </button>
+                          {selectedProject.curseforge && selectedProject.modrinth && (
+                            <button
+                              type="button"
+                              className="mod-lookup-ghost-btn is-muted"
+                              onClick={() => clearPlatformBinding("curseforge")}
+                            >
+                              {t(props.locale, "modLookupClearPlatform")}
+                            </button>
+                          )}
                         </div>
-                        <div className="mod-lookup-version-sub">
-                          <span>
-                            {ver.curseforgeFile
-                              ? `CF #${ver.curseforgeFile.id} · ${ver.curseforgeFile.fileName}`
-                              : "CF: —"}
-                          </span>
-                          <span>
-                            {ver.modrinthVersion
-                              ? `MR ${ver.modrinthVersion.id} · ${ver.modrinthVersion.primaryFile?.filename || ver.modrinthVersion.versionNumber}`
-                              : "MR: —"}
-                          </span>
+                      </div>
+                      {selectedProject.curseforge ? (
+                        <div className="mod-lookup-pair-body">
+                          <div className="mod-lookup-pair-name">{selectedProject.curseforge.name}</div>
+                          <div className="mod-lookup-pair-sub">
+                            <code>{selectedProject.curseforge.id}</code> · <code>{selectedProject.curseforge.slug}</code>
+                          </div>
                         </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-
-              {versionsResult && (
-                <div className="mod-lookup-preview-panel">
-                  <div className="mod-lookup-manual-pickers">
-                    <div className="mod-lookup-select-field">
-                      <label>{t(props.locale, "modLookupManualCfFile")}</label>
-                      <select
-                        value={overrideCfFileId}
-                        onChange={(e) => setOverrideCfFileId(e.target.value)}
-                      >
-                        <option value="">{t(props.locale, "modLookupLeaveEmpty")}</option>
-                        {versionsResult.allCurseForgeFiles.map((file) => (
-                          <option key={file.id} value={file.id}>
-                            #{file.id} - {file.fileName || file.displayName}
-                          </option>
-                        ))}
-                      </select>
+                      ) : (
+                        <div className="mod-lookup-pair-missing">{t(props.locale, "modLookupPlatformUnbound")}</div>
+                      )}
                     </div>
-                    <div className="mod-lookup-select-field">
-                      <label>{t(props.locale, "modLookupManualMrVersion")}</label>
-                      <select
-                        value={overrideMrVersionId}
-                        onChange={(e) => setOverrideMrVersionId(e.target.value)}
-                      >
-                        <option value="">{t(props.locale, "modLookupLeaveEmpty")}</option>
-                        {mrDropdownOptions.map((ver) => (
-                          <option key={ver.id} value={ver.id}>
-                            {ver.id} - {ver.versionNumber} ({ver.loaders.join("/")} {ver.gameVersions.slice(0, 2).join(",")})
-                          </option>
-                        ))}
-                      </select>
+
+                    <div className={`mod-lookup-pair-card ${selectedProject.modrinth ? "is-bound" : "is-unbound"}`}>
+                      <div className="mod-lookup-pair-card-head">
+                        <span className="mod-lookup-platform-label">
+                          <span className="mod-lookup-dot mr" aria-hidden="true" />
+                          Modrinth
+                        </span>
+                        <div className="mod-lookup-pair-actions">
+                          <button
+                            type="button"
+                            className="mod-lookup-ghost-btn"
+                            onClick={() => {
+                              setReplaceTarget(replaceTarget === "modrinth" ? null : "modrinth");
+                              setReplaceQuery(selectedProject.title);
+                              setReplaceCandidates([]);
+                            }}
+                          >
+                            {t(props.locale, "modLookupReplacePlatform")}
+                          </button>
+                          {selectedProject.modrinth && selectedProject.curseforge && (
+                            <button
+                              type="button"
+                              className="mod-lookup-ghost-btn is-muted"
+                              onClick={() => clearPlatformBinding("modrinth")}
+                            >
+                              {t(props.locale, "modLookupClearPlatform")}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      {selectedProject.modrinth ? (
+                        <div className="mod-lookup-pair-body">
+                          <div className="mod-lookup-pair-name">{selectedProject.modrinth.title}</div>
+                          <div className="mod-lookup-pair-sub">
+                            <code>{selectedProject.modrinth.id}</code> · <code>{selectedProject.modrinth.slug}</code>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="mod-lookup-pair-missing">{t(props.locale, "modLookupPlatformUnbound")}</div>
+                      )}
                     </div>
                   </div>
 
-                  <div className="mod-lookup-id-preview">
-                    <div>
-                      <span>curseforge_projectid</span>
-                      <code>{previewIds.curseforgeProject || "—"}</code>
-                    </div>
-                    <div>
-                      <span>curseforge_fileid</span>
-                      <code>{previewIds.curseforgeFile || "—"}</code>
-                    </div>
-                    <div>
-                      <span>modrinth_projectid</span>
-                      <code>{previewIds.modrinthProject || "—"}</code>
-                    </div>
-                    <div>
-                      <span>modrinth_versionid</span>
-                      <code>{previewIds.modrinthVersion || "—"}</code>
-                    </div>
-                  </div>
-
-                  {(availableHelpers.supportsSource
-                    || availableHelpers.supportsIdentifier
-                    || availableHelpers.supportsDisplayName
-                    || availableHelpers.supportsPriority) && (
-                    <div className="mod-lookup-helper-options">
-                      {availableHelpers.supportsSource && (
-                        <label className="mod-lookup-checkbox">
-                          <input
-                            type="checkbox"
-                            checked={Boolean(helperOptions.fillSource)}
-                            onChange={(e) => setHelperOptions({ ...helperOptions, fillSource: e.target.checked })}
-                          />
-                          <span>{t(props.locale, "modLookupFillSource")}</span>
-                        </label>
-                      )}
-                      {availableHelpers.supportsIdentifier && (
-                        <label className="mod-lookup-checkbox">
-                          <input
-                            type="checkbox"
-                            checked={Boolean(helperOptions.fillIdentifier)}
-                            onChange={(e) => setHelperOptions({ ...helperOptions, fillIdentifier: e.target.checked })}
-                          />
-                          <span>{t(props.locale, "modLookupFillIdentifier")}</span>
-                        </label>
-                      )}
-                      {availableHelpers.supportsDisplayName && (
-                        <label className="mod-lookup-checkbox">
-                          <input
-                            type="checkbox"
-                            checked={Boolean(helperOptions.fillDisplayName)}
-                            onChange={(e) => setHelperOptions({ ...helperOptions, fillDisplayName: e.target.checked })}
-                          />
-                          <span>{t(props.locale, "modLookupFillDisplayName")}</span>
-                        </label>
-                      )}
-                      {availableHelpers.supportsPriority && (
-                        <label className="mod-lookup-checkbox">
-                          <input
-                            type="checkbox"
-                            checked={Boolean(helperOptions.fillPriority)}
-                            onChange={(e) => setHelperOptions({ ...helperOptions, fillPriority: e.target.checked })}
-                          />
-                          <span>{t(props.locale, "modLookupFillPriority")}</span>
-                        </label>
+                  {replaceTarget && (
+                    <div className="mod-lookup-replace-box">
+                      <div className="mod-lookup-search-box is-compact">
+                        <span className="mod-lookup-search-icon">
+                          <SearchIcon />
+                        </span>
+                        <input
+                          type="text"
+                          value={replaceQuery}
+                          placeholder={t(props.locale, "modLookupReplacePlaceholder", {
+                            platform: replaceTarget === "curseforge" ? "CurseForge" : "Modrinth"
+                          })}
+                          onChange={(e) => setReplaceQuery(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              void runPlatformReplaceSearch(replaceTarget, replaceQuery);
+                            }
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="mod-lookup-primary-btn"
+                          disabled={replaceSearching || !replaceQuery.trim()}
+                          onClick={() => void runPlatformReplaceSearch(replaceTarget, replaceQuery)}
+                        >
+                          {replaceSearching ? t(props.locale, "modLookupSearching") : t(props.locale, "modLookupSearchBtn")}
+                        </button>
+                      </div>
+                      {replaceCandidates.length > 0 && (
+                        <div className="mod-lookup-replace-list">
+                          {replaceCandidates.map((cand) => {
+                            const side = replaceTarget === "curseforge" ? cand.curseforge : cand.modrinth;
+                            if (!side) {
+                              return null;
+                            }
+                            return (
+                              <button
+                                key={`${replaceTarget}-${side.id}`}
+                                type="button"
+                                className="mod-lookup-replace-item"
+                                onClick={() => applyPlatformReplacement(replaceTarget, cand)}
+                              >
+                                <span className="mod-lookup-replace-item-title">
+                                  <strong>{cand.title}</strong>
+                                  <code>{side.id}</code>
+                                </span>
+                                <span className="mod-lookup-pair-sub">{side.slug}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
                       )}
                     </div>
                   )}
                 </div>
-              )}
+
+                {versionsResult && (
+                  <div className="mod-lookup-side-card">
+                    <div className="mod-lookup-side-title">{t(props.locale, "modLookupSectionManual")}</div>
+                    <div className="mod-lookup-manual-stack">
+                      <div className="mod-lookup-select-field">
+                        <label>{t(props.locale, "modLookupManualCfFile")}</label>
+                        <select
+                          value={overrideCfFileId}
+                          onChange={(e) => setOverrideCfFileId(e.target.value)}
+                        >
+                          <option value="">{t(props.locale, "modLookupLeaveEmpty")}</option>
+                          {versionsResult.allCurseForgeFiles.map((file) => (
+                            <option key={file.id} value={file.id}>
+                              #{file.id} - {file.fileName || file.displayName}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="mod-lookup-select-field">
+                        <label>{t(props.locale, "modLookupManualMrVersion")}</label>
+                        <select
+                          value={overrideMrVersionId}
+                          onChange={(e) => setOverrideMrVersionId(e.target.value)}
+                        >
+                          <option value="">{t(props.locale, "modLookupLeaveEmpty")}</option>
+                          {mrDropdownOptions.map((ver) => (
+                            <option key={ver.id} value={ver.id}>
+                              {ver.id} - {ver.versionNumber} ({ver.loaders.join("/")} {ver.gameVersions.slice(0, 2).join(",")})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="mod-lookup-id-preview">
+                      <div>
+                        <span>curseforge_projectid</span>
+                        <code>{previewIds.curseforgeProject || "—"}</code>
+                      </div>
+                      <div>
+                        <span>curseforge_fileid</span>
+                        <code>{previewIds.curseforgeFile || "—"}</code>
+                      </div>
+                      <div>
+                        <span>modrinth_projectid</span>
+                        <code>{previewIds.modrinthProject || "—"}</code>
+                      </div>
+                      <div>
+                        <span>modrinth_versionid</span>
+                        <code>{previewIds.modrinthVersion || "—"}</code>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {hasAnyHelper && (
+                  <div className="mod-lookup-side-card">
+                    <div className="mod-lookup-side-title">{t(props.locale, "modLookupSectionOptions")}</div>
+                    <label className="mod-lookup-checkbox mod-lookup-one-click">
+                      <input
+                        type="checkbox"
+                        checked={oneClickFill}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setOneClickFill(checked);
+                          if (checked) {
+                            setHelperOptions({ ...ALL_HELPERS_ENABLED });
+                          }
+                        }}
+                      />
+                      <span>{t(props.locale, "modLookupOneClickFill")}</span>
+                    </label>
+                    {!oneClickFill && (
+                      <div className="mod-lookup-sub-options">
+                        {availableHelpers.supportsSource && (
+                          <label className="mod-lookup-checkbox">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(helperOptions.fillSource)}
+                              onChange={(e) => setHelperOptions({ ...helperOptions, fillSource: e.target.checked })}
+                            />
+                            <span>{t(props.locale, "modLookupFillSource")}</span>
+                          </label>
+                        )}
+                        {availableHelpers.supportsIdentifier && (
+                          <label className="mod-lookup-checkbox">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(helperOptions.fillIdentifier)}
+                              onChange={(e) => setHelperOptions({ ...helperOptions, fillIdentifier: e.target.checked })}
+                            />
+                            <span>{t(props.locale, "modLookupFillIdentifier")}</span>
+                          </label>
+                        )}
+                        {availableHelpers.supportsDisplayName && (
+                          <label className="mod-lookup-checkbox">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(helperOptions.fillDisplayName)}
+                              onChange={(e) => setHelperOptions({ ...helperOptions, fillDisplayName: e.target.checked })}
+                            />
+                            <span>{t(props.locale, "modLookupFillDisplayName")}</span>
+                          </label>
+                        )}
+                        {availableHelpers.supportsPriority && (
+                          <label className="mod-lookup-checkbox">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(helperOptions.fillPriority)}
+                              onChange={(e) => setHelperOptions({ ...helperOptions, fillPriority: e.target.checked })}
+                            />
+                            <span>{t(props.locale, "modLookupFillPriority")}</span>
+                          </label>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </aside>
             </div>
 
             <div className="mod-lookup-footer">

@@ -1,4 +1,58 @@
 export const MOD_LOOKUP_SETTINGS_KEY = "dlc-manager-dc-editor-mod-lookup-settings-v1";
+export const MOD_LOOKUP_ENV_PREF_KEY = "dlc-manager-dc-editor-mod-lookup-env-v1";
+
+export interface ModLookupEnvPreference {
+  gameVersion?: string;
+  modLoader?: string;
+}
+
+export function loadPreferredMcEnvironment(): ModLookupEnvPreference {
+  if (typeof window === "undefined") {
+    return {};
+  }
+  try {
+    const raw = window.localStorage.getItem(MOD_LOOKUP_ENV_PREF_KEY);
+    if (!raw) {
+      return {};
+    }
+    const parsed = JSON.parse(raw) as Partial<ModLookupEnvPreference>;
+    const gameVersion =
+      typeof parsed.gameVersion === "string" && parsed.gameVersion.trim() && parsed.gameVersion.trim() !== "all"
+        ? parsed.gameVersion.trim()
+        : undefined;
+    const modLoader =
+      typeof parsed.modLoader === "string" && parsed.modLoader.trim() && parsed.modLoader.trim() !== "all"
+        ? parsed.modLoader.trim().toLowerCase()
+        : undefined;
+    return { gameVersion, modLoader };
+  } catch {
+    return {};
+  }
+}
+
+export function savePreferredMcEnvironment(next: ModLookupEnvPreference): ModLookupEnvPreference {
+  const prev = loadPreferredMcEnvironment();
+  const gameVersion =
+    next.gameVersion !== undefined
+      ? (next.gameVersion.trim() && next.gameVersion.trim() !== "all" ? next.gameVersion.trim() : prev.gameVersion)
+      : prev.gameVersion;
+  const modLoader =
+    next.modLoader !== undefined
+      ? (next.modLoader.trim() && next.modLoader.trim() !== "all" ? next.modLoader.trim().toLowerCase() : prev.modLoader)
+      : prev.modLoader;
+  const merged: ModLookupEnvPreference = {
+    ...(gameVersion ? { gameVersion } : {}),
+    ...(modLoader ? { modLoader } : {})
+  };
+  if (typeof window !== "undefined") {
+    try {
+      window.localStorage.setItem(MOD_LOOKUP_ENV_PREF_KEY, JSON.stringify(merged));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+  return merged;
+}
 
 export type BackendAuthMode = "x-api-key" | "bearer" | "custom-header" | "query";
 

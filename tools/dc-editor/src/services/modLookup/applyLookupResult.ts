@@ -4,7 +4,8 @@ import {
   CurseForgeFileInfo,
   ModResourceKind,
   ModrinthVersionInfo,
-  UnifiedModProject
+  UnifiedModProject,
+  VersionsQueryResult
 } from "./core/types";
 
 export interface HelperFillOptions {
@@ -40,11 +41,126 @@ export function sectionSupportsModLookup(section: SectionSchema): boolean {
 export function extractSectionLookupIds(
   model: StructuredModel | null | undefined,
   sectionKey: string
-): { cfId: string; mrId: string } {
+): { cfId: string; cfFileId: string; mrId: string; mrVersionId: string; source: string } {
   const section = model?.[sectionKey] || {};
   const cfId = typeof section.curseforge_projectid === "string" ? section.curseforge_projectid.trim() : "";
+  const cfFileId = typeof section.curseforge_fileid === "string" ? section.curseforge_fileid.trim() : "";
   const mrId = typeof section.modrinth_projectid === "string" ? section.modrinth_projectid.trim() : "";
-  return { cfId, mrId };
+  const mrVersionId = typeof section.modrinth_versionid === "string" ? section.modrinth_versionid.trim() : "";
+  const rawSource = sectionKey.startsWith("remote.") ? section.source : model?.basic?.source;
+  const source = typeof rawSource === "string" ? rawSource.trim() : "";
+  return { cfId, cfFileId, mrId, mrVersionId, source };
+}
+
+function escapeRegExp(raw: string): string {
+  return raw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function findVersionInSource(source: string, availableGameVersions: string[]): string | undefined {
+  if (!source) {
+    return undefined;
+  }
+  const ordered = [...availableGameVersions].sort((a, b) => b.length - a.length);
+  for (const gv of ordered) {
+    const pattern = new RegExp(`(?:^|[^0-9])${escapeRegExp(gv)}(?:[^0-9]|$)`);
+    if (pattern.test(source)) {
+      return gv;
+    }
+  }
+  return undefined;
+}
+
+function findLoaderInSource(source: string, availableLoaders: string[]): string | undefined {
+  if (!source) {
+    return undefined;
+  }
+  const lower = source.toLowerCase();
+  const candidates = ["neoforge", "forge", "fabric", "quilt"];
+  for (const name of candidates) {
+    if (lower.includes(name) && availableLoaders.includes(name)) {
+      return name;
+    }
+  }
+  return undefined;
+}
+
+export function detectExistingVersionFilters(
+  versionsResult: Pick<
+    VersionsQueryResult,
+    "project" | "allCurseForgeFiles" | "allModrinthVersions" | "availableGameVersions" | "availableLoaders"
+  >,
+  existingIds: { cfFileId?: string; mrVersionId?: string; source?: string },
+  hints: { gameVersion?: string; modLoader?: string } = {}
+): { gameVersion: string; loader: string; matchedCurrent: boolean } {
+  const {
+    project,
+    allCurseForgeFiles,
+    allModrinthVersions,
+    availableGameVersions,
+    availableLoaders
+  } = versionsResult;
+
+  const matchedMr = existingIds.mrVersionId
+    ? allModrinthVersions.find((v) => v.id === existingIds.mrVersionId)
+    : undefined;
+  const matchedCf = existingIds.cfFileId
+    ? allCurseForgeFiles.find((f) => f.id === existingIds.cfFileId)
+    : undefined;
+
+  const availableGvSet = new Set(availableGameVersions);
+  const mrGvs = (matchedMr?.gameVersions || []).filter((gv) => availableGvSet.has(gv));
+  const cfGvs = (matchedCf?.gameVersions || []).filter((gv) => availableGvSet.has(gv));
+  const sharedGvs = mrGvs.length > 0 && cfGvs.length > 0
+    ? mrGvs.filter((gv) => cfGvs.includes(gv))
+    : [];
+  const candidateGvSet = new Set(sharedGvs.length > 0 ? sharedGvs : [...mrGvs, ...cfGvs]);
+  const candidateGvs = availableGameVersions.filter((gv) => candidateGvSet.has(gv));
+
+  let gameVersion = "all";
+  if (hints.gameVersion && candidateGvSet.has(hints.gameVersion)) {
+    gameVersion = hints.gameVersion;
+  } else if (candidateGvs.length > 0) {
+    gameVersion = candidateGvs[0];
+  } else {
+    const fromSource = findVersionInSource(existingIds.source || "", availableGameVersions);
+    if (fromSource) {
+      gameVersion = fromSource;
+    } else if (hints.gameVersion && availableGvSet.has(hints.gameVersion)) {
+      gameVersion = hints.gameVersion;
+    }
+  }
+
+  let loader = "all";
+  if (project.kind === "mod" && availableLoaders.length > 0) {
+    const availableLoaderSet = new Set(availableLoaders);
+    const normalizedHintLoader = normalizeLoader(hints.modLoader) || undefined;
+    const mrLoaders = (matchedMr?.loaders || []).filter((l) => availableLoaderSet.has(l));
+    const cfLoaders = (matchedCf?.loaders || []).filter((l) => availableLoaderSet.has(l));
+    const sharedLoaders = mrLoaders.length > 0 && cfLoaders.length > 0
+      ? mrLoaders.filter((l) => cfLoaders.includes(l))
+      : [];
+    const candidateLoaderSet = new Set(sharedLoaders.length > 0 ? sharedLoaders : [...mrLoaders, ...cfLoaders]);
+    const candidateLoaders = availableLoaders.filter((l) => candidateLoaderSet.has(l));
+
+    if (normalizedHintLoader && candidateLoaderSet.has(normalizedHintLoader)) {
+      loader = normalizedHintLoader;
+    } else if (candidateLoaders.length > 0) {
+      loader = candidateLoaders[0];
+    } else {
+      const fromSource = findLoaderInSource(existingIds.source || "", availableLoaders);
+      if (fromSource) {
+        loader = fromSource;
+      } else if (normalizedHintLoader && availableLoaderSet.has(normalizedHintLoader)) {
+        loader = normalizedHintLoader;
+      }
+    }
+  }
+
+  return {
+    gameVersion,
+    loader,
+    matchedCurrent: Boolean(matchedMr || matchedCf)
+  };
 }
 
 export function inferDefaultResourceKind(
