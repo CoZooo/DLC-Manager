@@ -1,6 +1,5 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
-import { Analytics } from "@vercel/analytics/react";
 import { App } from "./app/App";
 import "./styles.css";
 
@@ -10,9 +9,6 @@ if (new URLSearchParams(window.location.search).get("embedded") === "1") {
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
-    <>
-      <App />
-      <Analytics />
-    </>
+    <App />
   </React.StrictMode>
 );

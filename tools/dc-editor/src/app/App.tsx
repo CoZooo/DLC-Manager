@@ -29,6 +29,7 @@ import {
 } from "../services/document/documentNaming";
 import { formatPresetListFieldsInRaw, serializeStructuredDocumentWithPreservedRaw } from "../services/document/simpleDc";
 import { EDITOR_LOCALE_STORAGE_KEY, EditorLocale, t, translateStaticText } from "../i18n/editorI18n";
+import { detectWorkspaceVersionHints } from "../services/modLookup/applyLookupResult";
 
 declare global {
   interface Window {
@@ -888,6 +889,11 @@ export function App() {
     return counts;
   }, [editingDocument?.issues]);
 
+  const workspaceVersionHints = useMemo(
+    () => detectWorkspaceVersionHints(documents),
+    [documents]
+  );
+
   useLayoutEffect(() => {
     const panel = mainPanelRef.current;
     if (!panel || homeVisible) {
@@ -1033,6 +1039,7 @@ export function App() {
                   model={editingDocument.structuredModel}
                   enabled={editingDocument.structuredEnabled}
                   fileName={isFixedFileNameDocument(editingDocument.type) ? undefined : editingDocument.name}
+                  workspaceVersionHints={workspaceVersionHints}
                   onFileNameChange={isFixedFileNameDocument(editingDocument.type) ? undefined : updateDocumentName}
                   onChange={updateStructured}
                 />

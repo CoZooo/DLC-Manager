@@ -1,0 +1,19 @@
+{
+  "name": "dc-editor-search-server",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Self-hosted search and cross-platform matching backend for DC Editor",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/server/src/index.js",
+    "dev": "tsc -p tsconfig.json && node dist/server/src/index.js",
+    "test": "node --test tests/*.test.cjs"
+  },
+  "dependencies": {
+    "pinyin-pro": "^3.29.5"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.10",
+    "typescript": "^5.6.3"
+  }
+}

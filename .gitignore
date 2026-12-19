@@ -60,6 +60,8 @@ output/
 tools/editor/dc-quicklook/Derived/
 tools/dc-editor/node_modules/
 tools/dc-editor/dist/
+tools/dc-editor/server/node_modules/
+tools/dc-editor/server/dist/
 tools/dc-editor/vite.config.js
 tools/dc-editor/vite.config.d.ts
 tools/dc-editor/src-tauri/tauri.generated.conf.json

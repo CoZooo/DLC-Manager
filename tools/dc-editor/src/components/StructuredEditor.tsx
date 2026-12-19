@@ -2,6 +2,8 @@ import { ChangeEvent, InputHTMLAttributes, KeyboardEvent as ReactKeyboardEvent, 
 import ReactMarkdown from "react-markdown";
 import { DocumentSchema, ROOT_SECTION_KEY, StructuredModel, StructuredValue } from "../models/editor";
 import { EditorLocale, t, translateStaticText } from "../i18n/editorI18n";
+import { inferDefaultResourceKind, sectionSupportsModLookup } from "../services/modLookup/applyLookupResult";
+import { ModLookupModal } from "./ModLookupModal";
 
 interface StructuredEditorProps {
   schema: DocumentSchema;
@@ -9,6 +11,7 @@ interface StructuredEditorProps {
   enabled: boolean;
   locale: EditorLocale;
   fileName?: string;
+  workspaceVersionHints?: { gameVersion?: string; modLoader?: string };
   onFileNameChange?(nextFileName: string): void;
   onChange(next: StructuredModel): void;
 }
@@ -42,6 +45,8 @@ function withoutValue(
 }
 
 export function StructuredEditor(props: StructuredEditorProps) {
+  const [lookupSectionKey, setLookupSectionKey] = useState<string | null>(null);
+
   if (!props.enabled || !props.schema.supportsStructured) {
     return (
       <section className="panel">
@@ -98,7 +103,18 @@ export function StructuredEditor(props: StructuredEditorProps) {
       <div className="section-stack">
         {[...props.schema.sections, ...generatedSections].map((section) => (
           <div key={section.key} className="section-card">
-            <div className="section-title">{translateStaticText(props.locale, section.label) || section.label}</div>
+            <div className="section-header">
+              <div className="section-title">{translateStaticText(props.locale, section.label) || section.label}</div>
+              {sectionSupportsModLookup(section) && (
+                <button
+                  type="button"
+                  className="secondary-action mod-lookup-trigger"
+                  onClick={() => setLookupSectionKey(section.key)}
+                >
+                  {t(props.locale, "modLookupButton")}
+                </button>
+              )}
+            </div>
             {section.description && <div className="field-help">{translateStaticText(props.locale, section.description)}</div>}
             {section.fields.length > 0 && (
             <div className="field-grid">
@@ -327,6 +343,21 @@ export function StructuredEditor(props: StructuredEditorProps) {
           />
         )}
       </div>
+      {lookupSectionKey && (
+        <ModLookupModal
+          locale={props.locale}
+          schema={props.schema}
+          targetSectionKey={lookupSectionKey}
+          model={model}
+          initialResourceKind={inferDefaultResourceKind(model, lookupSectionKey)}
+          workspaceVersionHints={props.workspaceVersionHints || {}}
+          onApply={(nextModel) => {
+            props.onChange(nextModel);
+            setLookupSectionKey(null);
+          }}
+          onClose={() => setLookupSectionKey(null)}
+        />
+      )}
     </section>
   );
 }
