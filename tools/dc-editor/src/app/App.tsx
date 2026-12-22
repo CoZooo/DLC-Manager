@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import JSZip from "jszip";
 import { ChevronRight, FileCode2, FilePlus2, FolderOpen, PackageOpen } from "lucide-react";
 import { Sidebar } from "../components/Sidebar";
+import { editorParams } from "../runtime/tauri";
 import { NoticePreview } from "../components/NoticePreview";
 import { RawDcEditor } from "../components/RawDcEditor";
 import { StructuredEditor } from "../components/StructuredEditor";
@@ -174,7 +175,7 @@ function loadPersistedLocale(): EditorLocale {
 
 function loadInitialLocale(): EditorLocale {
   if (typeof window !== "undefined") {
-    const params = new URLSearchParams(window.location.search);
+    const params = editorParams();
     const embeddedLocale = params.get("locale");
     if (params.get("embedded") === "1" && (embeddedLocale === "zh_cn" || embeddedLocale === "en_us")) {
       return embeddedLocale;
@@ -508,14 +509,18 @@ export function App() {
       homeVisible,
       status
     };
-    window.sessionStorage.setItem(APP_STATE_STORAGE_KEY, JSON.stringify(snapshot));
+    try {
+      window.sessionStorage.setItem(APP_STATE_STORAGE_KEY, JSON.stringify(snapshot));
+    } catch {
+      return;
+    }
   }, [targetVersion, currentType, documents, activeDocumentId, activeView, sidebarVisible, homeVisible, status]);
 
   useEffect(() => {
     if (typeof window === "undefined") {
       return;
     }
-    const embedded = new URLSearchParams(window.location.search).get("embedded") === "1";
+    const embedded = editorParams().get("embedded") === "1";
     if (!embedded) {
       window.localStorage.setItem(EDITOR_LOCALE_STORAGE_KEY, locale);
     }

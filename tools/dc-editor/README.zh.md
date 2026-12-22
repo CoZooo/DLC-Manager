@@ -25,6 +25,18 @@
 
 网页中导出的文件可能进入浏览器下载目录，不会自动替换游戏实例中的原文件。请检查保存位置和文件名。
 
+## Tauri 模组查询
+
+桌面版内置与 Node 服务共用的搜索、中文词库和版本配对逻辑，由 Rust 发送请求，无需运行 Node 服务。配置 `MOD_SEARCH_API_BASE` 后优先使用远程查询，失败时回到内置逻辑。
+
+Windows 构建工作流读取以下 GitHub Actions 配置。
+
+- Variables 支持 `MOD_INDEX_URL`、`MOD_SEARCH_API_BASE`、`MOD_SEARCH_AUTH_MODE`、`MOD_SEARCH_AUTH_HEADER`、`MOD_SEARCH_AUTH_QUERY_PARAM`。这些名称也兼容 `VITE_` 前缀。鉴权模式可选 `x-api-key`、`bearer`、`custom-header` 或 `query`。
+- 可选 Variables 包括 `VITE_CF_EDGE_PROXY_BASE`、`PREFER_MODRINTH_MIRROR`、`ALLOW_MCIM_FALLBACK` 和 `ENABLE_MCIM_TRANSLATE`。
+- Secrets 支持 `MOD_SEARCH_API_KEY`（兼容 `VITE_MOD_SEARCH_API_KEY`）、`VITE_CF_EDGE_PROXY_KEY` 和桌面专用的 `DC_EDITOR_CURSEFORGE_API_KEY`。没有直连密钥和代理时通过 MCIM 查询 CurseForge。
+
+密钥由 Rust 使用，仍可从分发的程序中提取。只填入可公开分发且权限受限的客户端令牌。服务端的 `CURSEFORGE_API_KEY` 应留在服务器上。
+
 ## 常见问题
 
 **打开后类型不正确。** 在侧栏选择与文件用途相符的配置类型，再检查字段内容。

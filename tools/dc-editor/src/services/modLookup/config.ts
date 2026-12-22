@@ -127,6 +127,10 @@ export interface ModLookupSettings {
 }
 
 export interface ModLookupEnvDefaults {
+  nativeCurseForge?: boolean;
+  allowMcimCfFallback?: boolean;
+  enableMcimTranslate?: boolean;
+  preferModrinthMirror?: boolean;
   backendBaseUrl?: string;
   backendApiKey?: string;
   backendAuthMode?: string;
@@ -170,8 +174,8 @@ export function getDefaultModLookupSettings(envDefaults: ModLookupEnvDefaults = 
     edgeCfProxyApiKey: (envDefaults.edgeCfProxyApiKey || "").trim(),
     externalIndexUrl: (envDefaults.externalIndexUrl || "").trim(),
     customCurseForgeApiKey: "",
-    preferModrinthMirror: false,
-    allowMcimCfFallback: true
+    preferModrinthMirror: envDefaults.preferModrinthMirror ?? false,
+    allowMcimCfFallback: envDefaults.allowMcimCfFallback ?? true
   };
 }
 

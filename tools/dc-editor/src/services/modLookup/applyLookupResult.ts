@@ -84,6 +84,26 @@ function findLoaderInSource(source: string, availableLoaders: string[]): string 
   return undefined;
 }
 
+export function initialLookupEnvironment(
+  result: VersionsQueryResult,
+  preferredVersion?: string,
+  preferredLoader?: string
+): { gameVersion: string; loader: string } {
+  const { availableGameVersions, availableLoaders, versions } = result;
+  const loader = result.project.kind === "mod" && preferredLoader && availableLoaders.includes(preferredLoader)
+    ? preferredLoader : undefined;
+  const releases = versions.filter(v => v.releaseChannel === "release" && (!loader || v.loaders.includes(loader)));
+  const stable = availableGameVersions.find(gv =>
+    /^\d+(?:\.\d+)+$/.test(gv) && releases.some(v => v.gameVersions.includes(gv))
+  );
+  const gameVersion = preferredVersion && availableGameVersions.includes(preferredVersion)
+    ? preferredVersion : stable ?? "all";
+  const compatibleLoader = availableLoaders.find(name => releases.some(v =>
+    (gameVersion === "all" || v.gameVersions.includes(gameVersion)) && v.loaders.includes(name)
+  ));
+  return { gameVersion, loader: result.project.kind === "mod" ? loader ?? compatibleLoader ?? "all" : "all" };
+}
+
 export function detectExistingVersionFilters(
   versionsResult: Pick<
     VersionsQueryResult,

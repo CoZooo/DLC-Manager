@@ -65,8 +65,9 @@ def package(args):
         raise RuntimeError("Expected a signed jpackage command with --input and --module-path")
     input_index = command.index("--input") + 1
     module_index = command.index("--module-path") + 1
-    if command[module_index] != command[input_index]:
-        raise RuntimeError("Signing expects the module path and input directory to match")
+    modules = [Path(entry) for entry in command[module_index].split(os.pathsep)]
+    if any(module.parent != Path(command[input_index]) or not module.is_file() for module in modules):
+        raise RuntimeError("Signing expects module JARs from the input directory")
     args.work_dir.mkdir(parents=True, exist_ok=True)
     work_dir = Path(tempfile.mkdtemp(prefix="package-", dir=args.work_dir))
     signed_input = work_dir / "input"
@@ -76,7 +77,7 @@ def package(args):
     for jar in sorted(signed_input.glob("*.jar")):
         sign_jar(jar, f"Developer ID Application: {args.identity}", args.keychain, native_dir)
     command[input_index] = str(signed_input)
-    command[module_index] = str(signed_input)
+    command[module_index] = os.pathsep.join(str(signed_input / module.name) for module in modules)
     run(command)
 
 

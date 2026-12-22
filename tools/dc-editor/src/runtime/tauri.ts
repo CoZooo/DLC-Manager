@@ -7,8 +7,17 @@ declare global {
       pickFile(): string;
       saveFile(suggestedName: string, text: string, path?: string): string;
       saveArchive(suggestedName: string, base64: string): string;
+      modLookupConfig(): string;
+      requestModLookup(id: string, url: string, body: string, callback: {
+        complete(status: number, text: string): void;
+      }): void;
+      cancelModLookup(id: string): void;
     };
   }
+}
+
+export function editorParams(): URLSearchParams {
+  return new URLSearchParams(window.location.search || window.location.hash.slice(1));
 }
 
 export function embeddedHost(): NonNullable<Window["dlcEditorHost"]> | null {

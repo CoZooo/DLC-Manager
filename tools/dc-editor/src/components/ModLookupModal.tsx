@@ -8,15 +8,16 @@ import {
   applyModLookupToModel,
   detectExistingVersionFilters,
   extractSectionLookupIds,
-  getAvailableHelperFillOptions
+  getAvailableHelperFillOptions,
+  initialLookupEnvironment
 } from "../services/modLookup/applyLookupResult";
 import { ModLookupClientService } from "../services/modLookup/clientService";
 import {
-  getDefaultModLookupSettings,
   loadPreferredMcEnvironment,
   savePreferredMcEnvironment
 } from "../services/modLookup/config";
 import { getBuildEnvDefaults } from "../services/modLookup/envDefaults";
+import { lookupClientOptions } from "../services/modLookup/desktop";
 import { parseDirectLookupInput } from "../services/modLookup/core/urlParser";
 import {
   ModResourceKind,
@@ -45,6 +46,13 @@ const ALL_HELPERS_ENABLED: HelperFillOptions = {
 };
 
 const INITIAL_VISIBLE_MC_VERSIONS = 18;
+
+function ProjectIcon({ project, lazy }: { project: UnifiedModProject; lazy?: boolean }) {
+  const [failedUrl, setFailedUrl] = useState<string>();
+  const { iconUrl, title } = project;
+  if (!iconUrl || iconUrl === failedUrl) return <span>{title.slice(0, 2).toUpperCase()}</span>;
+  return <img src={iconUrl} alt="" loading={lazy ? "lazy" : "eager"} onError={() => setFailedUrl(iconUrl)} />;
+}
 
 function SearchIcon() {
   return (
@@ -166,20 +174,10 @@ function mergeProjectMeta(base: UnifiedModProject, incoming: UnifiedModProject):
   };
 }
 
-let sharedBrowserClient: ModLookupClientService | null = null;
-
-function getSharedBrowserClient(): ModLookupClientService {
-  if (!sharedBrowserClient) {
-    sharedBrowserClient = new ModLookupClientService({
-      initialSettings: getDefaultModLookupSettings(getBuildEnvDefaults()),
-      persistSettings: false
-    });
-  }
-  return sharedBrowserClient;
-}
+let sharedClient: ModLookupClientService | null = null;
 
 export function ModLookupModal(props: ModLookupModalProps) {
-  const modLookupClient = getSharedBrowserClient();
+  const modLookupClient = sharedClient ??= new ModLookupClientService(lookupClientOptions(getBuildEnvDefaults()));
 
   const existingIds = useMemo(
     () => extractSectionLookupIds(props.model, props.targetSectionKey),
@@ -240,6 +238,7 @@ export function ModLookupModal(props: ModLookupModalProps) {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing) return;
       if (event.key === "Escape") {
         if (replaceTarget) {
           setReplaceTarget(null);
@@ -457,21 +456,13 @@ export function ModLookupModal(props: ModLookupModalProps) {
       setAvailableLoaderPool(metaRes.availableLoaders);
 
       const pref = loadPreferredMcEnvironment();
-      const preferredGv = pref.gameVersion || props.workspaceVersionHints.gameVersion;
-      const initialGv = preferredGv && metaRes.availableGameVersions.includes(preferredGv)
-        ? preferredGv
-        : (metaRes.availableGameVersions[0] || "all");
-
-      const preferredLoader = pref.modLoader || props.workspaceVersionHints.modLoader;
-      const initialLoader =
-        mergedProject.kind === "mod" && metaRes.availableLoaders.length > 0
-          ? (preferredLoader && metaRes.availableLoaders.includes(preferredLoader)
-              ? preferredLoader
-              : metaRes.availableLoaders[0])
-          : "all";
-
-      setEnvGameVersion(initialGv);
-      setEnvLoader(initialLoader);
+      const initial = initialLookupEnvironment(
+        metaRes,
+        pref.gameVersion || props.workspaceVersionHints.gameVersion,
+        pref.modLoader || props.workspaceVersionHints.modLoader
+      );
+      setEnvGameVersion(initial.gameVersion);
+      setEnvLoader(initial.loader);
     } catch (error) {
       if (!controller.signal.aborted) {
         setEnvError(error instanceof Error ? error.message : t(props.locale, "modLookupVersionsFailed"));
@@ -772,11 +763,7 @@ export function ModLookupModal(props: ModLookupModalProps) {
               {selectedProject && (
                 <div className="mod-lookup-header-project">
                   <div className="mod-lookup-mini-icon">
-                    {selectedProject.iconUrl ? (
-                      <img src={selectedProject.iconUrl} alt="" />
-                    ) : (
-                      <span>{selectedProject.title.slice(0, 2).toUpperCase()}</span>
-                    )}
+                    <ProjectIcon project={selectedProject} />
                   </div>
                   <strong className="mod-lookup-header-project-title">{selectedProject.title}</strong>
                   {selectedProject.zhName && selectedProject.zhName.toLowerCase() !== selectedProject.title.toLowerCase() && (
@@ -828,7 +815,7 @@ export function ModLookupModal(props: ModLookupModalProps) {
                   placeholder={t(props.locale, "modLookupSearchPlaceholder")}
                   onChange={(e) => setQuery(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter") {
+                    if (e.key === "Enter" && !e.nativeEvent.isComposing) {
                       skipDebounceRef.current = true;
                       void runSearch(query, resourceKind);
                     }
@@ -917,11 +904,7 @@ export function ModLookupModal(props: ModLookupModalProps) {
                       onClick={() => void openEnvStep(item)}
                     >
                       <div className="mod-lookup-project-icon">
-                        {item.iconUrl ? (
-                          <img src={item.iconUrl} alt="" loading="lazy" />
-                        ) : (
-                          <span>{item.title.slice(0, 2).toUpperCase()}</span>
-                        )}
+                        <ProjectIcon project={item} lazy />
                       </div>
                       <div className="mod-lookup-project-info">
                         <div className="mod-lookup-project-top">
@@ -1307,7 +1290,7 @@ export function ModLookupModal(props: ModLookupModalProps) {
                           })}
                           onChange={(e) => setReplaceQuery(e.target.value)}
                           onKeyDown={(e) => {
-                            if (e.key === "Enter") {
+                            if (e.key === "Enter" && !e.nativeEvent.isComposing) {
                               void runPlatformReplaceSearch(replaceTarget, replaceQuery);
                             }
                           }}

@@ -67,6 +67,7 @@ tools/dc-editor/vite.config.d.ts
 tools/dc-editor/src-tauri/tauri.generated.conf.json
 tools/dc-editor/tsconfig.tsbuildinfo
 tools/dc-editor/tsconfig.node.tsbuildinfo
+tools/dlc-javafx-manager/mod-lookup.properties
 **/rebel.xml
 **/src/main/resources/rebel.xml
 

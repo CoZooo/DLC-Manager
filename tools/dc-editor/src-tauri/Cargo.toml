@@ -1,7 +1,7 @@
 [package]
-name = "dlc-config-generator"
+name = "dc-editor"
 version = "1.0.0"
-description = "Desktop shell for the DLC Config Generator"
+description = "Desktop shell for DC Editor"
 authors = ["CoZooo"]
 license-file = "../LICENSE"
 edition = "2021"
@@ -10,7 +10,7 @@ rust-version = "1.77.2"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [lib]
-name = "dlc_config_generator_lib"
+name = "dc_editor_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

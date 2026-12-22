@@ -3,12 +3,14 @@ package com.cozooo.dlc_manager.author;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import com.sun.javafx.iio.ImageStorage;
 import javafx.scene.Scene;
 import javafx.scene.web.WebEngine;
 import javafx.stage.FileChooser;
 import netscape.javascript.JSObject;
 
 import java.io.IOException;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -19,6 +21,10 @@ import java.util.List;
 public final class DlcFxDcEditorLauncher {
     private static final Gson GSON = new Gson();
 
+    static {
+        ImageStorage.getInstance().addImageLoaderFactory(new DlcFxWebpLoader());
+    }
+
     private DlcFxDcEditorLauncher() {
     }
 
@@ -28,17 +34,23 @@ public final class DlcFxDcEditorLauncher {
             return null;
         }
         String normalized = "en_us".equalsIgnoreCase(locale) ? "en_us" : "zh_cn";
-        return index.toExternalForm() + "?embedded=1&locale=" + normalized;
+        return index.toExternalForm() + "#embedded=1&locale=" + normalized;
     }
 
     @SuppressWarnings("removal")
     public static void installBridge(WebEngine engine, java.util.function.Supplier<Scene> scene, String locale) {
+        FileHost host = new FileHost(scene);
+        String editorUrl = indexUrl(locale);
         engine.getLoadWorker().stateProperty().addListener((observable, previous, state) -> {
-            if (state != javafx.concurrent.Worker.State.SUCCEEDED) {
+            if (state == javafx.concurrent.Worker.State.SCHEDULED) {
+                host.lookup.cancelAll();
+            }
+            if (state != javafx.concurrent.Worker.State.SUCCEEDED
+                    || editorUrl == null || !URI.create(editorUrl).equals(URI.create(engine.getLocation()))) {
                 return;
             }
             JSObject window = (JSObject) engine.executeScript("window");
-            window.setMember("dlcEditorHost", new FileHost(scene));
+            window.setMember("dlcEditorHost", host);
             engine.executeScript("document.documentElement.classList.add('embedded-editor')");
             setLocale(engine, locale);
         });
@@ -92,9 +104,23 @@ public final class DlcFxDcEditorLauncher {
 
     public static final class FileHost {
         private final java.util.function.Supplier<Scene> scene;
+        private final DlcFxModLookup lookup = new DlcFxModLookup();
 
         public FileHost(java.util.function.Supplier<Scene> scene) {
             this.scene = scene;
+        }
+
+        public String modLookupConfig() {
+            return GSON.toJson(lookup.publicSettings());
+        }
+
+        @SuppressWarnings("removal")
+        public void requestModLookup(String id, String url, String body, JSObject callback) {
+            lookup.submit(id, url, body, (status, text) -> callback.call("complete", status, text));
+        }
+
+        public void cancelModLookup(String id) {
+            lookup.cancel(id);
         }
 
         public String openFiles() throws IOException {

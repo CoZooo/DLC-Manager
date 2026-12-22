@@ -25,6 +25,18 @@ Use the web editor linked in the release notes, or get an available desktop vers
 
 Browser exports may go to your Downloads folder. They do not automatically replace files in a game instance, so check the filename and save location.
 
+## Tauri mod lookup
+
+The desktop app bundles the same search, Chinese dictionary and version matching logic as the Node service. Rust handles HTTP requests. No Node process is required. When configured, `MOD_SEARCH_API_BASE` takes priority and the built-in search handles failures.
+
+The Windows workflow reads the following GitHub Actions settings.
+
+- Variables include `MOD_INDEX_URL`, `MOD_SEARCH_API_BASE`, `MOD_SEARCH_AUTH_MODE`, `MOD_SEARCH_AUTH_HEADER` and `MOD_SEARCH_AUTH_QUERY_PARAM`. These names also accept the `VITE_` prefix. Authentication supports `x-api-key`, `bearer`, `custom-header` and `query`.
+- Optional variables include `VITE_CF_EDGE_PROXY_BASE`, `PREFER_MODRINTH_MIRROR`, `ALLOW_MCIM_FALLBACK` and `ENABLE_MCIM_TRANSLATE`.
+- Secrets include `MOD_SEARCH_API_KEY` (also accepts `VITE_MOD_SEARCH_API_KEY`), `VITE_CF_EDGE_PROXY_KEY` and the desktop-specific `DC_EDITOR_CURSEFORGE_API_KEY`. Without a direct key or proxy, CurseForge uses MCIM.
+
+Rust handles credentials, but anyone with the binary can extract them. Use only restricted client tokens approved for redistribution. Keep the server's `CURSEFORGE_API_KEY` on the server.
+
 ## Troubleshooting
 
 **The file opens as the wrong configuration type:** Select the correct type in the sidebar and check its fields.

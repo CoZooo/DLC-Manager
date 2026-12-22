@@ -851,8 +851,9 @@ if (stoneNodes.contains(project.name)) {
     }
 
     if (kotlinEnabled) {
+        val mainSources = stonecutterBuild.tasks.links.getByName("main").processed
         tasks.named("compileKotlin") {
-            dependsOn("stonecutterGenerate")
+            dependsOn(mainSources)
         }
     }
 

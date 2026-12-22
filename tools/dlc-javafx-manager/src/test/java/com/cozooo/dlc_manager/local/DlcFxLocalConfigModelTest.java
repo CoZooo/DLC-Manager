@@ -38,7 +38,8 @@ final class DlcFxLocalConfigModelTest {
 
         assertEquals(4, model.options(DlcFxConfigModel.Tab.PATHS).size());
         assertEquals(3, model.options(DlcFxConfigModel.Tab.SERVER).size());
-        assertEquals(26, model.options(DlcFxConfigModel.Tab.UI).size());
+        assertEquals(27, model.options(DlcFxConfigModel.Tab.UI).size());
+        assertEquals(DlcConfig.DEFAULT_COMPLEMENT_MODE, model.find("complementMode").value());
         assertEquals(6, model.options(DlcFxConfigModel.Tab.MODPACK).size());
         assertEquals(7, model.options(DlcFxConfigModel.Tab.DOWNLOADS).size());
         assertEquals(DlcConfig.DEFAULT_PACK_UPDATE_CHANNEL, model.find("packUpdateChannel").value());

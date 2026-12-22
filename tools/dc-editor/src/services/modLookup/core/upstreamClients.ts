@@ -563,7 +563,8 @@ export class CurseForgeClient {
       requests.push(fetchModsList({ searchFilter: query.trim() }));
     }
     if (options.slug?.trim()) {
-      requests.push(fetchModsList({ slug: options.slug.trim().toLowerCase() }).catch(() => []));
+      const bySlug = fetchModsList({ slug: options.slug.trim().toLowerCase() });
+      requests.push(requests.length ? bySlug.catch(() => []) : bySlug);
     }
     if (requests.length === 0) {
       return [];

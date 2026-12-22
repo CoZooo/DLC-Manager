@@ -8,6 +8,7 @@ import com.cozooo.dlc_manager.core.objOrNull
 import com.cozooo.dlc_manager.core.parseJsonObjectOrNull
 import com.cozooo.dlc_manager.core.rawStringList
 import com.cozooo.dlc_manager.core.stringOrNull
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import java.io.IOException
@@ -49,6 +50,27 @@ object DlcCurseForgeClient {
     private const val MINECRAFT_GAME_ID = 432
     private val CDN_HOSTS = arrayOf("https://mediafilez.forgecdn.net")
     private const val API_MAX_ATTEMPTS = 2
+
+    @JvmStatic
+    @Throws(IOException::class, InterruptedException::class)
+    fun fetchCatalog(resource: String): String? {
+        val path = resource.substringBefore('?')
+        require(path.matches(Regex("/mods/(search|[0-9]+(/files)?)")) && '#' !in resource) {
+            "Invalid CurseForge catalog resource"
+        }
+        val endpoint = "https://api.curseforge.com/v1$resource"
+        val apiKey = getApiKey()
+        val result = if (apiKey.isNullOrBlank()) {
+            sendJsonWithFixedRetryResult(mirrorApiEndpoint(endpoint), null)
+        } else {
+            sendJsonWithFixedRetryResult(endpoint, apiKey)
+        }
+        if (result.statusCode == 404) return null
+        val data = result.root?.get("data")
+        val valid = if (path.matches(Regex("/mods/[0-9]+"))) data is JsonObject else data is JsonArray
+        if (!valid) throw IOException("Invalid CurseForge catalog response (HTTP ${result.statusCode})")
+        return result.root.toString()
+    }
 
     @JvmStatic
     @Throws(IOException::class, InterruptedException::class)

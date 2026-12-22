@@ -139,16 +139,21 @@ jobs:
           run_private xcrun notarytool store-credentials dlcm-notary --keychain "$keychain" --key "$signing_dir/AuthKey.p8" --key-id "$MAC_NOTARY_KEY_ID" --issuer "$MAC_NOTARY_ISSUER_ID"
 
       - name: Build installers
-        if: runner.os != 'macOS'
-        run: ./gradlew --project-dir tools/dlc-javafx-manager jpackageInstallers --console=plain
-
-      - name: Build signed and notarized macOS installers
-        if: runner.os == 'macOS'
         env:
-          MAC_SIGNING_IDENTITY: ${{ secrets.MAC_SIGNING_IDENTITY }}
+          MOD_INDEX_URL: ${{ vars.MOD_INDEX_URL || vars.VITE_MOD_INDEX_URL }}
+          MOD_SEARCH_API_BASE: ${{ vars.MOD_SEARCH_API_BASE || vars.VITE_MOD_SEARCH_API_BASE }}
+          MOD_SEARCH_API_KEY: ${{ secrets.MOD_SEARCH_API_KEY || secrets.VITE_MOD_SEARCH_API_KEY }}
+          MOD_SEARCH_AUTH_MODE: ${{ vars.MOD_SEARCH_AUTH_MODE || vars.VITE_MOD_SEARCH_AUTH_MODE }}
+          MOD_SEARCH_AUTH_HEADER: ${{ vars.MOD_SEARCH_AUTH_HEADER || vars.VITE_MOD_SEARCH_AUTH_HEADER }}
+          MOD_SEARCH_AUTH_QUERY_PARAM: ${{ vars.MOD_SEARCH_AUTH_QUERY_PARAM || vars.VITE_MOD_SEARCH_AUTH_QUERY_PARAM }}
+          MAC_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && secrets.MAC_SIGNING_IDENTITY || '' }}
         run: |
           set +x
-          ./gradlew --project-dir tools/dlc-javafx-manager notarizeInstallers -PmacSign=true --no-configuration-cache --console=plain
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            ./gradlew --project-dir tools/dlc-javafx-manager notarizeInstallers -PmacSign=true --console=plain
+          else
+            ./gradlew --project-dir tools/dlc-javafx-manager jpackageInstallers --console=plain
+          fi
 
       - name: Verify macOS disk image
         if: runner.os == 'macOS'

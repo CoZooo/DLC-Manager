@@ -1,18 +1,13 @@
 import crypto from "node:crypto";
 import http, { IncomingMessage, ServerResponse } from "node:http";
 import zlib from "node:zlib";
-import { ModSearchOrchestrator } from "../../src/services/modLookup/core/searchOrchestrator";
+import { createSearchBackend } from "../../src/services/modLookup/core/searchBackend";
 import {
   ConcreteResourceKind,
   ModResourceKind,
   UnifiedModProject
 } from "../../src/services/modLookup/core/types";
-import {
-  CurseForgeClient,
-  FetchLike,
-  McimTranslateClient,
-  ModrinthClient
-} from "../../src/services/modLookup/core/upstreamClients";
+import type { FetchLike } from "../../src/services/modLookup/core/upstreamClients";
 import { ExternalDictionaryManager } from "./externalIndexLoader";
 
 export interface SearchServerConfig {
@@ -318,46 +313,14 @@ export function createSearchHttpServer(
       logger
     });
 
-  const mrBases = config.preferModrinthMirror
-    ? ["https://mod.mcimirror.top/modrinth/v2", "https://api.modrinth.com/v2"]
-    : ["https://api.modrinth.com/v2", "https://mod.mcimirror.top/modrinth/v2"];
-
-  const modrinth = new ModrinthClient({
-    baseUrls: mrBases,
+  const orchestrator = createSearchBackend({
+    preferModrinthMirror: config.preferModrinthMirror,
+    curseforgeApiKey: config.curseforgeApiKey,
+    allowMcimFallback: config.allowMcimFallback,
+    enableMcimTranslate: config.enableMcimTranslate,
     userAgent: config.userAgent,
-    fetchImpl: deps.fetchImpl
-  });
-
-  const curseforgeClients: CurseForgeClient[] = [];
-  if (config.curseforgeApiKey?.trim()) {
-    curseforgeClients.push(
-      new CurseForgeClient({
-        transport: "direct",
-        apiKey: config.curseforgeApiKey.trim(),
-        fetchImpl: deps.fetchImpl
-      })
-    );
-  }
-  if (!config.curseforgeApiKey?.trim() || config.allowMcimFallback) {
-    curseforgeClients.push(
-      new CurseForgeClient({
-        transport: "mcim",
-        fetchImpl: deps.fetchImpl
-      })
-    );
-  }
-
-  const translate = config.enableMcimTranslate
-    ? new McimTranslateClient({ fetchImpl: deps.fetchImpl })
-    : undefined;
-
-  const orchestrator = new ModSearchOrchestrator({
-    modrinth,
-    curseforgeClients,
-    translate,
-    getZhIndex: () => dictionaryManager.getIndex(),
-    defaultSourceMode: "backend",
-    sourceModeForClient: () => "backend"
+    fetchImpl: deps.fetchImpl,
+    getZhIndex: () => dictionaryManager.getIndex()
   });
 
   const normalizedApiKeys = Array.from(

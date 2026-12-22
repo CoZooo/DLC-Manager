@@ -67,6 +67,14 @@ Build on the target operating system and processor architecture using JDK 25. Th
 
 The **Build External Manager Installers** GitHub Actions workflow supports manual builds and builds/uploads installers when a Release is published. It covers Windows x64, Linux x64/ARM64, and macOS Intel/Apple Silicon. macOS builds must pass Developer ID signing, notarization, and ticket stapling before upload. Windows signing is not configured.
 
+### Embedded editor mod lookup
+
+JavaFX uses the manager's Modrinth and CurseForge clients and built-in credentials first. The build reads the Git-ignored `mod-lookup.properties` in this directory, following the [template](mod-lookup.properties.example). When the file is absent, the build reads the corresponding environment variables. Built-in lookup works without either source.
+
+`MOD_INDEX_URL` provides an external Chinese dictionary. `MOD_SEARCH_API_BASE` specifies a fallback service for failed requests. Empty results and cancellations do not trigger fallback. Use HTTPS, or HTTP on localhost for testing. Only the fallback service receives `MOD_SEARCH_API_KEY`. `MOD_SEARCH_AUTH_MODE` supports `x-api-key`, `bearer`, `custom-header` and `query`.
+
+The build encrypts the six settings with AES-GCM and compiles them into JavaFX. The original file stays out of the JAR. Rebuild after changes. Users need no extra file. The installer workflow reads `MOD_SEARCH_API_KEY` from GitHub Actions Secrets and the remaining settings from Variables, with `VITE_` names as fallbacks. The client includes the data needed for decryption, so use only scoped tokens approved for redistribution.
+
 ### macOS signing and notarization
 
 For local signing, set `MAC_SIGNING_IDENTITY` to the name and team portion shared by your Developer ID Application and Developer ID Installer certificates, for example `Your Name (TEAMID)`. Both certificates must have their private keys in Keychain. Optionally set `MAC_SIGNING_KEYCHAIN` to a custom Keychain path, then run:

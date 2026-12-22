@@ -3,6 +3,7 @@ package com.cozooo.dlc_manager.client.download;
 import com.cozooo.dlc_manager.core.DlcConfig;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import java.io.IOException;
 import java.net.HttpURLConnection;
@@ -52,6 +53,26 @@ public final class DlcCurseForgeClient {
     private static final int API_MAX_ATTEMPTS = 2;
 
     private DlcCurseForgeClient() {
+    }
+
+    public static String fetchCatalog(String resource) throws IOException, InterruptedException {
+        String path = resource.split("\\?", 2)[0];
+        if (!path.matches("/mods/(search|[0-9]+(/files)?)") || resource.contains("#")) {
+            throw new IllegalArgumentException("Invalid CurseForge catalog resource");
+        }
+        String endpoint = "https://api.curseforge.com/v1" + resource;
+        String apiKey = getApiKey();
+        ApiJsonResult result = apiKey.isBlank()
+            ? sendJsonWithFixedRetryResult(mirrorApiEndpoint(endpoint), null)
+            : sendJsonWithFixedRetryResult(endpoint, apiKey);
+        if (result.statusCode == 404) {
+            return null;
+        }
+        JsonElement data = result.root == null ? null : result.root.get("data");
+        if (data == null || !(path.matches("/mods/[0-9]+") ? data.isJsonObject() : data.isJsonArray())) {
+            throw new IOException("Invalid CurseForge catalog response (HTTP " + result.statusCode + ")");
+        }
+        return result.root.toString();
     }
 
     public static CurseForgeFile fetchFile(String projectId, String fileId) throws IOException, InterruptedException {

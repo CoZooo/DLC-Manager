@@ -1,6 +1,8 @@
 use std::fs;
 use std::path::Path;
 
+mod mod_lookup;
+
 #[tauri::command]
 fn write_text_file_direct(path: String, text: String) -> Result<(), String> {
   let target = Path::new(&path);
@@ -55,7 +57,9 @@ fn fetch_notice_content(url: String) -> Result<Option<String>, String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
   tauri::Builder::default()
-    .invoke_handler(tauri::generate_handler![write_text_file_direct, write_binary_file_direct, fetch_notice_content])
+    .invoke_handler(tauri::generate_handler![
+      write_text_file_direct, write_binary_file_direct, fetch_notice_content, mod_lookup::mod_lookup
+    ])
     .plugin(tauri_plugin_dialog::init())
     .plugin(tauri_plugin_fs::init())
     .setup(|app| {

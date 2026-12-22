@@ -1,4 +1,5 @@
-import { ModSearchOrchestrator } from "./core/searchOrchestrator";
+import { createSearchBackend } from "./core/searchBackend";
+import type { ModSearchOrchestrator } from "./core/searchOrchestrator";
 import {
   LookupSourceMode,
   ModResourceKind,
@@ -6,11 +7,7 @@ import {
   UnifiedModProject,
   VersionsQueryResult
 } from "./core/types";
-import {
-  CurseForgeClient,
-  FetchLike,
-  ModrinthClient
-} from "./core/upstreamClients";
+import type { FetchLike } from "./core/upstreamClients";
 import { BUILTIN_ZH_DICTIONARY } from "./core/zhDictionary";
 import {
   ZhModIndex,
@@ -49,6 +46,9 @@ export interface ModLookupClientOptions {
   initialSettings?: Partial<ModLookupSettings>;
   envDefaults?: ModLookupEnvDefaults;
   fetchImpl?: FetchLike;
+  nativeCurseForge?: boolean;
+  localFirst?: boolean;
+  enableMcimTranslate?: boolean;
   backendTimeoutMs?: number;
   cooldownMs?: number;
   persistSettings?: boolean;
@@ -90,10 +90,6 @@ export function applyBackendAuth(
   return { path, headers: nextHeaders };
 }
 
-function isAbortError(_error: unknown, externalSignal?: AbortSignal): boolean {
-  return Boolean(externalSignal?.aborted);
-}
-
 function formatSafeBackendBase(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) {
@@ -123,6 +119,9 @@ export class ModLookupClientService {
   private settings: ModLookupSettings;
   private readonly envDefaults: ModLookupEnvDefaults;
   private readonly fetchImpl: FetchLike;
+  private readonly nativeCurseForge: boolean;
+  private readonly localFirst: boolean;
+  private readonly enableMcimTranslate: boolean;
   private readonly backendTimeoutMs: number;
   private readonly cooldownMs: number;
   private readonly persistSettings: boolean;
@@ -131,7 +130,6 @@ export class ModLookupClientService {
   private backendCooldownUntil = 0;
   private lastBackendError: string | undefined;
   private lastActiveMode: LookupSourceMode;
-  private loggedMissingBackend = false;
   private zhIndex: ZhModIndex = createZhModIndex(BUILTIN_ZH_DICTIONARY);
   private loadedExternalUrl = "";
   private loadingExternalPromise: Promise<void> | null = null;
@@ -146,6 +144,9 @@ export class ModLookupClientService {
         })
       : loadModLookupSettings(this.envDefaults);
     this.fetchImpl = options.fetchImpl ?? fetch;
+    this.nativeCurseForge = options.nativeCurseForge ?? false;
+    this.localFirst = options.localFirst ?? false;
+    this.enableMcimTranslate = options.enableMcimTranslate ?? false;
     this.backendTimeoutMs = options.backendTimeoutMs ?? 10000;
     this.cooldownMs = options.cooldownMs ?? 90_000;
     this.persistSettings = options.persistSettings ?? true;
@@ -156,7 +157,7 @@ export class ModLookupClientService {
   }
 
   private inferDefaultMode(): LookupSourceMode {
-    if (this.settings.backendBaseUrl.trim() && Date.now() >= this.backendCooldownUntil) {
+    if (this.nativeCurseForge || this.isBackendReady()) {
       return "backend";
     }
     if (this.settings.customCurseForgeApiKey.trim()) {
@@ -207,7 +208,7 @@ export class ModLookupClientService {
 
   getStatus(): ModLookupClientStatus {
     const now = Date.now();
-    const hasBackend = Boolean(this.settings.backendBaseUrl.trim());
+    const hasBackend = this.nativeCurseForge || Boolean(this.settings.backendBaseUrl.trim());
     const backendCoolingDown = hasBackend && now < this.backendCooldownUntil;
     const cooldownRemainingSec = backendCoolingDown
       ? Math.max(1, Math.ceil((this.backendCooldownUntil - now) / 1000))
@@ -270,64 +271,20 @@ export class ModLookupClientService {
       return this.localOrchestrator;
     }
 
-    const mrBaseUrls = this.settings.preferModrinthMirror
-      ? ["https://mod.mcimirror.top/modrinth/v2", "https://api.modrinth.com/v2"]
-      : ["https://api.modrinth.com/v2", "https://mod.mcimirror.top/modrinth/v2"];
-
-    const modrinth = new ModrinthClient({
-      baseUrls: mrBaseUrls,
-      fetchImpl: this.fetchImpl
-    });
-
-    const curseforgeClients: CurseForgeClient[] = [];
-    if (this.settings.customCurseForgeApiKey.trim()) {
-      curseforgeClients.push(
-        new CurseForgeClient({
-          transport: "direct",
-          apiKey: this.settings.customCurseForgeApiKey.trim(),
-          fetchImpl: this.fetchImpl
-        })
-      );
-    }
-    if (isEdgeProxyConfigured(this.settings.edgeCfProxyBaseUrl)) {
-      curseforgeClients.push(
-        new CurseForgeClient({
-          transport: "edge-proxy",
-          baseUrl: this.settings.edgeCfProxyBaseUrl.trim(),
-          apiKey: this.settings.edgeCfProxyApiKey.trim() || undefined,
-          fetchImpl: this.fetchImpl
-        })
-      );
-    }
-    if (curseforgeClients.length === 0 || this.settings.allowMcimCfFallback) {
-      curseforgeClients.push(
-        new CurseForgeClient({
-          transport: "mcim",
-          fetchImpl: this.fetchImpl
-        })
-      );
-    }
-
-    const sourceModeForClient = (client: CurseForgeClient): LookupSourceMode => {
-      if (client.transport === "direct") {
-        return "local-custom-key";
-      }
-      if (client.transport === "edge-proxy") {
-        return "local-edge";
-      }
-      return "local-mcim";
-    };
-
-    const defaultSourceMode: LookupSourceMode = curseforgeClients.length > 0
-      ? sourceModeForClient(curseforgeClients[0])
-      : "local-mcim";
-
-    this.localOrchestrator = new ModSearchOrchestrator({
-      modrinth,
-      curseforgeClients,
+    this.localOrchestrator = createSearchBackend({
+      fetchImpl: this.fetchImpl,
+      preferModrinthMirror: this.settings.preferModrinthMirror,
+      allowMcimFallback: this.settings.allowMcimCfFallback,
+      enableMcimTranslate: this.enableMcimTranslate,
+      nativeCurseForge: this.nativeCurseForge,
+      curseforgeApiKey: this.settings.customCurseForgeApiKey,
+      edgeBase: this.settings.edgeCfProxyBaseUrl,
+      edgeKey: this.settings.edgeCfProxyApiKey,
       getZhIndex: () => this.zhIndex,
-      sourceModeForClient,
-      defaultSourceMode
+      sourceModeForClient: (client) => {
+        if (client.transport === "direct") return this.nativeCurseForge ? "backend" : "local-custom-key";
+        return client.transport === "edge-proxy" ? "local-edge" : "local-mcim";
+      }
     });
     return this.localOrchestrator;
   }
@@ -389,114 +346,102 @@ export class ModLookupClientService {
     }
   }
 
+  private async lookup<T>(
+    signal: AbortSignal | undefined,
+    local: (backend: ModSearchOrchestrator, failed: () => void) => Promise<T>,
+    remote: () => Promise<T>
+  ): Promise<T> {
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    const useRemote = this.isBackendReady();
+    if (useRemote && !this.localFirst) {
+      try {
+        return await remote();
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        this.tripBackendBreaker(error);
+      }
+    }
+
+    await this.ensureExternalIndexReady();
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    let failed = false;
+    let result: T;
+    try {
+      result = await local(this.getOrCreateLocalOrchestrator(), () => { failed = true; });
+    } catch (error) {
+      if (!useRemote || !this.localFirst || signal?.aborted) throw error;
+      return remote();
+    }
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    if (failed && useRemote && this.localFirst) {
+      try {
+        return await remote() ?? result;
+      } catch (error) {
+        if (signal?.aborted) throw error;
+      }
+    }
+    return result;
+  }
+
   async search(
     query: string,
     kind: ModResourceKind = "all",
     limit = 12,
     signal?: AbortSignal
   ): Promise<SearchResponse> {
-    if (!this.settings.backendBaseUrl.trim() && !this.loggedMissingBackend) {
-      this.loggedMissingBackend = true;
-      if (typeof console !== "undefined") {
-        console.info("[mod-lookup] VITE_MOD_SEARCH_API_BASE is not set; using local lookup mode.");
-      }
-    }
-    if (this.isBackendReady()) {
-      try {
-        const params = new URLSearchParams({
-          q: query,
-          kind,
-          limit: String(limit)
-        });
-        const res = await this.fetchBackendJson<SearchResponse>(
-          `/v1/search?${params.toString()}`,
-          { method: "GET" },
-          signal
-        );
-        this.lastActiveMode = res.source || "backend";
-        return res;
-      } catch (error) {
-        if (isAbortError(error, signal)) {
-          throw error;
-        }
-        this.tripBackendBreaker(error);
-      }
-    }
+    const result = await this.lookup(signal, async (backend, failed) => {
+      const response = await backend.search(query, kind, limit, signal);
+      if (response.warnings.length) failed();
+      return response;
+    }, () => {
+      const params = new URLSearchParams({ q: query, kind, limit: String(limit) });
+      return this.fetchBackendJson<SearchResponse>(`/v1/search?${params}`, { method: "GET" }, signal);
+    });
+    this.lastActiveMode = result.source || "backend";
+    return result;
+  }
 
-    await this.ensureExternalIndexReady();
-    const orchestrator = this.getOrCreateLocalOrchestrator();
-    const res = await orchestrator.search(query, kind, limit, signal);
-    this.lastActiveMode = res.source;
-    return res;
+  private async resolveRemote(
+    request: { project: UnifiedModProject } | { cfId?: string; mrId?: string },
+    signal?: AbortSignal
+  ): Promise<UnifiedModProject> {
+    const response = await this.fetchBackendJson<{ project: UnifiedModProject; source?: LookupSourceMode }>(
+      "/v1/resolve",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(request)
+      },
+      signal
+    );
+    this.lastActiveMode = response.source || "backend";
+    return response.project;
   }
 
   async resolveProjectPair(
     project: UnifiedModProject,
     signal?: AbortSignal
   ): Promise<UnifiedModProject> {
-    if (project.curseforge && project.modrinth) {
-      return project;
-    }
-    if (this.isBackendReady()) {
-      try {
-        const res = await this.fetchBackendJson<{ project: UnifiedModProject; source?: LookupSourceMode }>(
-          "/v1/resolve",
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ project })
-          },
-          signal
-        );
-        this.lastActiveMode = res.source || "backend";
-        return res.project;
-      } catch (error) {
-        if (isAbortError(error, signal)) {
-          throw error;
-        }
-        this.tripBackendBreaker(error);
-      }
-    }
-
-    await this.ensureExternalIndexReady();
-    const orchestrator = this.getOrCreateLocalOrchestrator();
-    const res = await orchestrator.resolveProjectPair(project, signal);
-    this.lastActiveMode = res.sourceMode;
-    return res.project;
+    if (project.curseforge && project.modrinth) return project;
+    return this.lookup(signal, async (backend, failed) => {
+      const result = await backend.resolveProjectPair(project, signal, failed);
+      this.lastActiveMode = result.sourceMode;
+      return result.project;
+    }, () => this.resolveRemote({ project }, signal));
   }
 
   async resolveExistingIds(
     ids: { cfId?: string; mrId?: string },
     signal?: AbortSignal
   ): Promise<UnifiedModProject | null> {
-    if (this.isBackendReady()) {
+    return this.lookup(signal, (backend, failed) => backend.resolveFromExistingIds(ids, signal, failed), async () => {
       try {
-        const res = await this.fetchBackendJson<{ project: UnifiedModProject; source?: LookupSourceMode }>(
-          "/v1/resolve",
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(ids)
-          },
-          signal
-        );
-        this.lastActiveMode = res.source || "backend";
-        return res.project;
+        return await this.resolveRemote(ids, signal);
       } catch (error) {
-        if (isAbortError(error, signal)) {
-          throw error;
-        }
-        if (!(error instanceof Error && error.message === "Backend HTTP 404")) {
-          this.tripBackendBreaker(error);
-        } else {
-          return null;
-        }
+        if (error instanceof Error && error.message === "Backend HTTP 404") return null;
+        throw error;
       }
-    }
-
-    await this.ensureExternalIndexReady();
-    const orchestrator = this.getOrCreateLocalOrchestrator();
-    return orchestrator.resolveFromExistingIds(ids, signal);
+    });
   }
 
   async fetchPairedVersions(
@@ -509,51 +454,38 @@ export class ModLookupClientService {
     } = {},
     signal?: AbortSignal
   ): Promise<VersionsQueryResult> {
-    if (this.isBackendReady()) {
-      try {
-        const params = new URLSearchParams({
-          kind: project.kind,
-          slug: project.slug,
-          title: project.title
-        });
-        if (project.curseforge?.id) {
-          params.set("cfId", project.curseforge.id);
-        }
-        if (project.modrinth?.id) {
-          params.set("mrId", project.modrinth.id);
-        }
-        if (options.gameVersion && options.gameVersion !== "all") {
-          params.set("mcVersion", options.gameVersion);
-        }
-        if (options.loader && options.loader !== "all") {
-          params.set("loader", options.loader);
-        }
-        if (options.includePreRelease === false) {
-          params.set("includePreRelease", "false");
-        }
-        if (options.skipResolve) {
-          params.set("skipResolve", "1");
-        }
-        const res = await this.fetchBackendJson<VersionsQueryResult>(
-          `/v1/versions?${params.toString()}`,
-          { method: "GET" },
-          signal
-        );
-        this.lastActiveMode = res.source || "backend";
-        return res;
-      } catch (error) {
-        if (isAbortError(error, signal)) {
-          throw error;
-        }
-        this.tripBackendBreaker(error);
+    const result = await this.lookup(signal, async (backend, failed) => {
+      const response = await backend.fetchPairedVersions(project, options, signal, failed);
+      if (response.warnings.length) failed();
+      return response;
+    }, () => {
+      const params = new URLSearchParams({
+        kind: project.kind,
+        slug: project.slug,
+        title: project.title
+      });
+      if (project.curseforge?.id) {
+        params.set("cfId", project.curseforge.id);
       }
-    }
-
-    await this.ensureExternalIndexReady();
-    const orchestrator = this.getOrCreateLocalOrchestrator();
-    const res = await orchestrator.fetchPairedVersions(project, options, signal);
-    this.lastActiveMode = res.source;
-    return res;
+      if (project.modrinth?.id) {
+        params.set("mrId", project.modrinth.id);
+      }
+      if (options.gameVersion && options.gameVersion !== "all") {
+        params.set("mcVersion", options.gameVersion);
+      }
+      if (options.loader && options.loader !== "all") {
+        params.set("loader", options.loader);
+      }
+      if (options.includePreRelease === false) {
+        params.set("includePreRelease", "false");
+      }
+      if (options.skipResolve) {
+        params.set("skipResolve", "1");
+      }
+      return this.fetchBackendJson<VersionsQueryResult>(`/v1/versions?${params}`, { method: "GET" }, signal);
+    });
+    this.lastActiveMode = result.source || "backend";
+    return result;
   }
 }
 

@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "DC Editor",
-  "identifier": "com.cozooo.dlc-config-generator",
+  "identifier": "com.cozooo.dc-editor",
   "build": {
     "frontendDist": "../dist",
     "devUrl": "http://localhost:4176",

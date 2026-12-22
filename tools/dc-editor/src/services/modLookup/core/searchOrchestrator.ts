@@ -111,6 +111,13 @@ function dedupeMrProjects(list: ModrinthProjectSummary[]): ModrinthProjectSummar
   return Array.from(map.values());
 }
 
+function recover<T>(fallback: T, onFailure?: () => void): () => T {
+  return () => {
+    onFailure?.();
+    return fallback;
+  };
+}
+
 export class ModSearchOrchestrator {
   private readonly searchCache = new TtlCache<SearchResponse>(120);
   private readonly mrProjectCache = new TtlCache<ModrinthProjectSummary | null>(200);
@@ -299,10 +306,11 @@ export class ModSearchOrchestrator {
       }
 
       if (directItems.length > 0) {
-        const resolvedFirst = await this.resolveProjectPair(directItems[0], signal).catch(() => ({
-          project: directItems[0],
-          sourceMode: activeSourceMode
-        }));
+        const pairFailed = () => {
+          if (!warnings.length) warnings.push("Cross-platform lookup temporarily unavailable.");
+        };
+        const resolvedFirst = await this.resolveProjectPair(directItems[0], signal, pairFailed)
+          .catch(recover({ project: directItems[0], sourceMode: activeSourceMode }, pairFailed));
         const enriched = await this.enrichWithChineseSummaries(
           [resolvedFirst.project, ...directItems.slice(1)],
           signal
@@ -314,7 +322,7 @@ export class ModSearchOrchestrator {
           warnings,
           dictionaryMatches: 0
         };
-        this.searchCache.set(cacheKey, response, this.options.searchCacheTtlMs ?? SEARCH_TTL_DEFAULT);
+        if (!warnings.length) this.searchCache.set(cacheKey, response, this.options.searchCacheTtlMs ?? SEARCH_TTL_DEFAULT);
         return response;
       }
     }
@@ -422,13 +430,14 @@ export class ModSearchOrchestrator {
       warnings,
       dictionaryMatches: dictHits.length
     };
-    this.searchCache.set(cacheKey, response, this.options.searchCacheTtlMs ?? SEARCH_TTL_DEFAULT);
+    if (!warnings.length) this.searchCache.set(cacheKey, response, this.options.searchCacheTtlMs ?? SEARCH_TTL_DEFAULT);
     return response;
   }
 
   async resolveProjectPair(
     project: UnifiedModProject,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    onFailure?: () => void
   ): Promise<{ project: UnifiedModProject; sourceMode: LookupSourceMode }> {
     let sourceMode: LookupSourceMode = this.options.defaultSourceMode ?? "local-mcim";
     if (project.curseforge && project.modrinth) {
@@ -453,7 +462,7 @@ export class ModSearchOrchestrator {
             ? dict.mrSlug
             : undefined;
       if (mrLookupKey) {
-        const mr = await this.getMrProjectCached(mrLookupKey, signal).catch(() => null);
+        const mr = await this.getMrProjectCached(mrLookupKey, signal).catch(recover(null, onFailure));
         if (mr) {
           return {
             project: {
@@ -490,7 +499,7 @@ export class ModSearchOrchestrator {
           String(dict.cfId),
           { pageSize: 10, includeMod: true },
           signal
-        ).catch(() => null);
+        ).catch(recover(null, onFailure));
         if (bundle?.value.mod) {
           const cf = bundle.value.mod;
           return {
@@ -515,7 +524,7 @@ export class ModSearchOrchestrator {
       } else if (dict?.cfSlug && (!dict.mrSlug || dict.mrSlug.toLowerCase() === mrSlugLower)) {
         const cfRes = await this.runCfWithFallback((client) =>
           client.search("", { kind: project.kind, slug: dict.cfSlug, limit: 3 }, signal)
-        ).catch(() => null);
+        ).catch(recover(null, onFailure));
         const cf = cfRes?.value.find((item) => item.slug.toLowerCase() === dict.cfSlug!.toLowerCase());
         if (cf && cfRes) {
           return {
@@ -552,7 +561,7 @@ export class ModSearchOrchestrator {
           project.curseforge.id,
           { pageSize: 15, includeMod: true },
           signal
-        ).catch(() => null);
+        ).catch(recover(null, onFailure));
         if (bundle) {
           sourceMode = bundle.sourceMode;
           if (bundle.value.mod) {
@@ -578,10 +587,10 @@ export class ModSearchOrchestrator {
         .filter((s): s is string => Boolean(s))
         .slice(0, 15);
       if (sha1s.length > 0) {
-        const byHash = await this.lookupMrBySha1Cached(sha1s, signal).catch(() => ({} as Record<string, ModrinthVersionInfo>));
+        const byHash = await this.lookupMrBySha1Cached(sha1s, signal).catch(recover({} as Record<string, ModrinthVersionInfo>, onFailure));
         const hitVersion = Object.values(byHash)[0];
         if (hitVersion) {
-          const mr = await this.getMrProjectCached(hitVersion.projectId, signal).catch(() => null);
+          const mr = await this.getMrProjectCached(hitVersion.projectId, signal).catch(recover(null, onFailure));
           if (mr) {
             return {
               project: {
@@ -610,7 +619,7 @@ export class ModSearchOrchestrator {
       // Fallback CF -> MR search by slug / name
       const candidates = await this.options.modrinth
         .search(cfMeta.slug || cfMeta.name, { kind: project.kind, limit: 8 }, signal)
-        .catch(() => []);
+        .catch(recover([], onFailure));
       const cfRepo = normalizeRepoUrl(cfMeta.sourceUrl) || normalizeRepoUrl(cfMeta.issuesUrl);
 
       let bestCandidate: ModrinthProjectSummary | undefined;
@@ -619,7 +628,7 @@ export class ModSearchOrchestrator {
       let bestScore = 0;
 
       for (const hit of candidates.slice(0, 5)) {
-        const full = await this.getMrProjectCached(hit.slug || hit.id, signal).catch(() => hit);
+        const full = await this.getMrProjectCached(hit.slug || hit.id, signal).catch(recover(hit, onFailure));
         if (!full) {
           continue;
         }
@@ -687,7 +696,7 @@ export class ModSearchOrchestrator {
     if (project.modrinth && !project.curseforge) {
       let mrMeta = project.modrinth;
       if (!mrMeta.sourceUrl && !mrMeta.issuesUrl) {
-        const fullMr = await this.getMrProjectCached(mrMeta.id, signal).catch(() => null);
+        const fullMr = await this.getMrProjectCached(mrMeta.id, signal).catch(recover(null, onFailure));
         if (fullMr) {
           mrMeta = {
             id: fullMr.id,
@@ -701,7 +710,7 @@ export class ModSearchOrchestrator {
           };
         }
       }
-      const mrVersions = await this.getMrVersionsCached(mrMeta.id, signal).catch(() => []);
+      const mrVersions = await this.getMrVersionsCached(mrMeta.id, signal).catch(recover([], onFailure));
       const mrSha1Set = new Set(
         mrVersions
           .flatMap((v) => v.files.map((f) => f.sha1?.toLowerCase()))
@@ -714,7 +723,7 @@ export class ModSearchOrchestrator {
           { kind: project.kind, slug: mrMeta.slug, limit: 8 },
           signal
         )
-      ).catch(() => null);
+      ).catch(recover(null, onFailure));
       if (!cfRes) {
         return { project: { ...project, modrinth: mrMeta }, sourceMode };
       }
@@ -807,7 +816,8 @@ export class ModSearchOrchestrator {
       includePreRelease?: boolean;
       skipResolve?: boolean;
     } = {},
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    onFailure?: () => void
   ): Promise<VersionsQueryResult> {
     const warnings: string[] = [];
     let resolvedProject = project;
@@ -815,7 +825,7 @@ export class ModSearchOrchestrator {
 
     if (!options.skipResolve && (!project.curseforge || !project.modrinth)) {
       try {
-        const resolved = await this.resolveProjectPair(project, signal);
+        const resolved = await this.resolveProjectPair(project, signal, onFailure);
         resolvedProject = resolved.project;
         activeSourceMode = resolved.sourceMode;
       } catch (err) {
@@ -926,7 +936,8 @@ export class ModSearchOrchestrator {
 
   async resolveFromExistingIds(
     ids: { cfId?: string; mrId?: string },
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    onFailure?: () => void
   ): Promise<UnifiedModProject | null> {
     const cfId = ids.cfId?.trim() || "";
     const mrId = ids.mrId?.trim() || "";
@@ -936,13 +947,13 @@ export class ModSearchOrchestrator {
 
     const zhIndex = this.options.getZhIndex();
     const [mr, cfBundle] = await Promise.all([
-      mrId ? this.getMrProjectCached(mrId, signal).catch(() => null) : Promise.resolve(null),
+      mrId ? this.getMrProjectCached(mrId, signal).catch(recover(null, onFailure)) : Promise.resolve(null),
       cfId && /^\d+$/.test(cfId)
-        ? this.getCfBundleCached(cfId, { pageSize: 10, includeMod: true }, signal).catch(() => null)
+        ? this.getCfBundleCached(cfId, { pageSize: 10, includeMod: true }, signal).catch(recover(null, onFailure))
         : cfId
           ? this.runCfWithFallback((c) => c.search("", { slug: cfId, limit: 3 }, signal))
               .then((res) => ({ value: { mod: res.value[0] ?? null, files: [] }, sourceMode: res.sourceMode }))
-              .catch(() => null)
+              .catch(recover(null, onFailure))
           : Promise.resolve(null)
     ]);
 
@@ -986,11 +997,11 @@ export class ModSearchOrchestrator {
     }
 
     if (cf) {
-      const resolved = await this.resolveProjectPair(buildUnifiedFromCurseForge(cf, zhIndex), signal);
+      const resolved = await this.resolveProjectPair(buildUnifiedFromCurseForge(cf, zhIndex), signal, onFailure);
       return resolved.project;
     }
     if (mr) {
-      const resolved = await this.resolveProjectPair(buildUnifiedFromModrinth(mr, zhIndex), signal);
+      const resolved = await this.resolveProjectPair(buildUnifiedFromModrinth(mr, zhIndex), signal, onFailure);
       return resolved.project;
     }
     return null;

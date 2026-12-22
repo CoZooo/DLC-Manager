@@ -36,6 +36,19 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VITE_MOD_SEARCH_API_BASE: ${{ vars.MOD_SEARCH_API_BASE || vars.VITE_MOD_SEARCH_API_BASE }}
+          VITE_MOD_SEARCH_AUTH_MODE: ${{ vars.MOD_SEARCH_AUTH_MODE || vars.VITE_MOD_SEARCH_AUTH_MODE }}
+          VITE_MOD_SEARCH_AUTH_HEADER: ${{ vars.MOD_SEARCH_AUTH_HEADER || vars.VITE_MOD_SEARCH_AUTH_HEADER }}
+          VITE_MOD_SEARCH_AUTH_QUERY_PARAM: ${{ vars.MOD_SEARCH_AUTH_QUERY_PARAM || vars.VITE_MOD_SEARCH_AUTH_QUERY_PARAM }}
+          VITE_CF_EDGE_PROXY_BASE: ${{ vars.VITE_CF_EDGE_PROXY_BASE }}
+          VITE_MOD_INDEX_URL: ${{ vars.MOD_INDEX_URL || vars.VITE_MOD_INDEX_URL }}
+          DC_EDITOR_TAURI: "true"
+          ALLOW_MCIM_FALLBACK: ${{ vars.ALLOW_MCIM_FALLBACK }}
+          ENABLE_MCIM_TRANSLATE: ${{ vars.ENABLE_MCIM_TRANSLATE }}
+          PREFER_MODRINTH_MIRROR: ${{ vars.PREFER_MODRINTH_MIRROR }}
+          DC_EDITOR_CURSEFORGE_API_KEY: ${{ secrets.DC_EDITOR_CURSEFORGE_API_KEY }}
+          DC_EDITOR_MOD_SEARCH_API_KEY: ${{ secrets.MOD_SEARCH_API_KEY || secrets.VITE_MOD_SEARCH_API_KEY }}
+          DC_EDITOR_CF_EDGE_PROXY_KEY: ${{ secrets.VITE_CF_EDGE_PROXY_KEY }}
         with:
           projectPath: tools/dc-editor
           args: --bundles nsis --config src-tauri/tauri.generated.conf.json

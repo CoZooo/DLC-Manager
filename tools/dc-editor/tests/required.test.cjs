@@ -10,6 +10,9 @@ require.extensions[".ts"] = (module, filename) => {
   module._compile(result.outputText, filename);
 };
 
+const { lookupClientOptions } = require("../src/services/modLookup/desktop.ts");
+const { ModLookupClientService } = require("../src/services/modLookup/clientService.ts");
+const { applyModLookupToModel, initialLookupEnvironment } = require("../src/services/modLookup/applyLookupResult.ts");
 const { documentSchemas, requiredBasicDefaults } = require("../src/schemas/documentSchemas.ts");
 const { documentSchemas40 } = require("../src/schemas/documentSchemas40.ts");
 const { ALL_DOCUMENT_TYPES, getDocumentSchemas, getOrderedDocumentTypes, isEditorTargetVersion } = require("../src/schemas/versionedSchemas.ts");
@@ -27,6 +30,145 @@ function editBasic(raw, changes) {
   model.basic = { ...model.basic, ...changes };
   return save(raw, model);
 }
+
+test("lookup defaults to a compatible release without overriding explicit filters", () => {
+  const result = {
+    project: { kind: "mod" },
+    availableGameVersions: ["26.4-rc-2", "26.3", "1.21.1"],
+    availableLoaders: ["fabric", "neoforge"],
+    versions: [
+      { gameVersions: ["26.4-rc-2"], loaders: ["fabric"], releaseChannel: "beta" },
+      { gameVersions: ["26.3"], loaders: ["neoforge"], releaseChannel: "release" },
+      { gameVersions: ["1.21.1"], loaders: ["fabric"], releaseChannel: "release" }
+    ]
+  };
+  assert.deepEqual(initialLookupEnvironment(result), { gameVersion: "26.3", loader: "neoforge" });
+  assert.deepEqual(initialLookupEnvironment(result, undefined, "fabric"), { gameVersion: "1.21.1", loader: "fabric" });
+  assert.equal(initialLookupEnvironment(result, "26.4-rc-2").gameVersion, "26.4-rc-2");
+});
+
+test("JavaFX uses the host catalogs, preserves version metadata and cancels pending work", async (t) => {
+  const calls = [];
+  const cancelled = [];
+  const previous = global.window;
+  t.after(() => { global.window = previous; });
+  global.window = { dlcEditorHost: {
+    modLookupConfig() { return "{}"; },
+    requestModLookup(id, url, body, callback) {
+      calls.push({ id, url, body });
+      if (url.includes("delayed")) return;
+      if (url.endsWith("/mods/42")) {
+        callback.complete(200, JSON.stringify({ data: { id: 42, slug: "demo", name: "Demo" } }));
+        return;
+      }
+      const data = url.includes("/mods/")
+        ? { data: [{ id: 300, fileName: "demo.jar", gameVersions: ["1.20.1", "Forge"],
+            hashes: [{ algo: 1, value: "a".repeat(40) }] }] }
+        : [{ id: "mr-version", project_id: "mr-project", game_versions: ["1.20.1"], loaders: ["forge"],
+            files: [{ filename: "demo.jar", primary: true, hashes: { sha1: "a".repeat(40) } }] }];
+      callback.complete(200, JSON.stringify(data));
+    },
+    cancelModLookup(id) { cancelled.push(id); }
+  } };
+  const options = lookupClientOptions({ backendBaseUrl: "https://example.org", backendApiKey: "web-only" });
+  assert.equal(options.initialSettings.backendApiKey, "");
+  const service = new ModLookupClientService(options);
+  const result = await service.fetchPairedVersions({
+    kind: "mod", slug: "demo", title: "Demo", curseforge: { id: "42" }, modrinth: { id: "mr-project" }
+  }, { skipResolve: true });
+  assert.ok(calls.some(c => c.url.startsWith("https://api.curseforge.com/v1/mods/42/files?")));
+  assert.ok(calls.some(c => c.url === "https://api.modrinth.com/v2/project/mr-project/version"));
+  assert.deepEqual(result.availableGameVersions, ["1.20.1"]);
+  assert.deepEqual(result.availableLoaders, ["forge"]);
+  assert.equal(result.versions[0].confidence, "exact-hash");
+  const { download } = applyModLookupToModel({}, documentSchemas.remote, "download", {
+    project: result.project, ...result.versions[0]
+  });
+  assert.equal(download.curseforge_projectid, "42");
+  assert.equal(download.curseforge_fileid, "300");
+  assert.equal(download.modrinth_projectid, "mr-project");
+  assert.equal(download.modrinth_versionid, "mr-version");
+  const controller = new AbortController();
+  const pending = options.fetchImpl("https://api.modrinth.com/v2/project/delayed", { signal: controller.signal });
+  controller.abort();
+  await assert.rejects(pending, { name: "AbortError" });
+  assert.deepEqual(cancelled, [calls.at(-1).id]);
+});
+
+test("JavaFX loads the private index and only falls back on failed catalog operations", async (t) => {
+  const previous = global.window;
+  t.after(() => { global.window = previous; });
+  const calls = [];
+  const remote = "https://backup.example/api";
+  const index = "https://index.example/mods.csv";
+  let failed = false;
+  let remoteFailed = false;
+  global.window = { dlcEditorHost: {
+    modLookupConfig: () => JSON.stringify({ backendBaseUrl: remote, externalIndexUrl: index }),
+    requestModLookup(id, url, body, callback) {
+      calls.push(url);
+      if (url === index) return callback.complete(200, "9999,custom-cf,custom-mr,自定义双端,Custom Dual,CD,customdual");
+      if (url.startsWith(remote)) {
+        return callback.complete(remoteFailed ? 503 : 200, JSON.stringify({
+          project: { title: "Remote" }, items: [{ title: "Remote" }], versions: [{ id: "remote" }]
+        }));
+      }
+      if (url.endsWith("/project/testdirect")) {
+        return callback.complete(200, JSON.stringify({ id: "testdirect", slug: "testdirect", title: "Test Direct" }));
+      }
+      if (failed) return callback.complete(502, "");
+      callback.complete(200, JSON.stringify(url.includes("/mods/") ? { data: [] } : { hits: [] }));
+    },
+    cancelModLookup() {}
+  } };
+  const service = new ModLookupClientService(lookupClientOptions({}));
+  const result = await service.search("自定义双端");
+  assert.equal(calls[0], index);
+  assert.ok(result.dictionaryMatches > 0);
+  assert.ok(calls.some(url => url.includes("custom-mr")));
+  assert.ok(calls.some(url => url.includes("custom-cf")));
+  assert.equal((await service.search("zzemptyzz")).items.length, 0);
+  assert.ok(!calls.some(url => url.startsWith(remote)));
+  failed = true;
+  assert.equal((await service.search("zzerrorzz")).items[0].title, "Remote");
+  assert.match(calls.at(-1), /\/v1\/search\?/);
+  assert.equal((await service.search("https://modrinth.com/mod/testdirect")).items[0].title, "Remote");
+  assert.equal((await service.resolveExistingIds({ cfId: "123" })).title, "Remote");
+  assert.equal(calls.at(-1), remote + "/v1/resolve");
+  const project = { kind: "mod", title: "Demo", slug: "demo", curseforge: { id: "123", slug: "demo", name: "Demo" } };
+  assert.equal((await service.resolveProjectPair(project)).title, "Remote");
+  assert.equal((await service.fetchPairedVersions(project, { skipResolve: true })).versions[0].id, "remote");
+  assert.match(calls.at(-1), /\/v1\/versions\?/);
+  remoteFailed = true;
+  assert.ok((await service.search("zzerrorzz")).warnings.length);
+  failed = false;
+  assert.equal((await service.search("zzerrorzz")).warnings.length, 0);
+  assert.equal(calls.filter(url => url === index).length, 1);
+  const controller = new AbortController();
+  controller.abort();
+  const count = calls.length;
+  await assert.rejects(service.search("cancelled", "all", 12, controller.signal), { name: "AbortError" });
+  assert.equal(calls.length, count);
+});
+
+test("Tauri routes search and POST requests through native IPC and the web keeps fetch", async (t) => {
+  const previous = global.window;
+  t.after(() => { global.window = previous; });
+  global.window = {};
+  assert.equal(lookupClientOptions({}).fetchImpl, undefined);
+  const calls = [];
+  global.window.__TAURI_INTERNALS__ = { invoke: async (command, args) => {
+    calls.push({ command, ...args });
+    return { status: 200, text: JSON.stringify({ items: [], project: { title: "Resolved" } }) };
+  } };
+  const options = lookupClientOptions({ backendBaseUrl: "https://example.org/api" });
+  const service = new ModLookupClientService(options);
+  await service.search("example");
+  assert.equal((await service.resolveExistingIds({ cfId: "42" })).title, "Resolved");
+  assert.equal(calls[0].command, "mod_lookup");
+  assert.match(calls[0].url, /^https:\/\/example.org\/api\/v1\/search\?q=example/);
+  assert.deepEqual(calls[1], { command: "mod_lookup", url: "https://example.org/api/v1/resolve", body: '{"cfId":"42"}' });
+});
 
 test("required fields and unzip default come from the application definition", () => {
   const basic = definition.profiles.find((profile) => profile.id === "required").categories.find((category) => category.name === "basic");

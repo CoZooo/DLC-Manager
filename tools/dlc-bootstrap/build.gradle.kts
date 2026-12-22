@@ -354,14 +354,14 @@ if (currentTarget == null) {
         attributes.attribute(org.gradle.api.attributes.java.TargetJvmVersion.TARGET_JVM_VERSION_ATTRIBUTE, targetJava)
     }
 
+    val launcherSources = stonecutter.tasks.links.getByName(launcher.name).processed
     tasks.named<JavaCompile>(launcher.compileJavaTaskName) {
-        setSource(stonecutter.tasks.generatedSourcesDir.dir("launcher/java"))
-        dependsOn("stonecutterGenerateLauncher")
+        setSource(launcherSources.dir("java"))
         javaCompiler.set(javaToolchains.compilerFor { languageVersion.set(JavaLanguageVersion.of(targetJava)) })
         options.release.set(17)
     }
     tasks.matching { it.name == "compileLauncherKotlin" }.configureEach {
-        dependsOn("stonecutterGenerateLauncher")
+        dependsOn(launcherSources)
     }
 
     val syncSharedMainSources = tasks.register<Sync>("syncSharedMainSources") {
@@ -440,12 +440,7 @@ if (currentTarget == null) {
     sourceSets.test {
         compileClasspath += launcher.output
         runtimeClasspath += launcher.output + launcherJson
-        if (stonecutter.current.isActive) {
-            java.srcDir(isolated.rootProject.projectDirectory.dir("src/test/java"))
-        } else {
-            java.srcDir(stonecutter.tasks.generatedSourcesDir.dir("test/java"))
-            tasks.named(compileJavaTaskName) { dependsOn("stonecutterGenerateTest") }
-        }
+        stonecutter.tasks.configureSource(this)
         java.srcDir(syncSharedTestSources)
     }
 

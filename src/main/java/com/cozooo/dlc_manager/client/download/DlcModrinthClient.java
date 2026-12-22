@@ -30,6 +30,51 @@ public final class DlcModrinthClient {
     private DlcModrinthClient() {
     }
 
+    public static String fetchCatalog(String resource, String body, boolean mirror) throws IOException, InterruptedException {
+        String path = resource.split("\\?", 2)[0];
+        boolean allowed = body == null
+            ? path.matches("/search|/project/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*(/version)?")
+            : resource.equals("/version_files");
+        if (!allowed || resource.contains("#")) {
+            throw new IllegalArgumentException("Invalid Modrinth catalog resource");
+        }
+        String base = mirror ? "https://mod.mcimirror.top/modrinth/v2" : "https://api.modrinth.com/v2";
+        HttpResponse<String> response = request(base + resource, body);
+        if (response.statusCode() == 404) {
+            return null;
+        }
+        if (response.statusCode() < 200 || response.statusCode() >= 300) {
+            throw new IOException("Modrinth HTTP " + response.statusCode());
+        }
+        if (path.matches("/project/[^/]+/version")) {
+            JsonArray versions = parseVersions(response.body(), true);
+            return versions == null ? null : versions.toString();
+        }
+        return response.body();
+    }
+
+    private static JsonArray parseVersions(String body, boolean omitChangelog) {
+        JsonArray versions = GSON.fromJson(body, JsonArray.class);
+        if (omitChangelog && versions != null) {
+            for (JsonElement entry : versions) {
+                if (entry.isJsonObject()) {
+                    entry.getAsJsonObject().remove("changelog");
+                }
+            }
+        }
+        return versions;
+    }
+
+    private static HttpResponse<String> request(String endpoint, String body) throws IOException, InterruptedException {
+        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(endpoint))
+            .header("User-Agent", "DLC-Manager")
+            .timeout(Duration.ofMillis(DlcConfig.getTaskTimeoutMs()));
+        if (body != null) {
+            request.header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body));
+        }
+        return CLIENT.send(request.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
     public static ModrinthVersion fetchVersion(String versionId) throws IOException, InterruptedException {
         if (versionId == null || versionId.isBlank()) {
             return null;
@@ -38,13 +83,7 @@ public final class DlcModrinthClient {
         if (cached != null) {
             return cached;
         }
-        HttpRequest request = HttpRequest.newBuilder()
-            .uri(URI.create("https://api.modrinth.com/v2/version/" + versionId))
-            .header("User-Agent", "DLC-Manager")
-            .timeout(Duration.ofMillis(DlcConfig.getTaskTimeoutMs()))
-            .GET()
-            .build();
-        HttpResponse<String> response = CLIENT.send(request, HttpResponse.BodyHandlers.ofString());
+        HttpResponse<String> response = request("https://api.modrinth.com/v2/version/" + versionId, null);
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
             return null;
         }
@@ -135,17 +174,11 @@ public final class DlcModrinthClient {
         if (!params.isEmpty()) {
             endpoint = endpoint + "?" + String.join("&", params);
         }
-        HttpRequest request = HttpRequest.newBuilder()
-            .uri(URI.create(endpoint))
-            .header("User-Agent", "DLC-Manager")
-            .timeout(Duration.ofMillis(DlcConfig.getTaskTimeoutMs()))
-            .GET()
-            .build();
-        HttpResponse<String> response = CLIENT.send(request, HttpResponse.BodyHandlers.ofString());
+        HttpResponse<String> response = request(endpoint, null);
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
             return List.of();
         }
-        JsonArray data = GSON.fromJson(response.body(), JsonArray.class);
+        JsonArray data = parseVersions(response.body(), false);
         if (data == null) {
             return List.of();
         }
@@ -213,17 +246,11 @@ public final class DlcModrinthClient {
         if (!params.isEmpty()) {
             endpoint = endpoint + "?" + String.join("&", params);
         }
-        HttpRequest request = HttpRequest.newBuilder()
-            .uri(URI.create(endpoint))
-            .header("User-Agent", "DLC-Manager")
-            .timeout(Duration.ofMillis(DlcConfig.getTaskTimeoutMs()))
-            .GET()
-            .build();
-        HttpResponse<String> response = CLIENT.send(request, HttpResponse.BodyHandlers.ofString());
+        HttpResponse<String> response = request(endpoint, null);
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
             return null;
         }
-        JsonArray data = GSON.fromJson(response.body(), JsonArray.class);
+        JsonArray data = parseVersions(response.body(), false);
         if (data == null) {
             return null;
         }

@@ -67,6 +67,14 @@ java -jar DLC-Manager-<版本>-<平台>.jar
 
 GitHub Actions 的 **Build External Manager Installers** 工作流支持手动构建，并在发布 Release 时构建和上传安装包。覆盖 Windows x64、Linux x64/ARM64、macOS Intel/Apple Silicon。macOS 构建须通过 Developer ID 签名、公证和票据装订后才能上传。Windows 暂未配置签名。
 
+### 内嵌编辑器的模组查询
+
+JavaFX 优先使用管理器的 Modrinth 和 CurseForge 客户端及内置密钥。构建时优先读取本目录下被 Git 忽略的 `mod-lookup.properties`，格式见[模板](mod-lookup.properties.example)。文件不存在时读取同名环境变量。没有配置也能使用内置查询。
+
+`MOD_INDEX_URL` 指定外部中文词库。`MOD_SEARCH_API_BASE` 指定内置查询失败时的备用服务，正常空结果和用户取消不会触发回退。地址使用 HTTPS，本机测试可使用 HTTP。`MOD_SEARCH_API_KEY` 仅用于备用服务，`MOD_SEARCH_AUTH_MODE` 支持 `x-api-key`、`bearer`、`custom-header` 和 `query`。
+
+构建时使用 AES-GCM 加密上述六项配置并编入 JavaFX，原文件不会进入 JAR。修改配置后需要重新构建，安装后无需另配文件。GitHub Actions 安装包工作流从 Secret 读取 `MOD_SEARCH_API_KEY`，其余五项使用 Variables，均兼容 `VITE_` 前缀。客户端包含解密所需的数据，密钥仍可被提取，请仅使用允许分发的受限令牌。
+
 ### macOS 签名与公证
 
 本地签名时，将 `MAC_SIGNING_IDENTITY` 设置为 Developer ID Application 和 Developer ID Installer 证书共有的名称与团队部分，例如 `Your Name (TEAMID)`。钥匙串中须同时包含这两张证书及其私钥；如使用独立钥匙串，可通过 `MAC_SIGNING_KEYCHAIN` 指定路径。然后执行：

@@ -11,17 +11,22 @@ import org.gradle.api.tasks.compile.JavaCompile
 import org.gradle.api.tasks.testing.Test
 import org.gradle.api.tasks.JavaExec
 import org.gradle.jvm.toolchain.JavaLanguageVersion
+import org.gradle.process.CommandLineArgumentProvider
+import java.io.ByteArrayOutputStream
+import java.security.MessageDigest
+import java.util.Base64
 import java.util.Locale
 import java.util.Properties
 import java.util.UUID
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
 import groovy.json.JsonOutput
 import groovy.json.JsonSlurper
 
 plugins {
     application
-    id("org.openjfx.javafxplugin") version "0.1.0"
 }
 
 layout.buildDirectory.set(file("../../build/dlc-javafx-manager"))
@@ -170,7 +175,46 @@ val reusedCommonJavaFiles = listOf(
     "com/cozooo/dlc_manager/platform/PlatformServices.java",
 )
 
+val generateModLookup = tasks.register("generateModLookup") {
+    val settingsFile = layout.projectDirectory.file("mod-lookup.properties").asFile
+    val keys = listOf("MOD_INDEX_URL", "MOD_SEARCH_API_BASE", "MOD_SEARCH_API_KEY",
+        "MOD_SEARCH_AUTH_MODE", "MOD_SEARCH_AUTH_HEADER", "MOD_SEARCH_AUTH_QUERY_PARAM")
+    val output = layout.buildDirectory.dir("generated/sources/modLookup/java")
+    inputs.files(settingsFile)
+    keys.forEach { name ->
+        inputs.property(name, providers.environmentVariable(name).orElse("").map {
+            MessageDigest.getInstance("SHA-256").digest(it.toByteArray())
+        })
+    }
+    outputs.dir(output)
+    doLast {
+        val local = Properties()
+        if (settingsFile.isFile) settingsFile.reader(Charsets.UTF_8).use(local::load)
+        val settings = Properties()
+        for (name in keys) {
+            val value = if (settingsFile.isFile) local.getProperty(name) else System.getenv(name)
+            if (!value.isNullOrBlank()) settings.setProperty(name, value)
+        }
+        val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key) }
+        val data = ByteArrayOutputStream().apply { settings.store(this, null) }.toByteArray()
+        val encrypted = Base64.getEncoder().encodeToString(cipher.doFinal(data))
+        val target = output.get().file("com/cozooo/dlc_manager/author/DlcFxLookupData.java").asFile
+        target.parentFile.mkdirs()
+        target.writeText("""
+            package com.cozooo.dlc_manager.author;
+
+            final class DlcFxLookupData {
+                static final byte[] KEY = {${key.encoded.joinToString()}};
+                static final byte[] IV = {${cipher.iv.joinToString()}};
+                static final String DATA = "$encrypted";
+            }
+        """.trimIndent())
+    }
+}
+
 val syncReusedCommonJava = tasks.register<Sync>("syncReusedCommonJava") {
+    dependsOn(generateModLookup)
     from(layout.projectDirectory.dir("../../src/main/java")) {
         include(reusedCommonJavaFiles)
     }
@@ -181,16 +225,12 @@ sourceSets {
     main {
         java {
             srcDir(syncReusedCommonJava)
+            srcDir(generateModLookup)
         }
     }
 }
 
 val javafxRuntimeVersion = "25.0.3"
-
-javafx {
-    version = javafxRuntimeVersion
-    modules = listOf("javafx.controls", "javafx.fxml", "javafx.graphics", "javafx.web")
-}
 
 data class JavaFxFatJarPlatform(
     val javafxClassifier: String,
@@ -198,7 +238,7 @@ data class JavaFxFatJarPlatform(
     val label: String,
 )
 
-val javafxRuntimeModules = listOf("javafx-base", "javafx-graphics", "javafx-controls", "javafx-fxml", "javafx-web")
+val javafxRuntimeModules = listOf("javafx-base", "javafx-graphics", "javafx-controls", "javafx-fxml", "javafx-media", "javafx-web")
 val javafxFatJarPlatforms = mapOf(
     "win" to JavaFxFatJarPlatform("win", "windows", "Windows"),
     "linux" to JavaFxFatJarPlatform("linux", "linux", "Linux x64"),
@@ -222,6 +262,7 @@ dependencies {
     implementation("org.commonmark:commonmark:0.21.0")
     implementation("org.commonmark:commonmark-ext-gfm-strikethrough:0.21.0")
     implementation("com.cozooo.dlc_manager:dlc_fileops_helper:$fileOpsHelperVersion")
+    runtimeOnly("com.twelvemonkeys.imageio:imageio-webp:3.15.3")
 
     testImplementation("org.junit.jupiter:junit-jupiter:5.10.2")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
@@ -249,7 +290,12 @@ if (javafxRuntimeJdkVersion >= 24) {
     appJvmArgs += "--sun-misc-unsafe-memory-access=allow"
 }
 val classpathJvmArgs = appJvmArgs + listOf("--enable-native-access=ALL-UNNAMED")
-val hybridJvmArgs = appJvmArgs + listOf("--enable-native-access=javafx.graphics,javafx.web,ALL-UNNAMED")
+val hybridJvmArgs = appJvmArgs + listOf(
+    "--enable-native-access=javafx.graphics,javafx.web,ALL-UNNAMED",
+    "--add-exports=javafx.graphics/com.sun.javafx.iio=ALL-UNNAMED",
+    "--add-exports=javafx.graphics/com.sun.javafx.iio.common=ALL-UNNAMED",
+    "--add-exports=javafx.graphics/com.sun.javafx.iio.java2d=ALL-UNNAMED",
+)
 
 application {
     applicationDefaultJvmArgs = classpathJvmArgs
@@ -311,6 +357,7 @@ val buildDcEditorFrontend = tasks.register<Exec>("buildDcEditorFrontend") {
 
 tasks.named<ProcessResources>("processResources") {
     dependsOn(buildDcEditorFrontend)
+    exclude("**/mod-lookup.properties")
     from(dcEditorDist) { into("author-tools/dc-editor") }
     from(bootstrapLanguages) { into("assets/dlc_manager/lang") }
     from("../../src/main/resources/META-INF/dlc-manager/dlc-definition.json") {
@@ -324,7 +371,8 @@ tasks.named<Test>("test") {
     jvmArgs(classpathJvmArgs)
 }
 
-tasks.named<Jar>("jar") {
+tasks.withType<Jar>().configureEach {
+    exclude("**/mod-lookup.properties")
     exclude("rebel.xml")
 }
 
@@ -373,13 +421,8 @@ fun registerPlatformFatJar(
                 if (file.isDirectory) file else zipTree(file)
             }
         })
-        exclude("rebel.xml")
         exclude("META-INF/*.SF", "META-INF/*.DSA", "META-INF/*.RSA")
     }
-}
-
-tasks.named<JavaExec>("run") {
-    jvmArgs(hybridJvmArgs)
 }
 
 fun jpackageBin(): File {
@@ -418,6 +461,23 @@ val nativePlatform = when (nativeOs) {
     "linux" -> if (nativeArch == "x64") "linux" else "linux-$nativeArch"
     else -> "$nativeOs-$nativeArch"
 }
+
+val hostJavafxPlatform = javafxFatJarPlatforms.entries.singleOrNull { it.value.archiveClassifier == nativePlatform }
+    ?: throw GradleException("Unsupported JavaFX platform: $nativePlatform")
+val hostJavafxRuntime = javafxRuntimeConfigurations.getValue("javafx${hostJavafxPlatform.key.capitalized()}Runtime")
+configurations.implementation {
+    extendsFrom(hostJavafxRuntime)
+}
+
+tasks.named<JavaExec>("run") {
+    val modulePath = hostJavafxRuntime.incoming.files
+    classpath = classpath.minus(modulePath)
+    jvmArgs(hybridJvmArgs)
+    jvmArgumentProviders.add(CommandLineArgumentProvider {
+        listOf("--module-path", modulePath.asPath, "--add-modules", "javafx.controls,javafx.fxml,javafx.graphics,javafx.web")
+    })
+}
+
 val installerFormats = mapOf("exe" to "windows", "msi" to "windows", "dmg" to "mac", "pkg" to "mac", "deb" to "linux", "rpm" to "linux")
 val macSign = providers.gradleProperty("macSign").orElse("false").get().toBooleanStrict()
 val macSigningIdentity = providers.environmentVariable("MAC_SIGNING_IDENTITY").orElse("").get()
@@ -440,6 +500,9 @@ fun nativePackageCommand(type: String): List<String> {
 
 fun nativePackageArguments(type: String): List<String> {
     val appDir = layout.buildDirectory.dir("install/${project.name}").get().asFile
+    val modulePath = javafxRuntimeModules.joinToString(File.pathSeparator) { module ->
+        appDir.resolve("lib/$module-$javafxRuntimeVersion-${hostJavafxPlatform.value.javafxClassifier}.jar").absolutePath
+    }
     val packageOs = installerFormats[type] ?: nativeOs
     val icon = when (packageOs) {
         "mac" -> appIconIcnsFile
@@ -455,7 +518,7 @@ fun nativePackageArguments(type: String): List<String> {
         "--type", type,
         "--vendor", "CoZooo",
         "--description", "DLC Manager External Manager",
-        "--module-path", appDir.resolve("lib").absolutePath,
+        "--module-path", modulePath,
         "--add-modules", "java.se,jdk.unsupported,jdk.crypto.ec,jdk.localedata,jdk.jsobject,javafx.controls,javafx.fxml,javafx.graphics,javafx.web",
         "--jlink-options", "--strip-debug --no-man-pages --no-header-files --bind-services",
     )
