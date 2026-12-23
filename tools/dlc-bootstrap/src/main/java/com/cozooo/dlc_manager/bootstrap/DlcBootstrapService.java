@@ -1,5 +1,6 @@
 package com.cozooo.dlc_manager.bootstrap;
 
+import com.cozooo.dlc_bootstrap.launch.DlcEarlyUpdate;
 import cpw.mods.modlauncher.api.IEnvironment;
 import java.io.IOException;
 import java.nio.file.Path;
@@ -45,6 +46,8 @@ public final class DlcBootstrapService implements com.cozooo.dlc_bootstrap.launc
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException(DlcBootstrapI18n.text("failure.summary") + " " + DlcBootstrapI18n.text("interrupted"), ex);
+        } catch (DlcEarlyUpdate.ExitRequested ex) {
+            throw ex;
         } catch (IOException | RuntimeException ex) {
             throw new IllegalStateException(DlcBootstrapI18n.text("failure.summary"), ex);
         } finally {
@@ -65,6 +68,8 @@ public final class DlcBootstrapService implements com.cozooo.dlc_bootstrap.launc
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException(DlcBootstrapI18n.text("failure.summary") + " " + DlcBootstrapI18n.text("interrupted"), ex);
+        } catch (DlcEarlyUpdate.ExitRequested ex) {
+            throw ex;
         } catch (IOException | RuntimeException ex) {
             throw new IllegalStateException(DlcBootstrapI18n.text("failure.summary"), ex);
         } finally {
@@ -77,9 +82,15 @@ public final class DlcBootstrapService implements com.cozooo.dlc_bootstrap.launc
     @Override public boolean development() { return DlcModPayload.isDevelopment(); }
 
     private boolean install(Path game, String loader, String minecraft, boolean server, boolean development) throws IOException, InterruptedException {
+        System.clearProperty(DlcStartupRequirements.SKIPPED_UPDATE_PROPERTY);
         DlcModPayload.prepare(game, development);
         DlcEarlyInstaller.install(game, game.resolve("config"), loader, minecraft, server,
-            message -> System.out.println("[dlc-manager-bootstrap] " + message), this::publish, this::isCancelled);
+            message -> System.out.println("[dlc-manager-bootstrap] " + message), this::publish, this::isCancelled,
+            update -> {
+                if (DlcEarlyUpdate.confirm(update.forced(), update.current(), update.target())) return true;
+                System.setProperty(DlcStartupRequirements.SKIPPED_UPDATE_PROPERTY, game.toAbsolutePath().normalize().toString());
+                return false;
+            });
         checkCancelled();
         DlcStartupRequirements.markComplete(game);
         checkCancelled();

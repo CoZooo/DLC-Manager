@@ -669,7 +669,7 @@ object DlcClientRuntime {
             DlcModpackAutoUpdater.awaitIfConfigured(false) { LOGGER.info("[dlc-manager] {}", it) }
         }
         val selfUpdate = if (selfUpdateOn) async { checkSelfUpdate() } else null
-        val pack = checkModpackUpdate(DlcUpdateVersion.load(root))
+        val pack = if (DlcStartupRequirements.skippedModpackUpdate()) null else checkModpackUpdate(DlcUpdateVersion.load(root))
         val changelog = if (updateManagerOn) pendingChangelog(root) else null
         val update = if (updateManagerOn && !DlcUpdateClient.isPrompted()) checkLocalUpdate() else null
         val start = TimeSource.Monotonic.markNow()

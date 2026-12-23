@@ -4,10 +4,12 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -17,6 +19,19 @@ import java.util.function.Consumer;
 public final class DlcEarlyProgress {
     static final String READY_PROPERTY = "dlc_manager.early.ready";
     private static final Map<String, Object> INITIAL = Map.of("stage", "SCANNING", "completed", 0, "total", -1);
+    private static final ThreadLocal<AtomicReference<FutureTask<Boolean>>> DIALOG = new ThreadLocal<>();
+
+    static boolean onLaunchThread(Callable<Boolean> open) throws Exception {
+        var pending = DIALOG.get();
+        if (pending == null) return open.call();
+        var task = new FutureTask<>(open);
+        pending.set(task);
+        try {
+            return task.get();
+        } finally {
+            task.cancel(false);
+        }
+    }
 
     private DlcEarlyProgress() {}
 
@@ -85,17 +100,20 @@ public final class DlcEarlyProgress {
             return thread;
         });
         CountDownLatch finished = new CountDownLatch(1);
+        var pending = new AtomicReference<FutureTask<Boolean>>();
         Future<?> work;
         try {
             work = executor.submit(() -> {
                 boolean success = false;
                 try {
+                    DIALOG.set(pending);
                     checkCancelled(cancelled);
                     installation.run(publish, () -> cancelled.get() || Thread.currentThread().isInterrupted());
                     checkCancelled(cancelled);
                     success = true;
                     return null;
                 } finally {
+                    DIALOG.remove();
                     if (Thread.currentThread().isInterrupted()) cancelled.set(true);
                     if (!success || cancelled.get() || Thread.currentThread().isInterrupted()) {
                         System.clearProperty(READY_PROPERTY);
@@ -112,6 +130,8 @@ public final class DlcEarlyProgress {
         Map<String, Object> displayed = null;
         try {
             while (finished.getCount() != 0) {
+                var dialog = pending.getAndSet(null);
+                if (dialog != null) dialog.run();
                 Map<String, Object> snapshot = latest.get();
                 if (!cancelled.get() && snapshot != displayed) {
                     ui.update(frame(snapshot));

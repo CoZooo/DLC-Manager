@@ -69,7 +69,17 @@ class DlcBootstrapArtifactTest {
             assertNull(jar.getEntry("com/google/gson/Gson.class"));
             assertNull(jar.getEntry("com/cozooo/dlc_manager/FakeGameMod.class"));
             assertNotNull(jar.getEntry("com/cozooo/dlc_bootstrap/launch/DlcEarlyProgress.class"));
-            
+            assertNotNull(jar.getEntry("com/cozooo/dlc_bootstrap/launch/DlcEarlyUpdate.class"));
+            for (String name : new String[]{"DlcEarlyDialog", "DlcGameDialog", "DlcDialogWindow"}) {
+                var entry = jar.getEntry("com/cozooo/dlc_bootstrap/launch/" + name + ".class");
+                assertNotNull(entry);
+                try (var stream = jar.getInputStream(entry)) {
+                    String bytes = new String(stream.readAllBytes(), java.nio.charset.StandardCharsets.ISO_8859_1);
+                    assertFalse(bytes.contains("java/lang/ProcessBuilder"));
+                    assertFalse(bytes.contains("java/lang/Runtime"));
+                }
+            }
+            assertNull(jar.getEntry("org/lwjgl/glfw/GLFW.class"));
             assertArrayEquals(new byte[]{4, 5}, jar.getInputStream(jar.getEntry("assets/dlc_manager/textures/gui/icon.png")).readAllBytes());
             assertArrayEquals(Files.readAllBytes(modJar), jar.getInputStream(jar.getEntry(DlcModPayload.RESOURCE)).readAllBytes());
             String nativeSpi = loaderName.equals("forge") ? "net.minecraftforge.forgespi.locating.IModLocator" : "net.neoforged.neoforgespi.locating.IModFileCandidateLocator";

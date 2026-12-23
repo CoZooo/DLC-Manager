@@ -6,6 +6,7 @@ import java.nio.file.Path
 
 object DlcStartupRequirements {
     const val READY_PROPERTY = "dlc_manager.early.ready"
+    const val SKIPPED_UPDATE_PROPERTY = "dlc_manager.early.skipped_update"
     const val FAILURE_MESSAGE = "Required resource installation failed"
 
     @JvmStatic
@@ -13,6 +14,10 @@ object DlcStartupRequirements {
         val loader = DlcPlatformServices.loaderName()
         return loader.equals("forge", ignoreCase = true) || loader.equals("neoforge", ignoreCase = true)
     }
+
+    @JvmStatic
+    fun skippedModpackUpdate(): Boolean = usesEarlyInstallation() &&
+        DlcPlatformServices.gameDir().toAbsolutePath().normalize().toString() == System.getProperty(SKIPPED_UPDATE_PROPERTY)
 
     @JvmStatic
     fun markComplete(game: Path) {

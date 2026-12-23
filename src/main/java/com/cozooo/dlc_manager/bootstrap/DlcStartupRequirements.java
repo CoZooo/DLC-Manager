@@ -6,6 +6,7 @@ import java.nio.file.Path;
 
 public final class DlcStartupRequirements {
     public static final String READY_PROPERTY = "dlc_manager.early.ready";
+    public static final String SKIPPED_UPDATE_PROPERTY = "dlc_manager.early.skipped_update";
     public static final String FAILURE_MESSAGE = "Required resource installation failed";
 
     private DlcStartupRequirements() {}
@@ -13,6 +14,11 @@ public final class DlcStartupRequirements {
     public static boolean usesEarlyInstallation() {
         String loader = DlcPlatformServices.loaderName();
         return "forge".equalsIgnoreCase(loader) || "neoforge".equalsIgnoreCase(loader);
+    }
+
+    public static boolean skippedModpackUpdate() {
+        return usesEarlyInstallation() && DlcPlatformServices.gameDir().toAbsolutePath().normalize().toString()
+            .equals(System.getProperty(SKIPPED_UPDATE_PROPERTY));
     }
 
     public static void markComplete(Path game) {

@@ -5,12 +5,19 @@ import com.cozooo.dlc_manager.client.update.DlcUpdateService;
 import com.cozooo.dlc_manager.client.update.DlcUpdateVersion;
 import com.cozooo.dlc_manager.core.DlcConfig;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 public final class DlcModpackAutoUpdater {
+    public record Update(boolean forced, String current, String target) {}
+
     private DlcModpackAutoUpdater() {
     }
 
     public static boolean runIfConfigured(boolean server, Consumer<String> log) {
+        return runIfConfigured(server, log, update -> true);
+    }
+
+    static boolean runIfConfigured(boolean server, Consumer<String> log, Predicate<Update> confirm) {
         if (!DlcConfig.isModpackAutoUpdateOn() && !DlcConfig.isModpackForceUpdateOn()) {
             return false;
         }
@@ -40,10 +47,10 @@ public final class DlcModpackAutoUpdater {
             output.accept("Modpack update skipped because no complete downloadable update chain is available");
             return false;
         }
-        output.accept(result.currentDlcPresent
-            ? "Modpack update available: " + result.currentBase + "+" + result.currentDlc
-                + " -> " + result.downloadBase + "+" + result.downloadDlc
-            : "Modpack update available: " + result.currentBase + " -> " + result.downloadBase);
+        String current = result.currentDlcPresent ? result.currentBase + "+" + result.currentDlc : result.currentBase;
+        String target = result.currentDlcPresent ? result.downloadBase + "+" + result.downloadDlc : result.downloadBase;
+        output.accept("Modpack update available: " + current + " -> " + target);
+        if (!server && !confirm.test(new Update(DlcConfig.isModpackForceUpdateOn(), current, target))) return false;
         DlcPackReleaseUpdateService.DownloadResult downloaded =
             DlcPackReleaseUpdateService.downloadLocalPackages(result, side, null, null);
         if (!downloaded.success) {

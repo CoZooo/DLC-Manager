@@ -452,6 +452,8 @@ if (currentTarget == null) {
         val libs = (stonecutter as org.gradle.api.plugins.ExtensionAware)
             .extensions.getByType<org.gradle.accessors.dm.LibrariesForStonecutterLibs>()
         launcherJson(libs.gson)
+        add(launcher.compileOnlyConfigurationName, "org.lwjgl:lwjgl-glfw:3.3.3")
+        add(launcher.compileOnlyConfigurationName, "org.lwjgl:lwjgl-opengl:3.3.3")
         if (kotlinEnabled) {
             bootstrapLibraries("org.jetbrains.kotlin:kotlin-stdlib:$kotlinStdlibVersion") { isTransitive = false }
             implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:${managerProperties.getProperty("kotlin_coroutines_version")}")

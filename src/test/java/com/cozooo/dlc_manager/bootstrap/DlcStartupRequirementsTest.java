@@ -15,6 +15,7 @@ class DlcStartupRequirementsTest {
 
     @AfterEach void reset() {
         System.clearProperty(DlcStartupRequirements.READY_PROPERTY);
+        System.clearProperty(DlcStartupRequirements.SKIPPED_UPDATE_PROPERTY);
         DlcPlatformServices.setProvider(null);
         DlcConfig.setDlcRoot("DLC");
     }
@@ -75,6 +76,16 @@ class DlcStartupRequirementsTest {
         assertThrows(IllegalStateException.class, DlcStartupRequirements::verifyBeforeGameLoad);
         Files.createDirectories(game.resolve("mods/main.jar"));
         assertThrows(IllegalStateException.class, DlcStartupRequirements::verifyBeforeGameLoad);
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"Forge", "NeoForge", "Fabric"})
+    void skippedUpdateOnlyAffectsTheSameBootstrapInstance(String loader) {
+        platform(loader);
+        assertFalse(DlcStartupRequirements.skippedModpackUpdate());
+        System.setProperty(DlcStartupRequirements.SKIPPED_UPDATE_PROPERTY, game.resolve("other").toString());
+        assertFalse(DlcStartupRequirements.skippedModpackUpdate());
+        System.setProperty(DlcStartupRequirements.SKIPPED_UPDATE_PROPERTY, game.toString());
+        assertEquals(!"Fabric".equals(loader), DlcStartupRequirements.skippedModpackUpdate());
     }
 
     @ParameterizedTest @ValueSource(strings = {"fabric", "Fabric"})

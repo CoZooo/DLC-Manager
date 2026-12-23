@@ -41,6 +41,9 @@ public final class DlcEarlyRuntime {
             System.clearProperty("dlc_manager.early.ready");
             Thread.currentThread().interrupt();
             throw DlcEarlyFailure.stop(game, client, ex);
+        } catch (DlcEarlyUpdate.ExitRequested ex) {
+            System.clearProperty("dlc_manager.early.ready");
+            System.exit(0);
         } catch (Exception ex) {
             System.clearProperty("dlc_manager.early.ready");
             throw DlcEarlyFailure.stop(game, client, ex);
@@ -71,6 +74,9 @@ public final class DlcEarlyRuntime {
             System.clearProperty("dlc_manager.early.ready");
             Thread.currentThread().interrupt();
             throw DlcEarlyFailure.stop(game, !server, ex);
+        } catch (DlcEarlyUpdate.ExitRequested ex) {
+            System.clearProperty("dlc_manager.early.ready");
+            System.exit(0);
         } catch (Exception ex) {
             System.clearProperty("dlc_manager.early.ready");
             throw DlcEarlyFailure.stop(game, !server, ex);

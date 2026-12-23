@@ -55,6 +55,7 @@ build/
 .idea/*
 !.idea/gradle.xml
 !.idea/vcs.xml
+!.idea/scopes/*
 output/
 /test/
 tools/editor/dc-quicklook/Derived/

@@ -9,8 +9,10 @@ import com.cozooo.dlc_manager.core.DlcDcFormatUtil
 import com.cozooo.dlc_manager.platform.DlcPlatformServices
 import java.io.IOException
 import java.nio.file.Path
+import java.util.concurrent.CancellationException
 import java.util.function.BooleanSupplier
 import java.util.function.Consumer
+import java.util.function.Predicate
 import kotlin.io.path.exists
 import kotlin.io.path.isDirectory
 import kotlin.io.path.isRegularFile
@@ -33,10 +35,12 @@ object DlcEarlyInstaller {
         install(gameDir, configDir, loader, minecraftVersion, server, log, null, BooleanSupplier { false })
 
     @JvmStatic
+    @JvmOverloads
     @Synchronized
     @Throws(IOException::class, InterruptedException::class)
     fun install(gameDir: Path, configDir: Path, loader: String, minecraftVersion: String, server: Boolean,
-                log: Consumer<String>, progress: Consumer<Progress>?, cancelled: BooleanSupplier?): Result {
+                log: Consumer<String>, progress: Consumer<Progress>?, cancelled: BooleanSupplier?,
+                confirmUpdate: Predicate<DlcModpackAutoUpdater.Update> = Predicate { true }): Result {
         val owner = Thread.currentThread()
         val reporter = Reporter(log, progress)
         val previous = DlcPlatformServices.get()
@@ -48,7 +52,9 @@ object DlcEarlyInstaller {
             if (server) DlcConfig.loadServer() else DlcConfig.loadClient()
             checkCancelled(owner, cancelled)
             com.cozooo.dlc_manager.client.update.DlcPendingUpdate.process({ reporter.log(it) }, false)
-            DlcModpackAutoUpdater.runIfConfigured(server) { reporter.log(it) }
+            DlcModpackAutoUpdater.runIfConfigured(server, { update ->
+                !cancellationRequested(owner, cancelled) && confirmUpdate.test(update) && !cancellationRequested(owner, cancelled)
+            }, reporter::log)
             checkCancelled(owner, cancelled)
             validateConfigs(DlcConfig.getDlcRoots())
             checkCancelled(owner, cancelled)
@@ -93,7 +99,7 @@ object DlcEarlyInstaller {
             reporter.stage(Stage.COMPLETE)
             return Result(entries.size, downloaded, installed)
         } catch (ex: Throwable) {
-            reporter.failed()
+            if (ex !is CancellationException) reporter.failed()
             throw ex
         } finally {
             DlcPlatformServices.setProvider(previous)

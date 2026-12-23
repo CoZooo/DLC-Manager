@@ -11,8 +11,10 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.concurrent.CancellationException;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 public final class DlcEarlyInstaller {
     public record Result(int checkedCount, int downloadedCount, int installedCount) {
@@ -42,9 +44,16 @@ public final class DlcEarlyInstaller {
         return install(gameDir, configDir, loader, minecraftVersion, server, log, null, () -> false);
     }
 
+    public static Result install(Path gameDir, Path configDir, String loader, String minecraftVersion,
+                                 boolean server, Consumer<String> log, Consumer<Progress> progress,
+                                 BooleanSupplier cancelled) throws IOException, InterruptedException {
+        return install(gameDir, configDir, loader, minecraftVersion, server, log, progress, cancelled, update -> true);
+    }
+
     public static synchronized Result install(Path gameDir, Path configDir, String loader, String minecraftVersion,
                                                boolean server, Consumer<String> log, Consumer<Progress> progress,
-                                               BooleanSupplier cancelled) throws IOException, InterruptedException {
+                                               BooleanSupplier cancelled, Predicate<DlcModpackAutoUpdater.Update> confirmUpdate)
+            throws IOException, InterruptedException {
         Thread owner = Thread.currentThread();
         Reporter reporter = new Reporter(log, progress);
         DlcPlatformServices.Provider previous = DlcPlatformServices.get();
@@ -56,7 +65,8 @@ public final class DlcEarlyInstaller {
             if (server) DlcConfig.loadServer(); else DlcConfig.loadClient();
             checkCancelled(owner, cancelled);
             com.cozooo.dlc_manager.client.update.DlcPendingUpdate.process(reporter::log, false);
-            DlcModpackAutoUpdater.runIfConfigured(server, reporter::log);
+            DlcModpackAutoUpdater.runIfConfigured(server, reporter::log, update ->
+                !cancellationRequested(owner, cancelled) && confirmUpdate.test(update) && !cancellationRequested(owner, cancelled));
             checkCancelled(owner, cancelled);
             validateConfigs(DlcConfig.getDlcRoots());
             checkCancelled(owner, cancelled);
@@ -102,7 +112,7 @@ public final class DlcEarlyInstaller {
             reporter.stage(Stage.COMPLETE);
             return new Result(entries.size(), downloaded, installed);
         } catch (IOException | InterruptedException | RuntimeException | Error ex) {
-            reporter.failed();
+            if (!(ex instanceof CancellationException)) reporter.failed();
             throw ex;
         } finally {
             DlcPlatformServices.setProvider(previous);

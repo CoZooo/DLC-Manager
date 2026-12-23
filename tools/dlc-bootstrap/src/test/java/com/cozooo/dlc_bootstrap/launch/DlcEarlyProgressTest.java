@@ -26,6 +26,19 @@ class DlcEarlyProgressTest {
     }
 
     @Test
+    void dialogRunsOnLaunchThreadWhileInstallerWaits() throws Exception {
+        Thread launch = Thread.currentThread();
+        DlcEarlyProgress.run("forgeclient", RecordingDisplay::new, (progress, cancelled) -> {
+            assertNotSame(launch, Thread.currentThread());
+            assertFalse(DlcEarlyProgress.onLaunchThread(() -> {
+                assertSame(launch, Thread.currentThread());
+                return false;
+            }));
+        });
+        assertTrue(DlcEarlyProgress.onLaunchThread(() -> Thread.currentThread() == launch));
+    }
+
+    @Test
     void dedicatedServerNeverConnectsToUiOrStartsAnInstallerThread() throws Exception {
         Thread caller = Thread.currentThread();
         DlcEarlyProgress.run("forgeserver", () -> { fail("Server connected to native UI"); return null; }, (progress, cancelled) -> {
@@ -58,6 +71,18 @@ class DlcEarlyProgressTest {
         });
         assertEquals(1, display.closes);
         assertEquals("installed", System.getProperty(DlcEarlyProgress.READY_PROPERTY));
+    }
+
+    @Test
+    void decliningForcedUpdateClosesProgressAndPropagatesExit() {
+        RecordingDisplay display = new RecordingDisplay();
+        assertThrows(DlcEarlyUpdate.ExitRequested.class, () ->
+            DlcEarlyProgress.run("forgeclient", () -> display, (progress, cancelled) -> {
+                System.setProperty(DlcEarlyProgress.READY_PROPERTY, "stale");
+                DlcEarlyUpdate.confirm(true, new DlcEarlyI18n(), (title, question, decline, proceed) -> false);
+            }));
+        assertEquals(1, display.closes);
+        assertNull(System.getProperty(DlcEarlyProgress.READY_PROPERTY));
     }
 
     @Test

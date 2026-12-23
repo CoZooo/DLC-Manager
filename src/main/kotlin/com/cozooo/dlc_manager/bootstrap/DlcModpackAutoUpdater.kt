@@ -9,10 +9,15 @@ import com.cozooo.dlc_manager.core.DlcConfig
 import kotlinx.coroutines.CancellationException
 
 object DlcModpackAutoUpdater {
-    fun runIfConfigured(server: Boolean, output: (String) -> Unit): Boolean {
+    data class Update(val forced: Boolean, val current: String, val target: String)
+
+    fun runIfConfigured(server: Boolean, output: (String) -> Unit): Boolean =
+        runIfConfigured(server, { true }, output)
+
+    internal fun runIfConfigured(server: Boolean, confirm: (Update) -> Boolean, output: (String) -> Unit): Boolean {
         if (!DlcConfig.isModpackAutoUpdateOn() && !DlcConfig.isModpackForceUpdateOn()) return false
         return try {
-            blockingDownload { awaitIfConfigured(server, output) }
+            blockingDownload { awaitIfConfigured(server, confirm, output) }
         } catch (error: InterruptedException) {
             Thread.currentThread().interrupt()
             output("Modpack auto-update check failed: ${error.message ?: error.javaClass.simpleName}")
@@ -20,7 +25,10 @@ object DlcModpackAutoUpdater {
         }
     }
 
-    suspend fun awaitIfConfigured(server: Boolean, output: (String) -> Unit): Boolean {
+    suspend fun awaitIfConfigured(server: Boolean, output: (String) -> Unit): Boolean =
+        awaitIfConfigured(server, { true }, output)
+
+    private suspend fun awaitIfConfigured(server: Boolean, confirm: (Update) -> Boolean, output: (String) -> Unit): Boolean {
         if (!DlcConfig.isModpackAutoUpdateOn() && !DlcConfig.isModpackForceUpdateOn()) return false
         val side = if (server) DlcPackReleaseUpdateService.Side.SERVER else DlcPackReleaseUpdateService.Side.CLIENT
         val root = DlcConfig.getDlcRoot()
@@ -50,11 +58,10 @@ object DlcModpackAutoUpdater {
             output("Modpack update skipped because no complete downloadable update chain is available")
             return false
         }
-        output(if (result.currentDlcPresent) {
-            "Modpack update available: ${result.currentBase}+${result.currentDlc} -> ${result.downloadBase}+${result.downloadDlc}"
-        } else {
-            "Modpack update available: ${result.currentBase} -> ${result.downloadBase}"
-        })
+        val current = if (result.currentDlcPresent) "${result.currentBase}+${result.currentDlc}" else result.currentBase
+        val target = if (result.currentDlcPresent) "${result.downloadBase}+${result.downloadDlc}" else result.downloadBase
+        output("Modpack update available: $current -> $target")
+        if (!server && !confirm(Update(DlcConfig.isModpackForceUpdateOn(), current, target))) return false
         when (val downloaded = DlcPackReleaseUpdateService.downloadPackages(result, side)) {
             DownloadResult.Success -> Unit
             DownloadResult.Canceled -> {

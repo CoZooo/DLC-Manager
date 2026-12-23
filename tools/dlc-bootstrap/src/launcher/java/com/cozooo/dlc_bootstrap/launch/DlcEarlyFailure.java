@@ -1,8 +1,5 @@
 package com.cozooo.dlc_bootstrap.launch;
 
-import java.awt.Dimension;
-import java.awt.EventQueue;
-import java.awt.GraphicsEnvironment;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
@@ -11,9 +8,6 @@ import java.nio.file.Path;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
-import javax.swing.JOptionPane;
-import javax.swing.JScrollPane;
-import javax.swing.JTextArea;
 
 final class DlcEarlyFailure {
     @FunctionalInterface
@@ -37,7 +31,7 @@ final class DlcEarlyFailure {
         try {
             Files.createDirectories(report.getParent());
             Files.writeString(report, details + "\n\n" + stack, StandardCharsets.UTF_8);
-            details += "\n\n" + messages.text("failure.log", report);
+            details += "\n\n" + messages.text("failure.log", "\n" + report);
         } catch (Exception ex) {
             details += "\n\n" + messages.text("failure.report_unavailable", ex);
         }
@@ -67,19 +61,8 @@ final class DlcEarlyFailure {
     }
 
     private static void showDialog(DlcEarlyI18n messages, String details) throws Exception {
-        if (GraphicsEnvironment.isHeadless()) return;
-        Runnable show = () -> {
-            JTextArea text = new JTextArea(details);
-            text.setEditable(false);
-            text.setLineWrap(true);
-            text.setWrapStyleWord(true);
-            text.setCaretPosition(0);
-            JScrollPane pane = new JScrollPane(text);
-            pane.setPreferredSize(new Dimension(720, 360));
-            String close = messages.text("failure.close");
-            JOptionPane.showOptionDialog(null, pane, messages.text("title"), JOptionPane.DEFAULT_OPTION,
-                JOptionPane.ERROR_MESSAGE, null, new Object[] { close }, close);
-        };
-        if (EventQueue.isDispatchThread()) show.run(); else EventQueue.invokeAndWait(show);
+        String heading = messages.text("failure.summary");
+        new DlcEarlyDialog(messages.text("title"), heading, details.substring(heading.length()).stripLeading(),
+            "", "", "", messages.text("failure.close"), false).show();
     }
 }

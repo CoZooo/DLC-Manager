@@ -810,7 +810,7 @@ public final class DlcClientRuntime {
                 }
             }
             String repoUrl = DlcConfig.getUpdateGitRepoUrl();
-            if (repoUrl != null && !repoUrl.isBlank()) {
+            if (repoUrl != null && !repoUrl.isBlank() && !DlcStartupRequirements.skippedModpackUpdate()) {
                 long packAt = System.currentTimeMillis();
                 packUpdateResult = DlcPackReleaseUpdateService.checkForUpdates(
                     DlcConfig.getModpackUrl(),
