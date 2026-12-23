@@ -1,0 +1,179 @@
+package com.cozooo.dlc_manager.ui.components
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.cozooo.dlc_manager.theme.DlcColors
+import com.cozooo.dlc_manager.theme.LocalDlcTextStyles
+
+private val ButtonShape = RoundedCornerShape(6.dp)
+
+enum class ButtonVariant {
+    DEFAULT,
+    PRIMARY,
+    DANGER,
+    GHOST,
+    TOGGLE_ON,
+    TOGGLE_OFF,
+    TOGGLE_PENDING,
+}
+
+@Composable
+fun DlcButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    variant: ButtonVariant = ButtonVariant.DEFAULT,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
+    content: @Composable RowScope.() -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val hovered by interactionSource.collectIsHoveredAsState()
+    val pressed by interactionSource.collectIsPressedAsState()
+
+    val (targetBg, targetBorder, targetFg) = when (variant) {
+        ButtonVariant.PRIMARY -> Triple(
+            when {
+                !enabled -> DlcColors.Accent
+                pressed || hovered -> DlcColors.AccentDark
+                else -> DlcColors.Accent
+            },
+            if (pressed || hovered) DlcColors.AccentDark else DlcColors.Accent,
+            Color.White,
+        )
+        ButtonVariant.DANGER -> Triple(
+            if (enabled && (hovered || pressed)) DlcColors.DangerHoverBg else DlcColors.Panel,
+            if (enabled && (hovered || pressed)) Color(0xFFD88F8F) else DlcColors.DangerBorder,
+            DlcColors.Error,
+        )
+        ButtonVariant.GHOST -> Triple(
+            if (enabled && (hovered || pressed)) DlcColors.AccentHover else DlcColors.AccentHover.copy(alpha = 0f),
+            DlcColors.BorderStrong.copy(alpha = 0f),
+            DlcColors.TextMuted,
+        )
+        ButtonVariant.TOGGLE_ON -> Triple(
+            when {
+                !enabled -> DlcColors.ToggleOnBg
+                pressed -> Color(0xFFDFF4EA)
+                hovered -> Color(0xFFEAF8F1)
+                else -> DlcColors.ToggleOnBg
+            },
+            if (enabled && hovered) Color(0xFF6BB595) else DlcColors.ToggleOnBorder,
+            DlcColors.Ok,
+        )
+        ButtonVariant.TOGGLE_OFF -> Triple(
+            when {
+                !enabled -> DlcColors.Panel
+                pressed -> DlcColors.AccentSoft
+                hovered -> Color(0xFFF8FBFF)
+                else -> DlcColors.Panel
+            },
+            if (enabled && hovered) Color(0xFF9FB0C9) else DlcColors.BorderStrong,
+            DlcColors.Neutral,
+        )
+        ButtonVariant.TOGGLE_PENDING -> Triple(
+            when {
+                !enabled -> DlcColors.TogglePendingBg
+                pressed -> Color(0xFFFDECB9)
+                hovered -> Color(0xFFFFF1CC)
+                else -> DlcColors.TogglePendingBg
+            },
+            DlcColors.TogglePendingBorder,
+            DlcColors.TogglePendingText,
+        )
+        ButtonVariant.DEFAULT -> Triple(
+            when {
+                !enabled -> DlcColors.Panel
+                pressed -> DlcColors.AccentSoft
+                hovered -> Color(0xFFF8FBFF)
+                else -> DlcColors.Panel
+            },
+            if (enabled && hovered) Color(0xFF9FB0C9) else DlcColors.BorderStrong,
+            DlcColors.Text,
+        )
+    }
+
+    Box(
+        modifier = modifier
+            .defaultMinSize(minHeight = 32.dp)
+            .alpha(if (enabled) 1f else 0.52f)
+            .clip(ButtonShape)
+            .background(targetBg, ButtonShape)
+            .then(if (targetBorder.alpha > 0f) Modifier.border(BorderStroke(1.dp, targetBorder), ButtonShape) else Modifier)
+            .hoverable(interactionSource, enabled)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                enabled = enabled,
+                onClick = onClick,
+            )
+            .then(if (enabled) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
+            .padding(contentPadding),
+        contentAlignment = Alignment.Center,
+    ) {
+        CompositionLocalProvider(LocalContentColor provides targetFg) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                content = content,
+            )
+        }
+    }
+}
+
+@Composable
+fun DlcButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    variant: ButtonVariant = ButtonVariant.DEFAULT,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
+) {
+    DlcButton(
+        onClick = onClick,
+        modifier = modifier,
+        enabled = enabled,
+        variant = variant,
+        contentPadding = contentPadding,
+    ) {
+        Text(
+            text = text,
+            style = LocalDlcTextStyles.current.bodyStrong.copy(
+                color = LocalContentColor.current,
+                fontWeight = FontWeight.SemiBold,
+            ),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}

@@ -39,7 +39,7 @@ export class LocalBackend implements EditorBackend {
   async openManyWithPicker(): Promise<OpenDocumentResult[]> {
     const host = embeddedHost();
     if (host) {
-      return JSON.parse(host.openFiles()) as OpenDocumentResult[];
+      return JSON.parse(await host.openFiles()) as OpenDocumentResult[];
     }
     if (isTauriRuntime()) {
       return this.openManyWithTauriDialog();
@@ -69,7 +69,7 @@ export class LocalBackend implements EditorBackend {
   async pickFile(): Promise<PickedFileResult | null> {
     const host = embeddedHost();
     if (host) {
-      return JSON.parse(host.pickFile()) as PickedFileResult | null;
+      return JSON.parse(await host.pickFile()) as PickedFileResult | null;
     }
     if (isTauriRuntime()) {
       return this.pickWithTauriDialog();
@@ -132,7 +132,7 @@ export class LocalBackend implements EditorBackend {
   async save(request: SaveDocumentRequest): Promise<SaveDocumentResult> {
     const host = embeddedHost();
     if (host) {
-      return JSON.parse(host.saveFile(request.suggestedName, request.text, request.path)) as SaveDocumentResult;
+      return JSON.parse(await host.saveFile(request.suggestedName, request.text, request.path)) as SaveDocumentResult;
     }
     if (isTauriRuntime()) {
       return this.saveWithTauriDialog(request);
@@ -162,7 +162,7 @@ export class LocalBackend implements EditorBackend {
         binary += String.fromCharCode(byte);
       }
       const base64 = btoa(binary);
-      return JSON.parse(host.saveArchive(request.suggestedName, base64)) as SaveDocumentResult;
+      return JSON.parse(await host.saveArchive(request.suggestedName, base64)) as SaveDocumentResult;
     }
     const archiveBytes = Uint8Array.from(request.data);
     if (isTauriRuntime()) {

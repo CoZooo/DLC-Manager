@@ -3,10 +3,10 @@ declare global {
     __TAURI__?: unknown;
     __TAURI_INTERNALS__?: unknown;
     dlcEditorHost?: {
-      openFiles(): string;
-      pickFile(): string;
-      saveFile(suggestedName: string, text: string, path?: string): string;
-      saveArchive(suggestedName: string, base64: string): string;
+      openFiles(): string | Promise<string>;
+      pickFile(): string | Promise<string>;
+      saveFile(suggestedName: string, text: string, path?: string): string | Promise<string>;
+      saveArchive(suggestedName: string, base64: string): string | Promise<string>;
       modLookupConfig(): string;
       requestModLookup(id: string, url: string, body: string, callback: {
         complete(status: number, text: string): void;

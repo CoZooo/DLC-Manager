@@ -106,6 +106,10 @@ includeBuild("tools/dlc-javafx-manager") {
     name = "dlcJavafxManager"
 }
 
+includeBuild("tools/dlc-desktop-manager") {
+    name = "dlcDesktopManager"
+}
+
 includeBuild("tools/dlc-bootstrap") {
     name = "dlcBootstrap"
 }
