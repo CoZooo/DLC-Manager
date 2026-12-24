@@ -6,7 +6,6 @@ import com.cozooo.dclanguage.DcObject
 import com.cozooo.dclanguage.DcValue
 import java.io.IOException
 import java.nio.file.Path
-import java.util.Locale
 import kotlin.io.path.deleteIfExists
 import kotlin.io.path.exists
 
@@ -122,7 +121,7 @@ object DlcDcConfigIO {
 
     @JvmStatic
     fun normalizeLangKey(key: String?): String? {
-        return key?.lowercase(Locale.ROOT)
+        return key?.lowercase()
     }
 
     @JvmStatic
@@ -199,7 +198,7 @@ object DlcDcConfigIO {
         if (path == null) {
             return false
         }
-        val normalized = path.toString().replace('\\', '/').lowercase(Locale.ROOT)
+        val normalized = path.toString().replace('\\', '/').lowercase()
         return normalized.contains("/info/")
     }
 

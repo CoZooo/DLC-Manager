@@ -26,6 +26,7 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 
 plugins {
+    idea
     kotlin("jvm")
     id("org.jetbrains.kotlin.plugin.compose")
     id("dev.nucleusframework")
@@ -45,6 +46,7 @@ val composeVersion = "1.13.0"
 val nucleusVersion = "3.0.9"
 val coroutinesVersion = "1.11.0"
 val serializationVersion = "1.13.0"
+val ktorVersion = "3.6.3"
 
 val hostOs = System.getProperty("os.name", "").lowercase(Locale.ROOT).let {
     when {
@@ -222,6 +224,15 @@ val generateModLookup = tasks.register("generateModLookup") {
     }
 }
 
+val prepareIdeSources = tasks.register("prepareIdeSources") {
+    group = "ide"
+    dependsOn(sharedKotlin, generateModLookup)
+}
+
+tasks.matching { it.name == "prepareKotlinBuildScriptModel" }.configureEach {
+    dependsOn(prepareIdeSources)
+}
+
 val mergeLanguages = tasks.register("mergeLanguages") {
     val sharedDir = managerDir.dir("src/main/resources/assets/dlc_manager/lang").asFile
     val localDir = layout.projectDirectory.dir("src/main/resources/assets/dlc_manager/lang").asFile
@@ -278,28 +289,30 @@ val buildDcEditorFrontend = tasks.register<Exec>("buildDcEditorFrontend") {
     )
 }
 
-java {
-    sourceCompatibility = JavaVersion.VERSION_17
-    targetCompatibility = JavaVersion.VERSION_17
-}
-
-tasks.withType<JavaCompile>().configureEach {
-    options.release.set(17)
-}
-
 kotlin {
     jvmToolchain(17)
     compilerOptions {
         jvmTarget.set(JvmTarget.JVM_17)
     }
     sourceSets.main {
+        kotlin.setSrcDirs(listOf(layout.projectDirectory.dir("src/main/kotlin")))
         kotlin.srcDir(sharedKotlin)
         kotlin.srcDir(generateModLookup)
+    }
+    sourceSets.test {
+        kotlin.setSrcDirs(listOf(layout.projectDirectory.dir("src/test/kotlin")))
     }
 }
 
 sourceSets.main {
     resources.exclude("assets/dlc_manager/lang/en_us.json", "assets/dlc_manager/lang/zh_cn.json")
+}
+
+idea.module {
+    sourceDirs = kotlin.sourceSets.main.get().kotlin.srcDirs
+    testSources.setFrom(kotlin.sourceSets.test.get().kotlin.srcDirs)
+    val generated = layout.buildDirectory.dir("generated").get().asFile
+    sourceDirs.filterTo(generatedSourceDirs) { it.startsWith(generated) }
 }
 
 tasks.named<ProcessResources>("processResources") {
@@ -345,6 +358,7 @@ dependencies {
     implementation("dev.nucleusframework:nucleus.webview:$nucleusVersion")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:$coroutinesVersion")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:$serializationVersion")
+    implementation("io.ktor:ktor-client-okhttp-jvm:$ktorVersion")
     implementation("com.cozooo.dlc_manager:dlc_fileops_helper:$fileOpsHelperVersion")
     implementation("com.cozooo:dclanguage:0.2.0")
     implementation("com.google.code.gson:gson:2.10.1")
@@ -503,8 +517,6 @@ nucleus {
                 "java.desktop",
                 "java.datatransfer",
                 "java.logging",
-                "java.net.http",
-                "java.prefs",
                 "jdk.httpserver",
                 "jdk.crypto.ec",
                 "jdk.unsupported",

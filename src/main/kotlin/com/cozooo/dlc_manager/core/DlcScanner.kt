@@ -6,7 +6,6 @@ import java.io.IOException
 import java.nio.file.FileVisitResult
 import java.nio.file.Path
 import java.util.EnumMap
-import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.exists
@@ -410,50 +409,27 @@ class DlcScanner {
         return owners
     }
 
-    private fun classifyDirectory(dir: Path): DlcType? {
-        val packMeta = dir.resolve("pack.mcmeta")
-        val hasPack = packMeta.exists()
-        val hasAssets = dir.resolve("assets").exists()
-        val hasData = dir.resolve("data").exists()
-
-        if (hasPack && (hasAssets || hasData)) {
-            if (hasAssets && !hasData) {
-                return DlcType.RESOURCE_PACK
-            }
-            if (hasData && !hasAssets) {
-                return DlcType.DATA_PACK
-            }
-            return DlcType.RESOURCE_PACK
-        }
-
-        return null
+    private fun classifyDirectory(dir: Path): DlcType? = when {
+        !dir.resolve("pack.mcmeta").exists() -> null
+        dir.resolve("assets").exists() -> DlcType.RESOURCE_PACK
+        dir.resolve("data").exists() -> DlcType.DATA_PACK
+        else -> null
     }
 
-    private fun classifyZip(zipPath: Path): DlcType? {
-        try {
-            ZipFile(zipPath.toFile()).use { zipFile ->
-                val hasPack = zipFile.getEntry("pack.mcmeta") != null
-                val hasAssets = hasZipPrefix(zipFile, "assets/")
-                val hasData = hasZipPrefix(zipFile, "data/")
-
-                if (hasPack && (hasAssets || hasData)) {
-                    if (hasAssets && !hasData) {
-                        return DlcType.RESOURCE_PACK
-                    }
-                    if (hasData && !hasAssets) {
-                        return DlcType.DATA_PACK
-                    }
-                    return DlcType.RESOURCE_PACK
+    private fun classifyZip(zipPath: Path): DlcType? = try {
+        ZipFile(zipPath.toFile()).use { archive ->
+            if (archive.getEntry("pack.mcmeta") == null) return@use null
+            var hasData = false
+            for (entry in archive.entries()) {
+                when {
+                    entry.name.startsWith("assets/") -> return@use DlcType.RESOURCE_PACK
+                    entry.name.startsWith("data/") -> hasData = true
                 }
             }
-        } catch (_: IOException) {
-            return null
+            if (hasData) DlcType.DATA_PACK else null
         }
-        return null
-    }
-
-    private fun hasZipPrefix(zipFile: ZipFile, prefix: String): Boolean {
-        return zipFile.stream().map(ZipEntry::getName).anyMatch { name -> name.startsWith(prefix) }
+    } catch (_: IOException) {
+        null
     }
 
     private fun buildRemoteMetadata(root: Path?): RemoteMetadataLookup {

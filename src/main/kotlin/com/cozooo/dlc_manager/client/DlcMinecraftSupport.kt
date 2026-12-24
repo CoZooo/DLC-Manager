@@ -29,15 +29,8 @@ object DlcMinecraftSupport {
             "vanilla/$fileName",
             "vanilla/$stripped",
         )
-        for (candidate in candidates) {
-            if (repo.getPack(candidate) != null) {
-                return candidate
-            }
-        }
-        return repo.availableIds.stream()
-            .filter { id -> id.endsWith("/$fileName") || id.endsWith("/$stripped") }
-            .findFirst()
-            .orElse(null)
+        return candidates.firstOrNull { repo.getPack(it) != null }
+            ?: repo.availableIds.firstOrNull { it.endsWith("/$fileName") || it.endsWith("/$stripped") }
     }
 
     private fun stripArchiveExtension(fileName: String): String {

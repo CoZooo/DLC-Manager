@@ -99,7 +99,7 @@ class DlcSyncClient(private val local: Peer, private val remote: Peer, private v
         return true
     }
 
-    private fun readManifest(peer: Peer) = manifest(peer) { canceled }
+    private fun readManifest(peer: Peer) = blockingManifest(peer) { canceled }
     @Throws(IOException::class)
     fun execute(rows: List<Row>, mode: Mode, states: Boolean, progress: Progress): Result {
         val errors = mutableListOf<String>()
@@ -263,8 +263,11 @@ class DlcSyncClient(private val local: Peer, private val remote: Peer, private v
         @JvmStatic
         @JvmOverloads
         @Throws(IOException::class)
-        fun manifest(peer: Peer, canceled: BooleanSupplier = BooleanSupplier { false }): List<Item> = try {
-            runBlocking { awaitManifest(peer) { canceled.asBoolean } }
+        fun manifest(peer: Peer, canceled: BooleanSupplier = BooleanSupplier { false }): List<Item> =
+            blockingManifest(peer, canceled::getAsBoolean)
+
+        private fun blockingManifest(peer: Peer, canceled: () -> Boolean): List<Item> = try {
+            runBlocking { awaitManifest(peer, canceled) }
         } catch (error: InterruptedException) {
             Thread.currentThread().interrupt()
             throw DlcSyncFailure("comparison_interrupted").causedBy(error)

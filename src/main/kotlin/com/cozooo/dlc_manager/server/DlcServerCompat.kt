@@ -5,28 +5,18 @@ import net.minecraft.server.MinecraftServer
 
 object DlcServerCompat {
     fun executeCommand(server: MinecraftServer?, command: String?): Boolean {
-        if (server == null || command == null || command.isBlank()) return false
+        if (server == null || server.isStopped || command.isNullOrBlank()) return false
         return try {
-            val commands = server.commands
-            val source = server.createCommandSourceStack()
-            val dispatcher = commands.javaClass.getMethod("getDispatcher").invoke(commands)
-            val parseResults = dispatcher.javaClass.methods.firstOrNull { it.name == "parse" && it.parameterTypes.size == 2 }
-                ?.invoke(dispatcher, command, source)
-            for (name in arrayOf("performPrefixedCommand", "performCommand")) {
-                for (method in commands.javaClass.methods.filter { it.name == name }) {
-                    val types = method.parameterTypes
-                    if (types.size == 2 && types[0].isInstance(source) && types[1] == String::class.java) {
-                        method.invoke(commands, source, command)
-                        return true
-                    }
-                    if (types.size == 1 && parseResults != null && types[0].isInstance(parseResults)) {
-                        method.invoke(commands, parseResults)
-                        return true
-                    }
-                }
+            server.executeBlocking {
+                val source = server.createCommandSourceStack()
+                //? if >=1.19.2 {
+                server.commands.performPrefixedCommand(source, command)
+                //?} else {
+                //server.commands.performCommand(source, command)
+                //?}
             }
-            false
-        } catch (_: ReflectiveOperationException) {
+            true
+        } catch (_: RuntimeException) {
             false
         }
     }

@@ -12,7 +12,6 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import java.io.IOException
 import java.net.URLEncoder
-import java.nio.charset.StandardCharsets
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 
@@ -130,10 +129,10 @@ object DlcModrinthClient {
     ): JsonArray? {
         val params = buildList {
             if (!normalizedLoader.isNullOrBlank()) {
-                add("loaders=" + URLEncoder.encode("[\"$normalizedLoader\"]", StandardCharsets.UTF_8))
+                add("loaders=" + URLEncoder.encode("[\"$normalizedLoader\"]", Charsets.UTF_8))
             }
             if (!mcVersion.isNullOrBlank()) {
-                add("game_versions=" + URLEncoder.encode("[\"$mcVersion\"]", StandardCharsets.UTF_8))
+                add("game_versions=" + URLEncoder.encode("[\"$mcVersion\"]", Charsets.UTF_8))
             }
         }
         val query = if (params.isEmpty()) "" else "?" + params.joinToString("&")

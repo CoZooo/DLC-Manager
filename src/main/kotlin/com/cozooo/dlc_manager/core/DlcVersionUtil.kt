@@ -1,6 +1,5 @@
 package com.cozooo.dlc_manager.core
 
-import java.util.Locale
 
 object DlcVersionUtil {
     private const val DEFAULT_VERSION = "1.0.0"
@@ -35,7 +34,7 @@ object DlcVersionUtil {
         if (value.isNullOrBlank()) {
             return Channel.NIGHTLY
         }
-        return when (value.trim().lowercase(Locale.ROOT)) {
+        return when (value.trim().lowercase()) {
             "stable" -> Channel.STABLE
             "beta" -> Channel.BETA
             "alpha" -> Channel.ALPHA
@@ -49,7 +48,7 @@ object DlcVersionUtil {
         if (value.isNullOrBlank()) {
             return null
         }
-        return when (value.trim().lowercase(Locale.ROOT)) {
+        return when (value.trim().lowercase()) {
             "stable" -> Channel.STABLE
             "beta" -> Channel.BETA
             "alpha" -> Channel.ALPHA
@@ -177,7 +176,7 @@ object DlcVersionUtil {
                 if (normalized.isBlank()) {
                     return Qualifier(true, QUALIFIER_RELEASE, 0, "release")
                 }
-                val lower = normalized.lowercase(Locale.ROOT)
+                val lower = normalized.lowercase()
                 for (name in arrayOf("alpha", "beta", "rc", "hotfix", "fix", "build", "nightly")) {
                     if (!lower.startsWith(name)) {
                         continue

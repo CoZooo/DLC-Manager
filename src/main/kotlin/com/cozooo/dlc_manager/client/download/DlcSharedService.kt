@@ -7,7 +7,6 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
 import java.nio.file.Path
-import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.io.path.deleteIfExists
 import kotlin.io.path.fileSize
@@ -20,28 +19,14 @@ object DlcSharedService {
     @JvmStatic
     @Throws(IOException::class, InterruptedException::class)
     fun catalogRequest(endpoint: String, body: String?, apiKey: String?): CatalogResponse {
-        if (Thread.interrupted()) throw InterruptedException()
-        val connection = URI.create(endpoint).toURL().openConnection() as HttpURLConnection
-        try {
-            connection.instanceFollowRedirects = false
-            connection.connectTimeout = DlcConfig.getConnectTimeoutMs()
-            connection.readTimeout = DlcConfig.getTaskTimeoutMs()
-            connection.setRequestProperty("User-Agent", "DLC-Manager")
-            if (!apiKey.isNullOrBlank()) connection.setRequestProperty("x-api-key", apiKey)
-            if (body != null) {
-                val bytes = body.toByteArray(Charsets.UTF_8)
-                connection.requestMethod = "POST"
-                connection.setRequestProperty("Content-Type", "application/json")
-                connection.doOutput = true
-                connection.setFixedLengthStreamingMode(bytes.size)
-                connection.outputStream.use { it.write(bytes) }
-            }
-            val status = connection.responseCode
-            if (status !in 200..299) return CatalogResponse(status, "")
-            return CatalogResponse(status, connection.inputStream.use { it.readBytes().toString(Charsets.UTF_8) })
-        } finally {
-            connection.disconnect()
-        }
+        val response = DlcHttpClient.request(
+            endpoint, body,
+            requestHeaders = if (apiKey.isNullOrBlank()) emptyMap() else mapOf("x-api-key" to apiKey),
+            connectTimeoutMs = DlcConfig.getConnectTimeoutMs(),
+            requestTimeoutMs = DlcConfig.getTaskTimeoutMs(),
+            retryLimit = DlcConfig.getMaxRetryCount() - 1,
+        )
+        return if (response.statusCode in 200..299) response else response.copy(body = "")
     }
 
     fun interface ProgressListener {
@@ -330,7 +315,7 @@ object DlcSharedService {
     }
 
     private fun mapHashAlgorithm(hashType: String?): String? {
-        return when (hashType?.lowercase(Locale.ROOT)) {
+        return when (hashType?.lowercase()) {
             null -> null
             "sha1", "sha-1" -> "SHA-1"
             "sha256", "sha-256" -> "SHA-256"

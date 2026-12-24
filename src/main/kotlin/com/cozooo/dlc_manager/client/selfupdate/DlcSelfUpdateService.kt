@@ -17,8 +17,6 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.nio.file.Path
 import java.time.Instant
-import java.util.Locale
-import java.util.regex.Pattern
 import kotlin.io.path.copyTo
 import kotlin.io.path.createDirectories
 import kotlin.io.path.deleteIfExists
@@ -32,14 +30,12 @@ object DlcSelfUpdateService {
     const val MOD_ID: String = "dlc_manager"
     const val PROJECT_ID: String = "1424546"
     private const val MODRINTH_PROJECT_ID: String = "B05EUil9"
-    private val DISPLAY_NAME_VERSION_PATTERN: Pattern = Pattern.compile(
-        "^\\s*(\\d+\\.\\d+(?:\\.\\d+)?(?:-[0-9A-Za-z][0-9A-Za-z.]*)?)\\s*\\("
+    private val DISPLAY_NAME_VERSION_PATTERN = Regex(
+        """^\s*(\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z][0-9A-Za-z.]*)?)\s*\("""
     )
-    private val FILE_NAME_VERSION_PATTERN: Pattern = Pattern.compile("\\d+\\.\\d+(?:\\.\\d+)?")
-    private val FILE_NAME_PRERELEASE_PATTERN: Pattern = Pattern.compile(
-        "(?i)(?:alpha|beta|rc|pre|nightly|build)[0-9A-Za-z.]*"
-    )
-    private val MAJOR_VERSION_PATTERN: Pattern = Pattern.compile("(\\d+)")
+    private val FILE_NAME_VERSION_PATTERN = Regex("""\d+\.\d+(?:\.\d+)?""")
+    private val FILE_NAME_PRERELEASE_PATTERN = Regex("(?i)(?:alpha|beta|rc|pre|nightly|build)[0-9A-Za-z.]*")
+    private val MAJOR_VERSION_PATTERN = Regex("""\d+""")
 
     @JvmStatic
     fun checkForUpdate(): SelfUpdateResult {
@@ -360,7 +356,7 @@ object DlcSelfUpdateService {
                     val lastDot = backupName.lastIndexOf('.')
                     if (lastDot > 0) {
                         val tail = backupName.substring(lastDot + 1)
-                        if (tail.chars().allMatch(Character::isDigit)) {
+                        if (tail.all(Char::isDigit)) {
                             backupName = backupName.substring(0, lastDot)
                         }
                     }
@@ -523,20 +519,8 @@ object DlcSelfUpdateService {
         return currentMajor != latestMajor
     }
 
-    private fun extractMajorVersion(version: String?): Int? {
-        if (version.isNullOrBlank()) {
-            return null
-        }
-        val matcher = MAJOR_VERSION_PATTERN.matcher(version.trim())
-        if (!matcher.find()) {
-            return null
-        }
-        return try {
-            matcher.group(1).toInt()
-        } catch (_: NumberFormatException) {
-            null
-        }
-    }
+    private fun extractMajorVersion(version: String?): Int? =
+        version?.let { MAJOR_VERSION_PATTERN.find(it)?.value?.toIntOrNull() }
 
     @JvmStatic
     fun pickUpdateCandidate(currentVersion: String?, candidates: List<UpdateCandidate>?): UpdateCandidate? {
@@ -714,13 +698,9 @@ object DlcSelfUpdateService {
             candidate = matchPublishedFileName(fileName)
         }
         if (candidate.isNullOrBlank() && displayName != null) {
-            candidate = matchDisplayNameVersion(displayName)
+            candidate = DISPLAY_NAME_VERSION_PATTERN.find(displayName)?.groupValues?.get(1)
         }
         return candidate
-    }
-
-    private fun matchDisplayNameVersion(displayName: String?): String? {
-        return matchFirstVersionByPattern(displayName, DISPLAY_NAME_VERSION_PATTERN)
     }
 
     private fun matchPublishedFileName(fileName: String?): String? {
@@ -728,29 +708,21 @@ object DlcSelfUpdateService {
             return null
         }
         var name = fileName.trim()
-        if (name.lowercase(Locale.ROOT).endsWith(".jar")) {
+        if (name.lowercase().endsWith(".jar")) {
             name = name.substring(0, name.length - 4)
         }
         val tokens = name.split("-")
         for (i in tokens.indices) {
             val token = tokens[i]
-            if (!FILE_NAME_VERSION_PATTERN.matcher(token).matches()) {
+            if (!FILE_NAME_VERSION_PATTERN.matches(token)) {
                 continue
             }
-            if (i + 1 < tokens.size && FILE_NAME_PRERELEASE_PATTERN.matcher(tokens[i + 1]).matches()) {
+            if (i + 1 < tokens.size && FILE_NAME_PRERELEASE_PATTERN.matches(tokens[i + 1])) {
                 return "$token-${tokens[i + 1]}"
             }
             return token
         }
         return null
-    }
-
-    private fun matchFirstVersionByPattern(source: String?, pattern: Pattern): String? {
-        if (source.isNullOrBlank()) {
-            return null
-        }
-        val matcher = pattern.matcher(source)
-        return if (matcher.find()) matcher.group(1) else null
     }
 
     class SelfUpdateResult {

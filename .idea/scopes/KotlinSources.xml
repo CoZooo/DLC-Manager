@@ -1,0 +1,3 @@
+<component name="DependencyValidationManager">
+  <scope name="Kotlin Sources" pattern="file:src/main/kotlin//*||file:src/test/kotlin//*||file:versions/*/src/main/kotlin//*||file:versions/*/src/test/kotlin//*||file:tools/dlc-bootstrap/src/main/kotlin//*||file:tools/dlc-bootstrap/src/test/kotlin//*||file:tools/dlc-desktop-manager/src/main/kotlin//*||file:tools/dlc-desktop-manager/src/test/kotlin//*" />
+</component>

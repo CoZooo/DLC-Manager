@@ -43,9 +43,7 @@ import net.minecraft.client.gui.screens.TitleScreen
 import net.minecraft.network.chat.Component
 import net.minecraft.server.packs.repository.PackRepository
 import java.nio.file.Path
-import java.util.EnumMap
 import java.util.concurrent.CompletableFuture
-import java.util.function.Function
 import com.sighs.apricityui.init.Document
 import com.sighs.apricityui.init.Element
 import kotlin.io.path.copyTo
@@ -66,7 +64,7 @@ class DlcManagerScreen(private val parent: Screen?) : DlcManagerPageScreen(DlcUi
     private var hasMissingRemoteEntries = false
     private var activeFilter: DlcType? = null
     private val hasTaczMod = DlcPlatformServices.isModLoaded("tacz")
-    private val presetSnapshot: MutableSet<String> = LinkedHashSet()
+    private val presetSnapshot = linkedSetOf<String>()
     private var presetSnapshotCaptured = false
     private var modeButton: DlcUiButton? = null
     private var backButton: DlcUiButton? = null
@@ -107,7 +105,7 @@ class DlcManagerScreen(private val parent: Screen?) : DlcManagerPageScreen(DlcUi
         val grouped = DlcScanner().scan()
         val folders = DlcFolderMetadata(DlcConfig.getDlcRoots(), DlcPaths.gameDir())
         val enabledById: MutableMap<String?, Boolean> = HashMap()
-        val collectionIncludedIds = LinkedHashSet<String>()
+        val collectionIncludedIds = linkedSetOf<String>()
         for (collection in grouped[DlcType.COLLECTION].orEmpty()) {
             if (collection == null) continue
             for (includedId in collection.getCollectionIncludeIdentifiers()) {
@@ -138,7 +136,7 @@ class DlcManagerScreen(private val parent: Screen?) : DlcManagerPageScreen(DlcUi
 
         val allMissing = DlcRemoteManager.collectMissing()
         hasMissingRemoteEntries = allMissing.isNotEmpty()
-        val missingByType = EnumMap<DlcType, MutableList<DlcRemoteEntry>>(DlcType::class.java)
+        val missingByType = mutableMapOf<DlcType, MutableList<DlcRemoteEntry>>()
         if (DlcConfig.isComplementInlineListEnabled()) {
             for (remote in allMissing) {
                 if (remote.isHidden) continue
@@ -176,10 +174,10 @@ class DlcManagerScreen(private val parent: Screen?) : DlcManagerPageScreen(DlcUi
             val combined = ArrayList<DisplayEntry>(visibleItems.size + visibleRemotes.size)
             for (item in visibleItems) combined.add(DisplayEntry(item = item))
             for (remote in visibleRemotes) combined.add(DisplayEntry(remote = remote))
-            val byPath = folders.groupBy(
+            val byPath = folders.groupEntries(
                 combined,
-                Function { displayEntrySourcePath(it) },
-                Function { displayEntryGroupDir(it) },
+                ::displayEntrySourcePath,
+                ::displayEntryGroupDir,
                 DlcPlatformServices.languageCode(),
             )
             val hasSubDir = byPath.any { !it.isRoot() }
@@ -516,7 +514,7 @@ class DlcManagerScreen(private val parent: Screen?) : DlcManagerPageScreen(DlcUi
         val repo = minecraft.resourcePackRepository
         try {
             repo.reload()
-            val selected: MutableSet<String> = LinkedHashSet(repo.selectedIds)
+            val selected = repo.selectedIds.toMutableSet()
             for (item in items) {
                 if (item.getType() != DlcType.RESOURCE_PACK) {
                     continue
@@ -741,7 +739,7 @@ class DlcManagerScreen(private val parent: Screen?) : DlcManagerPageScreen(DlcUi
         if (items.isNullOrEmpty()) {
             return
         }
-        val toDisable = LinkedHashSet<DlcItem>()
+        val toDisable = linkedSetOf<DlcItem>()
         for (item in items) {
             toDisable.addAll(DlcRuntimeState.collectDependentsRecursive(item))
         }

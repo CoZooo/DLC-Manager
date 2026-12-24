@@ -9,7 +9,6 @@ import com.cozooo.dlc_manager.core.DlcDcFormatUtil
 import com.cozooo.dlc_manager.platform.DlcPlatformServices
 import java.nio.file.InvalidPathException
 import java.nio.file.Path
-import java.util.Locale
 
 class DlcPackMetadata(
     @JvmField val identifier: String,
@@ -113,7 +112,7 @@ class DlcPackMetadata(
         @JvmStatic
         fun normalizePlatform(value: String?): String {
             val trimmed = value?.trim().orEmpty()
-            return if (trimmed.isEmpty()) "universal" else trimmed.lowercase(Locale.ROOT)
+            return if (trimmed.isEmpty()) "universal" else trimmed.lowercase()
         }
 
         @JvmStatic
@@ -127,7 +126,7 @@ class DlcPackMetadata(
             if (normalized == "universal") {
                 return true
             }
-            return normalized == current?.trim()?.lowercase(Locale.ROOT)
+            return normalized == current?.trim()?.lowercase()
         }
 
         @JvmStatic
@@ -350,8 +349,8 @@ class DlcPackMetadata(
         }
 
         private fun compareVersions(left: String, right: String): Int {
-            val leftParts = left.lowercase(Locale.ROOT).split(Regex("[.+_-]"))
-            val rightParts = right.lowercase(Locale.ROOT).split(Regex("[.+_-]"))
+            val leftParts = left.lowercase().split(Regex("[.+_-]"))
+            val rightParts = right.lowercase().split(Regex("[.+_-]"))
             val count = maxOf(leftParts.size, rightParts.size)
             for (i in 0 until count) {
                 val l = leftParts.getOrNull(i) ?: "0"

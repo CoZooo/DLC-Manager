@@ -73,3 +73,7 @@
 -dontwarn androidx.compose.ui.graphics.layer.NucleusGraphicsLayerHooks
 -dontwarn androidx.compose.ui.node.NucleusLayerDamage
 -dontwarn org.slf4j.**
+-dontwarn android.**
+-dontwarn org.conscrypt.**
+-dontwarn org.bouncycastle.jsse.**
+-dontwarn org.openjsse.**

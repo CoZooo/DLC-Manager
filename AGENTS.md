@@ -3,6 +3,7 @@
 ## Main project
 
 - Maintain the main implementation in `src/main/kotlin` and support every node in `versions/`.
+- Write new shared tests in `src/test/kotlin` with `kotlin.test` and JUnit 5. Tests in the Bootstrap packages also run in the Bootstrap build.
 - Edit the shared sources rather than generated StoneCutter copies. The active node uses original test sources; other nodes use generated test sources. Never include both copies of the same test in one compilation.
 - Follow `.editorconfig` and the surrounding code style. Keep English and Chinese interface resources synchronized.
 
@@ -28,10 +29,10 @@ For changes without source modifications:
 ./gradlew check --parallel
 ```
 
-For main-project source changes, test the Kotlin implementation across all affected nodes:
+For a quick check of the active node, use `./gradlew testActive`. For main-project source changes, test all affected nodes and the Desktop consumer:
 
 ```sh
-./gradlew test --parallel
+./gradlew check test desktopManagerTest --parallel
 ```
 
 Use the relevant module's checks for independent tools. Verify archive contents when packaging changes. GUI behavior requires manual acceptance.

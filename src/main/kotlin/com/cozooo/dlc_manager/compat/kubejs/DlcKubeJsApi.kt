@@ -10,7 +10,6 @@ import com.cozooo.dlc_manager.core.control.DlcControlModels.DlcSummaryView
 import com.cozooo.dlc_manager.core.control.DlcControlModels.DlcVersionView
 import com.cozooo.dlc_manager.core.control.DlcControlService
 import com.cozooo.dlc_manager.platform.DlcPlatformServices
-import java.util.Locale
 
 object DlcKubeJsApi {
     private const val SOURCE = "kubejs"
@@ -243,7 +242,7 @@ object DlcKubeJsApi {
         if (raw == null) {
             return false
         }
-        return when (raw.trim().lowercase(Locale.ROOT)) {
+        return when (raw.trim().lowercase()) {
             "auto", "toast", "chat", "dialog", "none" -> true
             else -> false
         }

@@ -4,7 +4,6 @@ import com.cozooo.dclanguage.DcArray
 import com.cozooo.dclanguage.DcDocuments
 import com.cozooo.dclanguage.DcObject
 import java.io.IOException
-import java.nio.charset.StandardCharsets
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.util.UUID
@@ -18,7 +17,7 @@ import kotlin.io.path.moveTo
 import kotlin.io.path.useDirectoryEntries
 
 object DlcResourceHistory {
-    @JvmStatic fun key(config: String, identifier: String?): String = UUID.nameUUIDFromBytes((config + "\u0000" + identifier).toByteArray(StandardCharsets.UTF_8)).toString()
+    @JvmStatic fun key(config: String, identifier: String?): String = UUID.nameUUIDFromBytes((config + "\u0000" + identifier).encodeToByteArray()).toString()
 
     @JvmStatic fun relativePath(path: Path): String = DlcPaths.gameDir().toAbsolutePath().normalize().relativize(path.toAbsolutePath().normalize()).toString().replace('\\', '/')
 

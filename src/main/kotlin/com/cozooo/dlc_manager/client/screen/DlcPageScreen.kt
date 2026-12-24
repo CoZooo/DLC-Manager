@@ -213,7 +213,7 @@ abstract class DlcPageScreen(
         val track = node(parent, "div", "progress-track")
         track.setAttribute("role", "progressbar"); track.setAttribute("aria-valuemin", "0"); track.setAttribute("aria-valuemax", "100")
         val fill = node(track, "div", "progress-fill")
-        bind(DlcUiProgress.binding(track, fill, value)::run)
+        bind(DlcUiProgress.updater(track, fill, value))
         return track
     }
 
@@ -229,7 +229,7 @@ abstract class DlcPageScreen(
                 val span = node(parent, "span", "rich-text")
                 val css = buildString {
                     append("display:inline;white-space:pre-wrap;")
-                    style.color?.let { append("color:").append(String.format(java.util.Locale.ROOT, "#%06x", it.value)).append(';') }
+                    style.color?.let { append(DlcUiText.colorStyle(it.value)) }
                     if (style.isBold) append("font-weight:700;")
                     if (style.isItalic) append("font-style:italic;")
                     if (style.isUnderlined) append("text-decoration:underline;")

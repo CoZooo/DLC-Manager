@@ -11,7 +11,6 @@ import me.modmuss50.mpp.platforms.curseforge.CurseforgeOptions
 import me.modmuss50.mpp.platforms.modrinth.ModrinthOptions
 import org.gradle.api.Project
 import org.gradle.api.artifacts.repositories.MavenArtifactRepository
-import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.FileCollection
 import org.gradle.api.provider.Provider
 import org.gradle.api.services.BuildService
@@ -26,11 +25,11 @@ import org.gradle.api.tasks.bundling.AbstractArchiveTask
 import org.gradle.api.tasks.bundling.Jar
 import org.gradle.api.tasks.testing.Test
 import org.gradle.process.CommandLineArgumentProvider
-import org.gradle.api.tasks.compile.JavaCompile
 import org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension
 import org.jetbrains.kotlin.gradle.dsl.KotlinVersion as KotlinApi
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 import org.gradle.language.jvm.tasks.ProcessResources
+import org.gradle.plugins.ide.idea.model.IdeaModel
 import java.io.File
 import java.io.IOException
 import java.net.URI
@@ -227,15 +226,6 @@ fun Project.optionalProp(name: String): String? =
 
 fun Project.booleanProp(name: String, fallback: Boolean = false): Boolean =
     optionalProp(name)?.toBoolean() ?: fallback
-
-fun Project.configureIdeSources(modelTask: String) {
-    tasks.matching { it.name == modelTask }.configureEach {
-        dependsOn(
-            gradle.includedBuild("dlcBootstrap").task(":prepareIdeSources"),
-            gradle.includedBuild("dlcDesktopManager").task(":syncSharedKotlin"),
-        )
-    }
-}
 
 fun String?.asPublishValue(): String? {
     val value = this?.trim()?.takeIf { it.isNotEmpty() } ?: return null
@@ -460,8 +450,6 @@ if (!rootProject.extensions.extraProperties.has("dlcRootBuildTasksConfigured")) 
     tasks.named("test") {
         dependsOn(gradle.includedBuild("dlcBootstrap").task(":test"))
     }
-
-    configureIdeSources("prepareKotlinBuildScriptModel")
 
     fun registerIncludedBuildTask(name: String, groupName: String, descriptionText: String, buildName: String, taskPath: String) {
         tasks.register(name) {
@@ -747,9 +735,6 @@ if (stoneNodes.contains(project.name)) {
         }
     }
 
-    tasks.withType<JavaCompile>().configureEach {
-        options.release.set(javaVersion)
-    }
     tasks.withType<KotlinCompile>().configureEach {
         compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.fromTarget(javaVersion.toString()))
         if (name == "compileKotlin" && (minecraftVersion == "1.21.1" || minecraftVersion == "26.1")) {
@@ -822,34 +807,28 @@ if (stoneNodes.contains(project.name)) {
 
     val stonecutterBuild = extensions.getByType<StonecutterBuildExtension>()
 
-    extensions.configure<KotlinJvmProjectExtension> {
-        sourceSets.named("main") {
-            kotlin.setSrcDirs(listOf(layout.projectDirectory.dir("src/main/kotlin")))
+    val kotlinSources = extensions.getByType<KotlinJvmProjectExtension>().sourceSets
+    val projectSources = extensions.getByType<SourceSetContainer>()
+    for ((sourceSet, compileTask) in mapOf("main" to "compileKotlin", "test" to "compileTestKotlin")) {
+        kotlinSources.named(sourceSet) {
+            kotlin.setSrcDirs(listOf(layout.projectDirectory.dir("src/$sourceSet/kotlin")))
+        }
+        stonecutterBuild.tasks.configureSource(projectSources.getByName(sourceSet))
+        val processed = stonecutterBuild.tasks.links.getByName(sourceSet).processed
+        tasks.named(compileTask) { dependsOn(processed) }
+    }
+
+    extensions.configure<IdeaModel> {
+        module {
+            sourceDirs = kotlinSources.getByName("main").kotlin.srcDirs
+            val generated = layout.buildDirectory.dir("generated").get().asFile
+            (sourceDirs + projectSources.getByName("test").allSource.srcDirs)
+                .filterTo(generatedSourceDirs) { it.startsWith(generated) }
         }
     }
 
-    val kotlinClasses = tasks.named<KotlinCompile>("compileKotlin").flatMap { it.destinationDirectory }
-    extensions.configure<SourceSetContainer> {
-        named("main") {
-            java.setSrcDirs(emptyList<File>())
-            (output.classesDirs as ConfigurableFileCollection).setFrom(kotlinClasses)
-            stonecutterBuild.tasks.configureSource(this)
-        }
-        named("test") {
-            stonecutterBuild.tasks.configureSource(this)
-        }
-    }
-
-    val mainSources = stonecutterBuild.tasks.links.getByName("main").processed
-    tasks.named("compileKotlin") {
-        dependsOn(mainSources)
-    }
-
-    configureIdeSources("ideaSyncTask")
-
-    tasks.named<JavaCompile>("compileJava") {
-        enabled = false
-        setDependsOn(emptyList<Any>())
+    tasks.matching { it.name == "ideaSyncTask" }.configureEach {
+        dependsOn(":prepareIdeSources")
     }
 
     val kffDependencyText = if (loaderName == "forge" || loaderName == "neoforge") {
@@ -959,6 +938,11 @@ if (stoneNodes.contains(project.name)) {
 
     configurations {
         maybeCreate("embedded")
+        if (loaderName == "fabric") {
+            named("testRuntimeClasspath") {
+                exclude(group = "org.jetbrains.kotlin", module = "kotlin-test-junit5")
+            }
+        }
         if (loaderName == "neoforge") {
             maybeCreate("kotlinForForgeModDiscovery")
             named("testRuntimeClasspath") {
@@ -1087,6 +1071,20 @@ if (stoneNodes.contains(project.name)) {
         addEmbedded(libs.commonmark)
         addEmbedded(libs.commonmark.strikethrough)
 
+        val httpLibraries = listOf(
+            "client-core", "client-okhttp", "events", "http", "io", "serialization",
+            "utils", "websocket-serialization", "websockets",
+        ).map { "io.ktor:ktor-$it-jvm:${prop("ktor_version")}" } + listOf(
+            "com.squareup.okhttp3:okhttp:${prop("okhttp_version")}",
+            "com.squareup.okio:okio-jvm:${prop("okio_version")}",
+            "org.jetbrains.kotlinx:kotlinx-coroutines-slf4j:${prop("kotlin_coroutines_version")}",
+        )
+        for (library in httpLibraries) {
+            add("implementation", library) { isTransitive = false }
+            add("include", library) { isTransitive = false }
+            if (loaderName != "fabric") add("forgeRuntimeLibrary", library) { isTransitive = false }
+        }
+
         if (loaderName == "forge" || loaderName == "neoforge") {
             "forgeRuntimeLibrary"(libs.dclanguage)
             add("forgeRuntimeLibrary", "com.cozooo.dlc_manager:dlc_fileops_helper:${prop("file_ops_helper_version")}")
@@ -1094,6 +1092,8 @@ if (stoneNodes.contains(project.name)) {
             "forgeRuntimeLibrary"(libs.commonmark.strikethrough)
         }
 
+        add("testImplementation", kotlin("test"))
+        add("testCompileOnly", kotlin("test-junit5"))
         add("testImplementation", "org.junit.jupiter:junit-jupiter:${rootProject.prop("junit_jupiter_version")}")
         add("testRuntimeOnly", "org.junit.jupiter:junit-jupiter-engine:${rootProject.prop("junit_jupiter_version")}")
         add("testRuntimeOnly", "org.junit.platform:junit-platform-launcher")

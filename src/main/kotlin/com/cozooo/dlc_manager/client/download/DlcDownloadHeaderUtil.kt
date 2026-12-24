@@ -3,8 +3,6 @@ package com.cozooo.dlc_manager.client.download
 import java.net.HttpURLConnection
 import java.net.URLDecoder
 import java.nio.charset.Charset
-import java.nio.charset.StandardCharsets
-import java.util.Locale
 
 object DlcDownloadHeaderUtil {
     @JvmStatic
@@ -20,7 +18,7 @@ object DlcDownloadHeaderUtil {
         if (disposition.isNullOrBlank()) {
             return null
         }
-        val lower = disposition.lowercase(Locale.ROOT)
+        val lower = disposition.lowercase()
         var idx = lower.indexOf("filename=")
         var isStar = false
         if (idx < 0) {
@@ -54,7 +52,7 @@ object DlcDownloadHeaderUtil {
         }
         val trimmed = value.trim()
         var data = trimmed
-        var charset: Charset = StandardCharsets.UTF_8
+        var charset: Charset = Charsets.UTF_8
         val first = trimmed.indexOf('\'')
         val second = if (first >= 0) trimmed.indexOf('\'', first + 1) else -1
         if (first > 0 && second > first) {

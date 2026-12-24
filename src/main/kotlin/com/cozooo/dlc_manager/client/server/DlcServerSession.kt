@@ -17,14 +17,9 @@ import com.cozooo.dlc_manager.platform.DlcPlatformServices
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import java.io.BufferedReader
-import java.io.BufferedWriter
 import java.io.IOException
-import java.io.InputStreamReader
-import java.io.OutputStreamWriter
 import java.net.InetSocketAddress
 import java.net.Socket
-import java.nio.charset.StandardCharsets
 import java.nio.file.Path
 import java.util.Base64
 import java.util.UUID
@@ -39,8 +34,8 @@ import kotlin.io.path.name
 import kotlin.io.path.outputStream
 
 class DlcServerSession private constructor(private val socket: Socket) : AutoCloseable {
-    private val reader = BufferedReader(InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8))
-    private val writer = BufferedWriter(OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8))
+    private val reader = socket.getInputStream().bufferedReader()
+    private val writer = socket.getOutputStream().bufferedWriter()
 
     @Throws(IOException::class)
     fun fetchList(): DlcServerInfo {

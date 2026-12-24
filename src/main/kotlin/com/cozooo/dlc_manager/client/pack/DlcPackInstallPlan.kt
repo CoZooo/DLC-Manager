@@ -2,7 +2,6 @@ package com.cozooo.dlc_manager.client.pack
 
 import java.io.IOException
 import java.nio.file.Path
-import java.util.Locale
 import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.isDirectory
 import kotlin.io.path.isRegularFile
@@ -76,7 +75,7 @@ class DlcPackInstallPlan private constructor(
                 }
             }
             val files = ArrayList(layered.values)
-            files.sortBy { it.relativePath.lowercase(Locale.ROOT) }
+            files.sortBy { it.relativePath.lowercase() }
             forbidden.sort()
             return DlcPackInstallPlan(files, forbidden)
         }
@@ -104,7 +103,7 @@ class DlcPackInstallPlan private constructor(
                     }
                 }
             }
-            files.sortBy { it.relativePath.lowercase(Locale.ROOT) }
+            files.sortBy { it.relativePath.lowercase() }
             return DlcPackInstallPlan(files, current.forbiddenPaths)
         }
 
@@ -115,7 +114,7 @@ class DlcPackInstallPlan private constructor(
 
         @JvmStatic
         fun isForbiddenPath(relativePath: String?, instanceRoot: Path?, dlcRoot: Path?): Boolean {
-            val normalized = DlcPackMeta.normalizeRelativePath(relativePath)?.lowercase(Locale.ROOT) ?: return true
+            val normalized = DlcPackMeta.normalizeRelativePath(relativePath)?.lowercase() ?: return true
             if (matchesForbiddenPathList(normalized, GAME_ROOT_FORBIDDEN_PATHS, null)) {
                 return true
             }
@@ -148,7 +147,7 @@ class DlcPackInstallPlan private constructor(
                 return null
             }
             val includeChildren = path.replace('\\', '/').trim().endsWith("/")
-            val normalized = DlcPackMeta.normalizeRelativePath(path)?.lowercase(Locale.ROOT) ?: return null
+            val normalized = DlcPackMeta.normalizeRelativePath(path)?.lowercase() ?: return null
             return if (includeChildren) "$normalized/" else normalized
         }
 
@@ -162,7 +161,7 @@ class DlcPackInstallPlan private constructor(
                 return null
             }
             return DlcPackMeta.normalizeRelativePath(normalizedInstance.relativize(normalizedDlc).toString())
-                ?.lowercase(Locale.ROOT)
+                ?.lowercase()
         }
 
         private fun normalizeRelative(path: Path): String? {
@@ -170,7 +169,7 @@ class DlcPackInstallPlan private constructor(
         }
 
         fun isMetadataFile(relative: String): Boolean {
-            val first = relative.substringBefore('/').lowercase(Locale.ROOT)
+            val first = relative.substringBefore('/').lowercase()
             return METADATA_DIR_NAMES.contains(first)
         }
 

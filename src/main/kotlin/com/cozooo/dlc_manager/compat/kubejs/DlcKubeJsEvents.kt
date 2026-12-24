@@ -7,23 +7,11 @@ import com.cozooo.dlc_manager.core.control.DlcControlModels.DlcItemView
 import com.cozooo.dlc_manager.platform.DlcPlatformServices
 import com.mojang.logging.LogUtils
 import dev.latvian.mods.kubejs.event.EventJS
-import dev.latvian.mods.kubejs.script.ScriptManager
 import dev.latvian.mods.kubejs.script.ScriptType
 import dev.latvian.mods.kubejs.server.ServerScriptManager
 
 object DlcKubeJsEvents {
     private val LOGGER = LogUtils.getLogger()
-    private val HANDLERS_METHOD by lazy {
-        dev.latvian.mods.kubejs.event.EventsJS::class.java.getMethod("handlers", String::class.java)
-    }
-    private val POST_TO_HANDLERS_METHOD by lazy {
-        dev.latvian.mods.kubejs.event.EventsJS::class.java.getMethod(
-            "postToHandlers",
-            String::class.java,
-            List::class.java,
-            EventJS::class.java,
-        )
-    }
     const val BEFORE_STATE_CHANGE = "dlc_manager.before_state_change"
     const val STATE_CHANGED = "dlc_manager.state_changed"
     const val BEFORE_APPLY = "dlc_manager.before_apply"
@@ -99,12 +87,9 @@ object DlcKubeJsEvents {
             return
         }
         try {
-            val manager: ScriptManager? = type.manager.get()
-            if (manager == null || manager.events == null) {
-                return
-            }
-            val handlers = HANDLERS_METHOD.invoke(manager.events, id) as? List<*> ?: return
-            POST_TO_HANDLERS_METHOD.invoke(manager.events, id, handlers, event)
+            val events = type.manager.get()?.events ?: return
+            @Suppress("INFERRED_INVISIBLE_RETURN_TYPE_WARNING")
+            events.postToHandlers(id, events.handlers(id), event)
         } catch (_: Throwable) {
         }
     }

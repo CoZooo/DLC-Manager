@@ -10,6 +10,22 @@ MPS 原生模型只定义通用 `.dc` 语法。DLC Manager 的业务字段维护
 
 `settings.gradle.kts` 将 Bootstrap 和桌面管理器作为独立构建纳入。DC Editor 提供独立的网页版和桌面版，也内嵌在桌面管理器中。
 
+## 在 IntelliJ IDEA 中开发
+
+用 IDEA 打开仓库根目录，以 Gradle 项目导入。启用 Kotlin 和 Gradle 插件，使用项目的 Gradle Wrapper，将构建和测试交给 Gradle。Gradle 使用 JDK 25 启动，各游戏版本的编译目标由工具链管理。
+
+在 **Kotlin Sources** 范围搜索手写源码。用 Stonecutter 切换活动节点后，重新加载 Gradle 项目。若生成的类型尚未显示，运行 **Prepare IDE Sources**，再重新加载。共享运行配置包括：
+
+| 运行配置 | 用途 |
+| --- | --- |
+| Compile Active Kotlin | 编译当前游戏节点的 Kotlin 源码 |
+| Test Active | 运行当前游戏节点的单元测试 |
+| Run Client / Run Server | 启动当前节点的客户端或服务端 |
+| Test | 运行全部游戏节点及 Bootstrap 测试 |
+| Desktop Manager Test | 运行桌面端测试 |
+
+新的共享测试写在 `src/test/kotlin`，使用 `kotlin.test` 和 JUnit 5。放在 `com.cozooo.dlc_manager.bootstrap` 或 `com.cozooo.dlc_bootstrap.launch` 包下的测试会同步到 Bootstrap，避免依赖仅游戏内可用的类型。
+
 ## DC 应用定义
 
 DLC 字段变更只修改 `src/main/resources/META-INF/dlc-manager/dlc-definition.json`，不需要重新生成 DC 语法。Bootstrap 和桌面管理器也打包同一文件。DC Editor 通过通用 TypeScript 分类／字段 API 注册整份定义。VS Code 在 `scripts/prepare-server.js` 中复制它，JetBrains 在 `processResources` 中复制它；两者都通过 `initializationOptions.definition` 传给通用服务。语言库默认 catalog 保持为空。
@@ -32,10 +48,11 @@ DLC 字段变更只修改 `src/main/resources/META-INF/dlc-manager/dlc-definitio
 ./gradlew check --parallel
 ```
 
-运行所有节点的主模组和 Bootstrap 测试：
+运行所有节点的主模组、Bootstrap 和桌面端检查。首次运行前请先安装 DC Editor 依赖：
 
 ```sh
-./gradlew test --parallel
+npm --prefix tools/dc-editor ci
+./gradlew check test desktopManagerTest --parallel
 ```
 
 也可以直接选择特定节点，例如：

@@ -12,7 +12,6 @@ import java.net.SocketTimeoutException
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
-import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.io.path.createDirectories
@@ -482,7 +481,7 @@ object DlcDownloadService {
                 total = len
             }
             val acceptRanges = head.getHeaderField("Accept-Ranges")
-            supportsRange = acceptRanges != null && acceptRanges.lowercase(Locale.ROOT).contains("bytes")
+            supportsRange = acceptRanges != null && acceptRanges.lowercase().contains("bytes")
         } catch (_: Exception) {
         } finally {
             closeQuietly(head)

@@ -286,7 +286,7 @@ abstract class DlcApricityScreen private constructor(
             Minecraft.getInstance().screen === this && document === linkedDocument
                 && document.isCurrentGeneration(generation) && input.isConnected
         }
-        val binding = DlcUiInputBinding(input::getValue, current, change)
+        val binding = DlcUiInputBinding.bind(input::getValue, current, change)
         input.addEventListener("input") {
             if (current()) Document.runWithContext(document) {
                 if (deferred) pendingInputs.add(input)

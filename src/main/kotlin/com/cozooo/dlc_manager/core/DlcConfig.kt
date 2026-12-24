@@ -8,7 +8,6 @@ import com.cozooo.dclanguage.DcValue
 import com.cozooo.dlc_manager.platform.DlcPlatformServices
 import java.io.IOException
 import java.nio.file.Path
-import java.util.Locale
 import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.createDirectories
 import kotlin.io.path.exists
@@ -331,7 +330,7 @@ object DlcConfig {
     @JvmStatic
     fun shouldPlaceTitleUpdateButtonLeftOfTitle(): Boolean {
         if (!isTitleUpdateAnchorAuto()) return false
-        return when (getTitleAnchor().trim().lowercase(Locale.ROOT)) {
+        return when (getTitleAnchor().trim().lowercase()) {
             "top_right", "right", "bottom_right" -> true
             else -> false
         }
@@ -341,7 +340,7 @@ object DlcConfig {
         if (anchor.isNullOrBlank() || anchor.equals("auto", ignoreCase = true)) {
             return intArrayOf(defaultX + offsetX, defaultY + offsetY)
         }
-        val normalized = anchor.trim().lowercase(Locale.ROOT).replace(' ', '_')
+        val normalized = anchor.trim().lowercase().replace(' ', '_')
         val xy = when (normalized) {
             "top_left", "topleft", "top-left" -> 0 to 0
             "top", "top_center", "topcenter" -> (screenWidth - width) / 2 to 0
@@ -415,8 +414,8 @@ object DlcConfig {
         if (value.isNullOrBlank()) {
             return DEFAULT_PACK_UPDATE_CHANNEL
         }
-        return when (value.trim().lowercase(Locale.ROOT)) {
-            "stable", "beta", "alpha", "nightly" -> value.trim().lowercase(Locale.ROOT)
+        return when (value.trim().lowercase()) {
+            "stable", "beta", "alpha", "nightly" -> value.trim().lowercase()
             else -> DEFAULT_PACK_UPDATE_CHANNEL
         }
     }
@@ -783,7 +782,7 @@ object DlcConfig {
 
     @JvmStatic
     fun normalizeDownloadMirrorMode(value: String?): String {
-        return when (value?.trim()?.lowercase(Locale.ROOT)?.replace('-', '_')) {
+        return when (value?.trim()?.lowercase()?.replace('-', '_')) {
             DOWNLOAD_MIRROR_OFFICIAL_ONLY -> DOWNLOAD_MIRROR_OFFICIAL_ONLY
             DOWNLOAD_MIRROR_MIRROR_ONLY -> DOWNLOAD_MIRROR_MIRROR_ONLY
             DOWNLOAD_MIRROR_OFFICIAL_FIRST -> DOWNLOAD_MIRROR_OFFICIAL_FIRST
@@ -847,7 +846,7 @@ object DlcConfig {
         if (value.isNullOrBlank()) {
             return DEFAULT_COMPLEMENT_MODE
         }
-        return when (value.trim().lowercase(Locale.ROOT).replace(' ', '_').replace('-', '_')) {
+        return when (value.trim().lowercase().replace(' ', '_').replace('-', '_')) {
             COMPLEMENT_MODE_SEPARATE -> COMPLEMENT_MODE_SEPARATE
             COMPLEMENT_MODE_INLINE -> COMPLEMENT_MODE_INLINE
             COMPLEMENT_MODE_UNIFIED -> COMPLEMENT_MODE_UNIFIED
@@ -859,7 +858,7 @@ object DlcConfig {
         if (value.isNullOrBlank()) {
             return DEFAULT_NOTICE_DISPLAY_MODE
         }
-        return when (value.trim().lowercase(Locale.ROOT).replace(' ', '_').replace('-', '_')) {
+        return when (value.trim().lowercase().replace(' ', '_').replace('-', '_')) {
             "manager", "managerbutton", "manager_button", "dlc_manager_button" -> "manager_button"
             "mainmenubutton", "main_menu_button", "title_button" -> "main_menu_button"
             "mainmenupanel", "main_menu_panel", "title_panel" -> "main_menu_panel"
@@ -1070,7 +1069,7 @@ object DlcConfig {
         if (path == null || !path.exists() || path.fileName == null) {
             return
         }
-        val lower = path.name.lowercase(Locale.ROOT)
+        val lower = path.name.lowercase()
         if (lower.endsWith(DlcDcFormatUtil.DC_EXTENSION)) {
             val obj = readRemoteDcObject(path) ?: return
             DlcDcFormatUtil.write(path, obj)

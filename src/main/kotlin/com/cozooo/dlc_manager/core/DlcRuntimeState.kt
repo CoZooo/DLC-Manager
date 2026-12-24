@@ -1,7 +1,5 @@
 package com.cozooo.dlc_manager.core
 
-import java.util.ArrayDeque
-
 object DlcRuntimeState {
     private val pendingRestart: MutableSet<String> = hashSetOf()
     private val pendingReload: MutableSet<String> = hashSetOf()
@@ -156,7 +154,7 @@ object DlcRuntimeState {
                     continue
                 }
                 if (itemsByIdentifier.containsKey(depName)) {
-                    dependentsByIdentifier.computeIfAbsent(depName) { ArrayList() }.add(item)
+                    dependentsByIdentifier.getOrPut(depName) { mutableListOf() }.add(item)
                 }
             }
         }
@@ -180,23 +178,19 @@ object DlcRuntimeState {
 
     @JvmStatic
     fun collectDependentsRecursive(item: DlcItem?): Set<DlcItem> {
-        val result = LinkedHashSet<DlcItem>()
+        val result = linkedSetOf<DlcItem>()
         if (item == null) {
             return result
         }
         val queue = ArrayDeque<DlcItem>()
-        queue.add(item)
-        while (!queue.isEmpty()) {
-            val current = queue.poll()
-            if (current == null || current.getIdentifier() == null) {
-                continue
-            }
-            if (!result.add(current)) {
-                continue
-            }
-            for (dependent in getDependents(current.getIdentifier())) {
+        queue.addLast(item)
+        while (queue.isNotEmpty()) {
+            val current = queue.removeFirst()
+            val identifier = current.getIdentifier() ?: continue
+            if (!result.add(current)) continue
+            for (dependent in getDependents(identifier)) {
                 if (!result.contains(dependent)) {
-                    queue.add(dependent)
+                    queue.addLast(dependent)
                 }
             }
         }
@@ -205,19 +199,16 @@ object DlcRuntimeState {
 
     @JvmStatic
     fun collectDependenciesRecursive(item: DlcItem?): Set<DlcItem> {
-        val result = LinkedHashSet<DlcItem>()
+        val result = linkedSetOf<DlcItem>()
         if (item == null) {
             return result
         }
         val queue = ArrayDeque<DlcItem>()
         val visited = HashSet<String>()
-        queue.add(item)
-        while (!queue.isEmpty()) {
-            val current = queue.poll()
-            val currentIdentifier = current?.getIdentifier()
-            if (currentIdentifier == null) {
-                continue
-            }
+        queue.addLast(item)
+        while (queue.isNotEmpty()) {
+            val current = queue.removeFirst()
+            val currentIdentifier = current.getIdentifier() ?: continue
             if (!visited.add(currentIdentifier)) {
                 continue
             }
@@ -231,7 +222,7 @@ object DlcRuntimeState {
                 }
                 val depItem = getItemByIdentifier(depName) ?: continue
                 if (result.add(depItem)) {
-                    queue.add(depItem)
+                    queue.addLast(depItem)
                 }
             }
         }
@@ -240,11 +231,11 @@ object DlcRuntimeState {
 
     @JvmStatic
     fun collectHiddenDependenciesToDisable(disabledItems: Collection<DlcItem>?): Set<DlcItem> {
-        val disabledSet = LinkedHashSet<DlcItem>()
+        val disabledSet = linkedSetOf<DlcItem>()
         if (disabledItems != null) {
             disabledSet.addAll(disabledItems)
         }
-        val candidates = LinkedHashSet<DlcItem>()
+        val candidates = linkedSetOf<DlcItem>()
         for (item in disabledSet) {
             for (dep in collectDependenciesRecursive(item)) {
                 if (dep.isHidden()) {
@@ -252,7 +243,7 @@ object DlcRuntimeState {
                 }
             }
         }
-        val toDisable = LinkedHashSet<DlcItem>()
+        val toDisable = linkedSetOf<DlcItem>()
         for (candidate in candidates) {
             var required = false
             for (dependent in getDependents(candidate.getIdentifier())) {
@@ -284,13 +275,13 @@ object DlcRuntimeState {
             val identifier = item.getIdentifier()
             if (identifier != null) {
                 targetIdentifiers.add(identifier)
-                queue.add(item)
+                queue.addLast(item)
             }
         }
         val seenLines = HashSet<String>()
         val processed = HashSet<String>()
-        while (!queue.isEmpty()) {
-            val item = queue.poll()
+        while (queue.isNotEmpty()) {
+            val item = queue.removeFirst()
             val identifier = item.getIdentifier()
             if (identifier == null) {
                 continue
@@ -320,7 +311,7 @@ object DlcRuntimeState {
                     }
                 }
                 if (depItem != null) {
-                    queue.add(depItem)
+                    queue.addLast(depItem)
                 }
             }
         }
@@ -333,7 +324,7 @@ object DlcRuntimeState {
         if (targets.isNullOrEmpty()) {
             return ConflictBatchResult(lines)
         }
-        val plannedById = LinkedHashMap<String, DlcItem>()
+        val plannedById = linkedMapOf<String, DlcItem>()
         val queue = ArrayDeque<DlcItem>()
         for (item in targets) {
             val identifier = item.getIdentifier()
@@ -341,12 +332,12 @@ object DlcRuntimeState {
                 continue
             }
             if (plannedById.putIfAbsent(identifier, item) == null) {
-                queue.add(item)
+                queue.addLast(item)
             }
         }
-        while (!queue.isEmpty()) {
-            val item = queue.poll()
-            val deps = item?.getDependencies()
+        while (queue.isNotEmpty()) {
+            val item = queue.removeFirst()
+            val deps = item.getDependencies()
             if (deps.isNullOrEmpty()) {
                 continue
             }
@@ -360,7 +351,7 @@ object DlcRuntimeState {
                     continue
                 }
                 if (plannedById.putIfAbsent(depIdentifier, depItem) == null) {
-                    queue.add(depItem)
+                    queue.addLast(depItem)
                 }
             }
         }
@@ -434,20 +425,17 @@ object DlcRuntimeState {
 
     @JvmStatic
     fun collectMissingDependencyIdentifiers(item: DlcItem?): Set<String> {
-        val missing = LinkedHashSet<String>()
+        val missing = linkedSetOf<String>()
         val identifier = item?.getIdentifier()
         if (identifier == null) {
             return missing
         }
         val queue = ArrayDeque<DlcItem>()
         val visited = HashSet<String>()
-        queue.add(item)
-        while (!queue.isEmpty()) {
-            val current = queue.poll()
-            val currentIdentifier = current?.getIdentifier()
-            if (currentIdentifier == null) {
-                continue
-            }
+        queue.addLast(item)
+        while (queue.isNotEmpty()) {
+            val current = queue.removeFirst()
+            val currentIdentifier = current.getIdentifier() ?: continue
             if (!visited.add(currentIdentifier)) {
                 continue
             }
@@ -466,7 +454,7 @@ object DlcRuntimeState {
                     }
                     missing.add(depName)
                 } else {
-                    queue.add(depItem)
+                    queue.addLast(depItem)
                 }
             }
         }

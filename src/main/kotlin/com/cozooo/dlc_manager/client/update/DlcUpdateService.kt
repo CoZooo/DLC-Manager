@@ -31,9 +31,7 @@ import com.cozooo.dlc_manager.platform.DlcPlatformServices
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
-import java.nio.charset.StandardCharsets
 import java.nio.file.FileVisitResult
-import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.BasicFileAttributes
 import kotlin.io.path.ExperimentalPathApi
@@ -46,7 +44,9 @@ import kotlin.io.path.isDirectory
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.moveTo
 import kotlin.io.path.name
+import kotlin.io.path.readAttributes
 import kotlin.io.path.readText
+import kotlin.io.path.setAttribute
 import kotlin.io.path.useDirectoryEntries
 import kotlin.io.path.visitFileTree
 import kotlin.io.path.walk
@@ -704,7 +704,7 @@ object DlcUpdateService {
     private data class ArchiveStamp(val key: Any?, val size: Long, val modified: java.nio.file.attribute.FileTime)
 
     private fun Path.snapshot(): ArchiveStamp? = try {
-        val attrs = Files.readAttributes(this, BasicFileAttributes::class.java)
+        val attrs = readAttributes<BasicFileAttributes>()
         ArchiveStamp(attrs.fileKey(), attrs.size(), attrs.lastModifiedTime())
     } catch (_: IOException) {
         null
@@ -2734,7 +2734,7 @@ object DlcUpdateService {
             return
         }
         try {
-            Files.setAttribute(path, "dos:readonly", false)
+            path.setAttribute("dos:readonly", false)
         } catch (ignored: Exception) {
         }
         try {

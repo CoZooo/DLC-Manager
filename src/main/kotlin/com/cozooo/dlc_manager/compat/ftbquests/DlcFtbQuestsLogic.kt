@@ -7,7 +7,6 @@ import com.cozooo.dlc_manager.core.control.DlcControlModels.DlcApplyOptions
 import com.cozooo.dlc_manager.core.control.DlcControlModels.DlcApplyReport
 import com.cozooo.dlc_manager.core.control.DlcControlService
 import com.cozooo.dlc_manager.platform.DlcPlatformServices
-import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -45,7 +44,7 @@ object DlcFtbQuestsLogic {
                 if (raw.isNullOrBlank()) {
                     return ACTIVE
                 }
-                val normalized = raw.trim().lowercase(Locale.ROOT)
+                val normalized = raw.trim().lowercase()
                 return values().firstOrNull { it.id == normalized } ?: ACTIVE
             }
         }
@@ -64,7 +63,7 @@ object DlcFtbQuestsLogic {
                 if (raw.isNullOrBlank()) {
                     return AUTO
                 }
-                val normalized = raw.trim().lowercase(Locale.ROOT)
+                val normalized = raw.trim().lowercase()
                 return values().firstOrNull { it.id == normalized } ?: AUTO
             }
         }
@@ -90,7 +89,7 @@ object DlcFtbQuestsLogic {
                 if (raw.isNullOrBlank()) {
                     return ENABLE
                 }
-                val normalized = raw.trim().lowercase(Locale.ROOT)
+                val normalized = raw.trim().lowercase()
                 return values().firstOrNull { it.id == normalized } ?: ENABLE
             }
         }
@@ -109,7 +108,7 @@ object DlcFtbQuestsLogic {
                 if (raw.isNullOrBlank()) {
                     return AUTO
                 }
-                val normalized = raw.trim().lowercase(Locale.ROOT)
+                val normalized = raw.trim().lowercase()
                 return values().firstOrNull { it.id == normalized } ?: AUTO
             }
         }
@@ -130,7 +129,7 @@ object DlcFtbQuestsLogic {
                 if (raw.isNullOrBlank()) {
                     return AUTO
                 }
-                val normalized = raw.trim().lowercase(Locale.ROOT)
+                val normalized = raw.trim().lowercase()
                 return values().firstOrNull { it.id == normalized } ?: AUTO
             }
         }
@@ -149,7 +148,7 @@ object DlcFtbQuestsLogic {
                 if (raw.isNullOrBlank()) {
                     return CLIENT
                 }
-                val normalized = raw.trim().lowercase(Locale.ROOT)
+                val normalized = raw.trim().lowercase()
                 return values().firstOrNull { it.id == normalized } ?: CLIENT
             }
         }
@@ -217,7 +216,7 @@ object DlcFtbQuestsLogic {
             if (knownPresetIds.contains(trimmed)) {
                 return trimmed
             }
-            return presetAliasToId[trimmed.lowercase(Locale.ROOT)]
+            return presetAliasToId[trimmed.lowercase()]
         }
 
         fun matches(targetType: TargetType?, target: String?, expectedState: ExpectedState?): Boolean {
@@ -605,14 +604,14 @@ object DlcFtbQuestsLogic {
         if (alias.isNullOrBlank() || presetId.isBlank()) {
             return
         }
-        targetMap.putIfAbsent(alias.trim().lowercase(Locale.ROOT), presetId)
+        targetMap.putIfAbsent(alias.trim().lowercase(), presetId)
     }
 
     private fun normalizeUuid(raw: String?): String {
         if (raw.isNullOrBlank()) {
             return ""
         }
-        return raw.replace("-", "").trim().lowercase(Locale.ROOT)
+        return raw.replace("-", "").trim().lowercase()
     }
 
     private fun immutableSet(values: Set<String>?): Set<String> = values?.toSet().orEmpty()

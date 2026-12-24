@@ -69,7 +69,7 @@ class DlcPlatformServicesProvider : DlcPlatformServices.Provider {
             return ""
         }
         return try {
-            Platform.getOptionalMod(modId).map { it.version }.orElse("")
+            Platform.getOptionalMod(modId).orElse(null)?.version.orEmpty()
         } catch (_: Throwable) {
             ""
         }
@@ -80,9 +80,8 @@ class DlcPlatformServicesProvider : DlcPlatformServices.Provider {
             return null
         }
         return try {
-            DlcDistributionPaths.originalModFile(modId, Platform.getOptionalMod(modId)
-                .flatMap { mod -> mod.filePaths.stream().findFirst() }
-                .orElse(null))
+            val file = Platform.getOptionalMod(modId).orElse(null)?.filePaths?.firstOrNull()
+            DlcDistributionPaths.originalModFile(modId, file)
         } catch (_: Throwable) {
             null
         }

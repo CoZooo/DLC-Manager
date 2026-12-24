@@ -1,6 +1,7 @@
 package com.cozooo.dlc_manager.platform
 
 import com.cozooo.dlc_manager.client.download.DlcDownloadService
+import com.cozooo.dlc_manager.client.download.DlcHttpClient
 import com.cozooo.dlc_manager.client.download.DlcSharedService
 import org.junit.jupiter.api.io.TempDir
 import java.io.IOException
@@ -10,11 +11,7 @@ import java.net.Proxy
 import java.net.ProxySelector
 import java.net.ServerSocket
 import java.net.URI
-import java.net.http.HttpClient
-import java.net.http.HttpRequest
-import java.net.http.HttpResponse
 import java.nio.file.Path
-import java.time.Duration
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import kotlin.io.path.readText
@@ -95,11 +92,13 @@ class LocalDownloadProxyTest {
             val original = ProxySelector.getDefault()
             try {
                 ProxySelector.setDefault(DownloadProxySelector(null) { settings })
-                val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build()
                 settings = DownloadProxySettings(DownloadProxyMode.CUSTOM, "127.0.0.1:${server.localPort}")
-                val request = HttpRequest.newBuilder(URI("https://api.modrinth.com/v2/version/test"))
-                    .timeout(Duration.ofSeconds(3)).build()
-                assertFailsWith<IOException> { client.send(request, HttpResponse.BodyHandlers.discarding()) }
+                assertFailsWith<IOException> {
+                    DlcHttpClient.request(
+                        "https://api.modrinth.com/v2/version/test", connectTimeoutMs = 3000,
+                        requestTimeoutMs = 3000, retryLimit = 0,
+                    )
+                }
                 val url = "http://edge.forgecdn.net/files/test.jar"
                 val file = DlcDownloadService.download(url, target, "test.jar", null, null)
                 assertEquals("jar", file.readText())

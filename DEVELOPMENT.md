@@ -10,6 +10,22 @@ Native MPS models define only the generic `.dc` syntax. DLC Manager owns its app
 
 `settings.gradle.kts` includes Bootstrap and DLC Desktop Manager as separate builds. DC Editor is available as a standalone web or desktop app and is also embedded in DLC Desktop Manager.
 
+## Working in IntelliJ IDEA
+
+Open the repository root as a Gradle project. Enable the Kotlin and Gradle plugins, use the Gradle Wrapper, and delegate builds and tests to Gradle. Gradle runs on JDK 25. Toolchains select the compilation target for each game version.
+
+Use the **Kotlin Sources** search scope to find handwritten sources. After switching the active node with Stonecutter, reload the Gradle project. If generated types are missing, run **Prepare IDE Sources** and reload. The shared run configurations include:
+
+| Configuration | Purpose |
+| --- | --- |
+| Compile Active Kotlin | Compile Kotlin for the active game node |
+| Test Active | Run unit tests for the active game node |
+| Run Client / Run Server | Launch the active client or server |
+| Test | Run the game and Bootstrap suites |
+| Desktop Manager Test | Run the desktop suite |
+
+Write new shared tests in `src/test/kotlin` using `kotlin.test` and JUnit 5. Tests in the `com.cozooo.dlc_manager.bootstrap` and `com.cozooo.dlc_bootstrap.launch` packages also run in the Bootstrap build, so keep them independent of game-only types.
+
 ## DC application definitions
 
 DLC field changes only edit `src/main/resources/META-INF/dlc-manager/dlc-definition.json`; they do not require regenerating the DC grammar. Bootstrap and DLC Desktop Manager package the same file. DC Editor registers the complete definition through the generic TypeScript category/field API. VS Code copies it during `scripts/prepare-server.js`, while the JetBrains client copies it during `processResources`; both send it as `initializationOptions.definition` to the generic server. The library default catalog remains empty.
@@ -32,10 +48,11 @@ Repository checks:
 ./gradlew check --parallel
 ```
 
-Run the main mod and Bootstrap tests across all nodes:
+Run the game, Bootstrap and desktop checks. Install the DC Editor dependencies before the first run:
 
 ```sh
-./gradlew test --parallel
+npm --prefix tools/dc-editor ci
+./gradlew check test desktopManagerTest --parallel
 ```
 
 A specific node can be selected directly, for example:

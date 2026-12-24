@@ -17,10 +17,10 @@ import org.gradle.api.tasks.Sync
 import org.gradle.api.tasks.TaskAction
 import org.gradle.process.CommandLineArgumentProvider
 import org.jetbrains.kotlin.gradle.dsl.KotlinVersion as KotlinApi
-import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 import java.util.Properties
 
 plugins {
+    idea
     java
     id("org.jetbrains.kotlin.jvm") apply false
     id("com.gradleup.shadow") version "8.3.11"
@@ -179,8 +179,7 @@ repositories {
 }
 
 java { toolchain.languageVersion.set(JavaLanguageVersion.of(21)) }
-sourceSets.main { java.setSrcDirs(emptyList<String>()) }
-tasks.withType<JavaCompile>().configureEach { options.release.set(17) }
+tasks.compileTestJava { options.release.set(17) }
 
 val sharedClasses = listOf(
     "bootstrap/DlcDistributionPaths",
@@ -190,6 +189,7 @@ val sharedClasses = listOf(
     "bootstrap/DlcStartupRequirements",
     "client/core/DlcZipUtil",
     "client/download/DlcCurseForgeClient",
+    "client/download/DlcHttpClient",
     "client/download/DlcDownloadCandidate",
     "client/download/DlcDownloadSource",
     "client/download/DlcDownloadHeaderUtil",
@@ -358,9 +358,7 @@ if (currentTarget == null) {
     }
 
     apply(plugin = "org.jetbrains.kotlin.jvm")
-    val kotlinClasses = tasks.named<KotlinCompile>("compileKotlin").flatMap { it.destinationDirectory }
     sourceSets.main {
-        (output.classesDirs as ConfigurableFileCollection).setFrom(kotlinClasses)
         compileClasspath += launcher.output
         runtimeClasspath += launcher.output
         resources.srcDir(isolated.rootProject.projectDirectory.dir("src/kotlinRuntime/resources"))
@@ -376,8 +374,12 @@ if (currentTarget == null) {
             compilerOptions.apiVersion.set(api.coerceAtLeast(KotlinApi.KOTLIN_2_2))
         }
         sourceSets.named("main") {
+            kotlin.setSrcDirs(listOf(layout.projectDirectory.dir("src/main/kotlin")))
             kotlin.srcDir(syncSharedMainSources)
             kotlin.exclude("com/cozooo/dlc_manager/client/server/**")
+        }
+        sourceSets.named("test") {
+            kotlin.setSrcDirs(listOf(layout.projectDirectory.dir("src/test/kotlin")))
         }
     }
     tasks.named("compileKotlin") {
@@ -402,19 +404,33 @@ if (currentTarget == null) {
         }
     }
 
+    val sharedTests = layout.buildDirectory.dir("generated/sources/sharedTest")
     val syncSharedTestSources = tasks.register<Sync>("syncSharedTestSources") {
-        from(managerRoot.resolve("src/test/java")) {
-            include("com/cozooo/dlc_manager/bootstrap/**")
-            include("com/cozooo/dlc_bootstrap/launch/**")
+        for (language in listOf("kotlin", "java")) {
+            from(managerRoot.resolve("src/test/$language")) {
+                include("com/cozooo/dlc_manager/bootstrap/**")
+                include("com/cozooo/dlc_bootstrap/launch/**")
+                into(language)
+            }
         }
-        into(layout.buildDirectory.dir("generated/sources/sharedTest/java"))
+        into(sharedTests)
     }
 
     sourceSets.test {
         compileClasspath += launcher.output
         runtimeClasspath += launcher.output + launcherJson
         stonecutter.tasks.configureSource(this)
-        java.srcDir(syncSharedTestSources)
+        java.srcDir(syncSharedTestSources.map { it.destinationDir.resolve("java") })
+    }
+    val kotlinSources = extensions.getByType<org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension>().sourceSets
+    kotlinSources.named("test") {
+        kotlin.srcDir(syncSharedTestSources.map { it.destinationDir.resolve("kotlin") })
+    }
+    stonecutter.tasks.configureSource(sourceSets.main.get())
+    idea.module {
+        sourceDirs = kotlinSources.getByName("main").kotlin.srcDirs + launcher.java.srcDirs
+        val generated = layout.buildDirectory.dir("generated").get().asFile
+        (sourceDirs + sourceSets.test.get().allSource.srcDirs).filterTo(generatedSourceDirs) { it.startsWith(generated) }
     }
 
     tasks.register("prepareIdeSources") {
@@ -430,6 +446,8 @@ if (currentTarget == null) {
         bootstrapLibraries("org.jetbrains.kotlin:kotlin-stdlib:$kotlinStdlibVersion") { isTransitive = false }
         implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:${managerProperties.getProperty("kotlin_coroutines_version")}")
         implementation("org.jetbrains.kotlinx:kotlinx-serialization-json-jvm:${managerProperties.getProperty("kotlin_serialization_version")}")
+        implementation("io.ktor:ktor-client-okhttp-jvm:${managerProperties.getProperty("ktor_version")}")
+        implementation("com.squareup.okhttp3:okhttp:${managerProperties.getProperty("okhttp_version")}")
         if (target.minecraft == "26.1") {
             bootstrapLibraries("org.jetbrains.kotlin:kotlin-reflect:$kotlinStdlibVersion") { isTransitive = false }
         }
@@ -439,6 +457,7 @@ if (currentTarget == null) {
         compileOnly(libs.modlauncher) { isTransitive = false }
         compileOnly(libs.securejarhandler) { isTransitive = false }
         testImplementation(libs.modlauncher) { isTransitive = false }
+        testImplementation(kotlin("test-junit5"))
         testImplementation("org.junit.jupiter:junit-jupiter:${managerProperties.getProperty("junit_jupiter_version")}")
         testRuntimeOnly("org.junit.platform:junit-platform-launcher")
         if (target.loader == "forge") {
@@ -497,6 +516,10 @@ if (currentTarget == null) {
         relocate("com.google.gson", "com.cozooo.dlc_bootstrap.internal.gson")
         relocate("kotlinx.coroutines", "com.cozooo.dlc_bootstrap.internal.coroutines")
         relocate("kotlinx.serialization", "com.cozooo.dlc_bootstrap.internal.serialization")
+        relocate("io.ktor", "com.cozooo.dlc_bootstrap.internal.ktor")
+        relocate("okhttp3", "com.cozooo.dlc_bootstrap.internal.okhttp3")
+        relocate("okio", "com.cozooo.dlc_bootstrap.internal.okio")
+        relocate("org.slf4j", "com.cozooo.dlc_bootstrap.internal.slf4j")
         exclude("META-INF/jarjar/**", "META-INF/versions/**", "META-INF/*.SF", "META-INF/*.RSA", "META-INF/*.DSA", "module-info.class", "org/jetbrains/annotations/**")
     }
     val launcherJar = tasks.register<ShadowJar>("launcherJar") {

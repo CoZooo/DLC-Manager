@@ -1,9 +1,11 @@
 package com.cozooo.dlc_manager.core
 
 import java.io.IOException
-import java.nio.file.Files
+import java.nio.file.FileVisitResult.CONTINUE
 import java.nio.file.Path
+import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.exists
+import kotlin.io.path.visitFileTree
 
 object DlcPathUtil {
     @JvmStatic
@@ -77,6 +79,7 @@ object DlcPathUtil {
         return Regex(regex).matches(normalizedFileName)
     }
 
+    @OptIn(ExperimentalPathApi::class)
     @JvmStatic
     fun findMatches(root: Path?, pattern: String?): List<Path> {
         if (root == null) {
@@ -91,21 +94,20 @@ object DlcPathUtil {
             val exact = normalizedRoot.resolve(normalizedPattern).normalize()
             return if (exact.startsWith(normalizedRoot) && exact.exists()) listOf(exact) else emptyList()
         }
-        val result = ArrayList<Path>()
-        try {
-            Files.walk(normalizedRoot, normalizedPattern.split('/').size).use { stream ->
-                stream.filter { it != normalizedRoot }.forEach { path ->
+        val depth = normalizedPattern.count { it == '/' } + 1
+        return try {
+            val result = mutableListOf<Path>()
+            normalizedRoot.visitFileTree(maxDepth = depth) {
+                onVisitFile { path, _ ->
                     val relative = normalizeRelative(normalizedRoot.relativize(path))
-                    if (relative != null && matches(normalizedPattern, relative)) {
-                        result.add(path)
-                    }
+                    if (relative != null && matches(normalizedPattern, relative)) result.add(path)
+                    CONTINUE
                 }
             }
+            result.sortedBy { normalizeRelative(normalizedRoot.relativize(it)) }
         } catch (_: IOException) {
-            return emptyList()
+            emptyList()
         }
-        result.sortBy { normalizeRelative(normalizedRoot.relativize(it)) }
-        return result.toList()
     }
 
     @JvmStatic

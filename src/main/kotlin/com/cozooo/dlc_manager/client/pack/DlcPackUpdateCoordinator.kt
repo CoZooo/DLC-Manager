@@ -7,7 +7,6 @@ import com.cozooo.dlc_manager.core.copyTreeTo
 import com.cozooo.dlc_manager.core.ensureParentDirectories
 import java.io.IOException
 import java.nio.file.Path
-import java.util.Locale
 import kotlin.io.path.copyTo
 import kotlin.io.path.exists
 import kotlin.io.path.isRegularFile
@@ -196,7 +195,7 @@ class DlcPackUpdateCoordinator(
     }
 
     private fun isPackRecordPath(relative: String): Boolean {
-        val normalized = relative.lowercase(Locale.ROOT)
+        val normalized = relative.lowercase()
         return normalized == "meta.dc" ||
             normalized.startsWith("metadata/") ||
             normalized.startsWith("cf_cache/")

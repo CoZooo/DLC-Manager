@@ -2,7 +2,6 @@ package com.cozooo.dlc_manager.client.pack
 
 import java.io.IOException
 import java.nio.file.Path
-import java.util.Locale
 import kotlin.io.path.exists
 import kotlin.io.path.isDirectory
 import kotlin.io.path.isRegularFile
@@ -135,7 +134,7 @@ class DlcPackPackage @JvmOverloads constructor(
             try {
                 root.useDirectoryEntries { entries ->
                     entries.filter { it.isDirectory() }
-                        .sortedBy { it.name.lowercase(Locale.ROOT) }
+                        .sortedBy { it.name.lowercase() }
                         .forEach { candidates.add(it) }
                 }
             } catch (_: IOException) {

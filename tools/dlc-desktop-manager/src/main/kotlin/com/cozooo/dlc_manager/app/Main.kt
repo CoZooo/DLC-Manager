@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.rememberWindowState
 import com.cozooo.dclanguage.DcDocuments
+import com.cozooo.dlc_manager.client.download.DlcHttpClient
 import com.cozooo.dlc_manager.core.DlcDcDefinition
 import com.cozooo.dlc_manager.i18n.I18n
 import com.cozooo.dlc_manager.i18n.ProvideI18n
@@ -71,6 +72,7 @@ import com.cozooo.dlc_manager.ui.overlays.ConfigOverlay
 import com.cozooo.dlc_manager.ui.overlays.ManagerSettingsOverlay
 import com.cozooo.dlc_manager.ui.overlays.NoticeOverlay
 import com.cozooo.dlc_manager.ui.overlays.RequiredInstallerOverlay
+import com.sun.net.httpserver.HttpServer
 import dev.nucleusframework.application.DecoratedWindow
 import dev.nucleusframework.application.nucleusApplication
 import dev.nucleusframework.core.runtime.Platform
@@ -82,6 +84,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.awt.datatransfer.StringSelection
+import java.net.InetSocketAddress
 import java.net.URI
 import java.nio.file.Path
 import kotlin.io.path.isDirectory
@@ -94,6 +97,7 @@ fun main(args: Array<String>) {
         check(I18n.translations("zh_cn").containsKey("dlc_manager.launcher.library"))
         check(AppController::class.java.getResource("/author-tools/dc-editor/index.html") != null)
         check(AppController::class.java.getResource(appIconPath) != null)
+        checkCatalogClient()
         println("DLC Desktop Manager self-test passed")
         return
     }
@@ -103,7 +107,29 @@ fun main(args: Array<String>) {
         val library = LauncherLibrary()
         val initial = runCatching { if (game == null) library.read() else library.selectGameInstance(game) }
         initial.getOrDefault(LauncherSnapshot()).applyAppearance()
-        runDesktop(args, library, initial, instance)
+        try {
+            runDesktop(args, library, initial, instance)
+        } finally {
+            DlcHttpClient.close()
+        }
+    }
+}
+
+private fun checkCatalogClient() {
+    val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    var attempts = 0
+    server.createContext("/catalog") { exchange ->
+        exchange.use { it.sendResponseHeaders(if (++attempts == 1) 503 else 204, -1) }
+    }
+    try {
+        server.start()
+        val response = DlcHttpClient.request(
+            "http://127.0.0.1:${server.address.port}/catalog", connectTimeoutMs = 3000, requestTimeoutMs = 5000,
+        )
+        check(response.statusCode == 204 && attempts == 2)
+    } finally {
+        server.stop(0)
+        DlcHttpClient.close()
     }
 }
 

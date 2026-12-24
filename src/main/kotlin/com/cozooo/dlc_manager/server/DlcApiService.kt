@@ -22,7 +22,6 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
-import java.util.Locale
 
 object DlcApiService {
     data class ApiResult(
@@ -71,7 +70,7 @@ object DlcApiService {
         val counts = buildJsonObject {
             for (type in DlcType.values()) {
                 val items = grouped[type].orEmpty()
-                put(type.name.lowercase(Locale.ROOT), items.size)
+                put(type.name.lowercase(), items.size)
                 total += items.size
                 enabled += items.count { it.isEnabled() }
             }
@@ -94,7 +93,7 @@ object DlcApiService {
             for (type in DlcType.values()) {
                 add(
                     buildJsonObject {
-                        put("type", type.name.lowercase(Locale.ROOT))
+                        put("type", type.name.lowercase())
                         putJsonArray("items") {
                             for (item in grouped[type].orEmpty()) {
                                 add(
@@ -102,7 +101,7 @@ object DlcApiService {
                                         put("id", item.getId().orEmpty())
                                         put("identifier", item.getIdentifier().orEmpty())
                                         put("name", item.getName().orEmpty())
-                                        put("type", item.getType()?.name?.lowercase(Locale.ROOT).orEmpty())
+                                        put("type", item.getType()?.name?.lowercase().orEmpty())
                                         put("enabled", item.isEnabled())
                                         put("baselineEnabled", DlcRuntimeState.getBaselineEnabled(item.getId()) == true)
                                         put("pending", DlcRuntimeState.isBaselineDifferent(item.getId(), item.isEnabled()))
@@ -143,7 +142,7 @@ object DlcApiService {
                             put("id", id)
                             put("identifier", item.getIdentifier().orEmpty())
                             put("name", resolveApiDisplayName(item))
-                            put("type", item.getType()?.name?.lowercase(Locale.ROOT).orEmpty())
+                            put("type", item.getType()?.name?.lowercase().orEmpty())
                             put("enabled", item.isEnabled())
                             put("baselineEnabled", DlcRuntimeState.getBaselineEnabled(id) == true)
                             put("pending", true)
@@ -321,7 +320,7 @@ object DlcApiService {
 
     fun applyDlc(request: JsonObject?): ApiResult {
         ensureEnabled()?.let { return it }
-        val normalizedMode = request?.stringOrNull("mode")?.lowercase(Locale.ROOT).orEmpty()
+        val normalizedMode = request?.stringOrNull("mode")?.lowercase().orEmpty()
         val (applyMode, responseMode) = when {
             normalizedMode.isBlank() || normalizedMode == "restart" -> DlcApplyMode.RESTART_ONLY to "restart"
             normalizedMode == "reload" -> DlcApplyMode.TRY_HOT_RELOAD to "reload"

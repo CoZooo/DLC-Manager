@@ -17,8 +17,6 @@ import java.io.IOException
 import kotlin.io.path.bufferedReader
 import kotlin.io.path.exists
 import java.nio.file.Path
-import java.util.Locale
-import java.util.regex.Pattern
 
 class DlcUpdateManifest {
     private val unknown = mutableListOf<String>()
@@ -119,7 +117,7 @@ class DlcUpdateManifest {
 
     companion object {
         private val GSON: Gson = GsonBuilder().create()
-        private val LAST_JSON_PAIR: Pattern = Pattern.compile("\".*?\"\\s*:\\s*\".*?\"")
+        private val LAST_JSON_PAIR = Regex("\".*?\"\\s*:\\s*\".*?\"")
 
         @JvmStatic
         @Suppress("DEPRECATION")
@@ -417,20 +415,8 @@ class DlcUpdateManifest {
             )
         }
 
-        private fun normalizeFind(find: String?): String? {
-            if (find == null) {
-                return null
-            }
-            val matcher = LAST_JSON_PAIR.matcher(find)
-            var last: String? = null
-            while (matcher.find()) {
-                last = matcher.group()
-            }
-            if (!last.isNullOrBlank()) {
-                return last.trim()
-            }
-            return find.trim()
-        }
+        private fun normalizeFind(find: String): String =
+            LAST_JSON_PAIR.findAll(find).lastOrNull()?.value ?: find.trim()
 
         private fun parseOverride(element: DcValue?): OverrideMode {
             if (element == null || element.isNull || !element.isScalar) {
@@ -440,7 +426,7 @@ class DlcUpdateManifest {
                 return if (element.value()) OverrideMode.TRUE else OverrideMode.FALSE
             }
             val raw = element.asString() ?: return OverrideMode.TRUE
-            return when (raw.trim().lowercase(Locale.ROOT)) {
+            return when (raw.trim().lowercase()) {
                 "all" -> OverrideMode.ALL
                 "none" -> OverrideMode.NONE
                 "false" -> OverrideMode.FALSE
@@ -516,7 +502,7 @@ class DlcUpdateManifest {
             if (value == null) {
                 return "universal"
             }
-            val normalized = value.trim().lowercase(Locale.ROOT)
+            val normalized = value.trim().lowercase()
             if (normalized == "client" || normalized == "server" || normalized == "universal") {
                 return normalized
             }

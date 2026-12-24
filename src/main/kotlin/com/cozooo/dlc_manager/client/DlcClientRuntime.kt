@@ -546,7 +546,7 @@ object DlcClientRuntime {
     }
 
     fun openUiPageFromCommand(page: String?): Boolean {
-        val normalized = page?.trim()?.lowercase(java.util.Locale.ROOT) ?: "manager"
+        val normalized = page?.trim()?.lowercase() ?: "manager"
         val minecraft = minecraftOrNull() ?: return false
         return when (normalized) {
             "", "manager", "main" -> {

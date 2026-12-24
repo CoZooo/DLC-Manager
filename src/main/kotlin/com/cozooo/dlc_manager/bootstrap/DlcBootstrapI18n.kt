@@ -15,10 +15,10 @@ object DlcBootstrapI18n {
 
     @JvmStatic
     fun text(key: String, vararg arguments: Any?): String {
-        val languageKey = "dlc_manager.bootstrap." + key.lowercase(Locale.ROOT)
+        val languageKey = "dlc_manager.bootstrap." + key.lowercase()
         val messages = if (languageCode() == "zh_cn") chinese else english
         val value = messages.stringOrNull(languageKey) ?: english.stringOrNull(languageKey) ?: languageKey
-        return String.format(Locale.ROOT, value, *arguments)
+        return value.format(Locale.ROOT, *arguments)
     }
 
     private fun load(language: String): JsonObject {

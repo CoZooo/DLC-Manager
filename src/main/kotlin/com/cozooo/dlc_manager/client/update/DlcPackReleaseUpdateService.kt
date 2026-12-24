@@ -30,7 +30,6 @@ import java.net.ConnectException
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URLEncoder
-import java.nio.charset.StandardCharsets
 import kotlin.io.path.isRegularFile
 
 object DlcPackReleaseUpdateService {
@@ -616,7 +615,7 @@ object DlcPackReleaseUpdateService {
 
     private fun urlEncode(value: String): String {
         return try {
-            URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20")
+            URLEncoder.encode(value, Charsets.UTF_8).replace("+", "%20")
         } catch (_: Exception) {
             value
         }
@@ -634,7 +633,7 @@ object DlcPackReleaseUpdateService {
         }
         val shifted = ByteArray(length)
         for (i in 0 until length) shifted[i] = decoded[(i + GITCODE_TOKEN_SHIFT) % length]
-        val token = String(shifted, StandardCharsets.UTF_8)
+        val token = shifted.decodeToString()
         gitcodeTokenCache = token
         return token
     }
@@ -653,7 +652,7 @@ object DlcPackReleaseUpdateService {
         }
         val shifted = ByteArray(length)
         for (i in 0 until length) shifted[i] = decoded[(i + CNB_TOKEN_SHIFT) % length]
-        return String(shifted, StandardCharsets.UTF_8)
+        return shifted.decodeToString()
     }
 
     private fun generateCnbTokenPart2(length: Int): ByteArray {

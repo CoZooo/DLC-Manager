@@ -9,7 +9,6 @@ import com.cozooo.dlc_manager.core.DlcPaths
 import com.cozooo.dlc_manager.core.DlcUserPaths
 import java.io.IOException
 import java.nio.file.Path
-import java.util.Locale
 import java.util.logging.Level
 import java.util.logging.Logger
 import kotlin.io.path.createDirectories
@@ -204,7 +203,7 @@ object DlcRemoteMarker {
     }
 
     private fun normalizeKey(key: String?): String? {
-        val normalized = key?.trim()?.lowercase(Locale.ROOT)
+        val normalized = key?.trim()?.lowercase()
         if (normalized.isNullOrBlank()) {
             return null
         }

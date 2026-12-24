@@ -53,9 +53,11 @@ build/
 **/run/
 **/runs/
 .idea/*
-!.idea/gradle.xml
 !.idea/vcs.xml
-!.idea/scopes/*
+!.idea/externalDependencies.xml
+!.idea/scopes/
+.idea/scopes/*
+!.idea/scopes/KotlinSources.xml
 output/
 /test/
 tools/editor/dc-quicklook/Derived/
@@ -78,7 +80,6 @@ debug.log
 
 docs/
 samples/
-.idea/gradle.xml
 
 # Local IDE state and release credentials
 **/xcuserdata/
@@ -97,3 +98,4 @@ samples/
 /RESOURCE_STORAGE.md
 
 /website/
+/legacy/

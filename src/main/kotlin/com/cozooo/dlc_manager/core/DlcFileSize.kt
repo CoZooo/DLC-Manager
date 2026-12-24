@@ -21,6 +21,6 @@ object DlcFileSize {
         var value = bytes.toDouble()
         var unit = 0
         while (value >= KIB && unit < units.size - 1) { value /= KIB; unit++ }
-        return String.format(Locale.ROOT, "%.1f %s", value, units[unit])
+        return "%.1f %s".format(Locale.ROOT, value, units[unit])
     }
 }

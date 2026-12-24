@@ -28,14 +28,13 @@ import com.cozooo.dlc_manager.core.ensureParentDirectories
 import com.cozooo.dlc_manager.core.listDirectoryEntriesOrEmpty
 import com.cozooo.dlc_manager.platform.DlcPlatformServices
 import java.io.IOException
-import java.nio.file.Files
 import java.nio.file.Path
-import java.util.Locale
 import kotlin.io.path.createDirectories
 import kotlin.io.path.deleteIfExists
 import kotlin.io.path.exists
 import kotlin.io.path.fileSize
 import kotlin.io.path.isRegularFile
+import kotlin.io.path.isSameFileAs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -896,7 +895,7 @@ object DlcServerDownloadService {
         if (entry == null || file == null) return false
         val config = entry.configPath ?: return false
         return try {
-            Files.isSameFile(config, file)
+            config.isSameFileAs(file)
         } catch (_: IOException) {
             false
         }
@@ -1011,7 +1010,7 @@ object DlcServerDownloadService {
 
     private fun mapHashAlgorithm(hashType: String?): String? {
         if (hashType == null) return null
-        return when (hashType.lowercase(Locale.ROOT)) {
+        return when (hashType.lowercase()) {
             "sha1", "sha-1" -> "SHA-1"
             "sha256", "sha-256" -> "SHA-256"
             "sha512", "sha-512" -> "SHA-512"

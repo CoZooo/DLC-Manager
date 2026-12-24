@@ -18,7 +18,6 @@ import com.cozooo.dlc_manager.platform.DlcPlatformServices
 import java.io.IOException
 import java.nio.file.Path
 import java.time.Instant
-import java.util.Locale
 import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.PathWalkOption
 import kotlin.io.path.copyTo
@@ -699,7 +698,7 @@ class DlcPackInstaller(
     }
 
     private fun isPackRecordPath(relative: String): Boolean {
-        val normalized = relative.lowercase(Locale.ROOT)
+        val normalized = relative.lowercase()
         return normalized == "meta.dc" ||
             normalized.startsWith("metadata/") ||
             normalized.startsWith("cf_cache/")

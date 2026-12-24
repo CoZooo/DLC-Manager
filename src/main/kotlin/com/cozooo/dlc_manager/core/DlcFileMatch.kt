@@ -3,7 +3,6 @@ package com.cozooo.dlc_manager.core
 import java.io.EOFException
 import java.io.IOException
 import java.nio.ByteBuffer
-import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
@@ -18,6 +17,9 @@ import kotlin.io.path.fileSize
 import kotlin.io.path.inputStream
 import kotlin.io.path.isDirectory
 import kotlin.io.path.isRegularFile
+import kotlin.io.path.isSymbolicLink
+import kotlin.io.path.listDirectoryEntries
+import kotlin.io.path.readAttributes
 import kotlin.io.path.walk
 
 object DlcFileMatch {
@@ -67,8 +69,8 @@ object DlcFileMatch {
         val attributes = attributes(path)
         val value = relative + "\u0000" + (if (attributes.isDirectory) "directory" else "file") + "\u0000" +
             attributes.size() + "\u0000" + attributes.lastModifiedTime() + "\u0000" + attributes.fileKey() + "\u0000"
-        digest.update(value.toByteArray(StandardCharsets.UTF_8))
-        if (attributes.isRegularFile) { digest.update(lightHash(path).toByteArray(StandardCharsets.US_ASCII)); unchanged(path, attributes) }
+        digest.update(value.encodeToByteArray())
+        if (attributes.isRegularFile) { digest.update(lightHash(path).toByteArray(Charsets.US_ASCII)); unchanged(path, attributes) }
     }
 
     @JvmStatic @Throws(IOException::class)
@@ -77,7 +79,7 @@ object DlcFileMatch {
         if (!before.isRegularFile) throw IOException("Not a regular resource: $path")
         if (before.size() <= LIGHT_LIMIT) return fullHash(path)
         val digest = MessageDigest.getInstance("SHA-256")
-        digest.update(ByteBuffer.allocate(java.lang.Long.BYTES).putLong(before.size()).array())
+        digest.update(ByteBuffer.allocate(Long.SIZE_BYTES).putLong(before.size()).array())
         Files.newByteChannel(path).use { channel ->
             val buffer = ByteBuffer.allocate(SAMPLE_BYTES)
             for (offset in longArrayOf(0, before.size() - buffer.capacity())) {
@@ -103,9 +105,9 @@ object DlcFileMatch {
             for (child in normalized.walk(PathWalkOption.INCLUDE_DIRECTORIES).sortedBy { normalized.relativize(it).toString() }) {
                 checkInterrupted()
                 val childAttributes = attributes(child)
-                digest.update((normalized.relativize(child).toString().replace('\\', '/') + "\u0000" + (if (childAttributes.isDirectory) "directory" else "file") + "\u0000").toByteArray(StandardCharsets.UTF_8))
+                digest.update((normalized.relativize(child).toString().replace('\\', '/') + "\u0000" + (if (childAttributes.isDirectory) "directory" else "file") + "\u0000").encodeToByteArray())
                 if (childAttributes.isRegularFile) {
-                    digest.update((childAttributes.size().toString() + "\u0000").toByteArray(StandardCharsets.UTF_8))
+                    digest.update((childAttributes.size().toString() + "\u0000").encodeToByteArray())
                     update(digest, child)
                 }
             }
@@ -144,7 +146,7 @@ object DlcFileMatch {
 
     private fun attributes(path: Path): BasicFileAttributes {
         checkInterrupted()
-        val attributes = Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+        val attributes = path.readAttributes<BasicFileAttributes>(LinkOption.NOFOLLOW_LINKS)
         if (!attributes.isRegularFile && !attributes.isDirectory) throw IOException("Not a regular resource or directory: $path")
         return attributes
     }
@@ -170,24 +172,18 @@ object DlcFileMatch {
 
     @JvmStatic @Throws(IOException::class)
     fun find(source: Path?, directory: Path?, mode: String?): Path? {
-        if (source == null || directory == null || !Files.isDirectory(directory)) return null
+        if (source == null || directory == null || !directory.isDirectory()) return null
         val named = directory.resolve(source.fileName)
         if (matches(source, named, mode)) return named
         if (mode(mode) == "name") return null
-        Files.list(directory).use { paths ->
-            for (path in paths.sorted().toList()) if (path != named && matches(source, path, mode)) return path
-        }
-        return null
-    }
-    @JvmStatic @Throws(IOException::class)
-    fun findByHash(expectedHash: String, directory: Path?): Path? {
-        if (directory == null || !Files.isDirectory(directory)) return null
-        Files.list(directory).use { paths ->
-            for (path in paths.sorted().toList()) {
-                if (!Files.isSymbolicLink(path) && (Files.isRegularFile(path) || Files.isDirectory(path)) && expectedHash == hash(path)) return path
-            }
-        }
-        return null
+        return directory.listDirectoryEntries().sorted().firstOrNull { it != named && matches(source, it, mode) }
     }
 
+    @JvmStatic @Throws(IOException::class)
+    fun findByHash(expectedHash: String, directory: Path?): Path? {
+        if (directory == null || !directory.isDirectory()) return null
+        return directory.listDirectoryEntries().sorted().firstOrNull { path ->
+            !path.isSymbolicLink() && (path.isRegularFile() || path.isDirectory()) && expectedHash == hash(path)
+        }
+    }
 }

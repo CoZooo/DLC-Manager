@@ -17,8 +17,6 @@ import com.cozooo.dclanguage.DcValue
 import com.cozooo.dlc_manager.platform.DlcPlatformServices
 import java.io.IOException
 import java.nio.file.Path
-import java.util.ArrayDeque
-import java.util.Locale
 import kotlin.io.path.deleteIfExists
 import kotlin.io.path.exists
 import kotlin.io.path.useDirectoryEntries
@@ -68,33 +66,17 @@ object DlcRequiredRuntime {
 
     @JvmStatic
     fun loadAllEntries(): List<DlcRequiredEntry> {
-        return loadAllEntriesInternal().filterNotNull()
-    }
-
-    private fun loadAllEntriesInternal(): List<DlcRequiredEntry?> {
-        val entries = ArrayList<DlcRequiredEntry?>(loadEntries())
-        val index = HashMap<String, DlcRequiredEntry>()
-        for (entry in entries) {
-            val id = entry?.getIdentifier()
-            if (!id.isNullOrBlank()) {
-                index.putIfAbsent(id, entry)
-            }
-        }
-        val queue = ArrayDeque(entries)
-        while (!queue.isEmpty()) {
-            val entry = queue.poll() ?: continue
+        val entries = loadEntries().toMutableList()
+        val seen = entries.mapNotNullTo(hashSetOf()) { it.getIdentifier().takeIf(String::isNotBlank) }
+        var next = 0
+        while (next < entries.size) {
+            val entry = entries[next++]
             for (dep in entry.getDependencies()) {
-                val id = dep.getIdentifier()
-                if (id.isNullOrBlank() || index.containsKey(id)) {
-                    continue
-                }
-                val depEntry = dep.getEntry()
-                if (depEntry != null) {
-                    depEntry.setIdentifier(id)
-                    index[id] = depEntry
-                    entries.add(depEntry)
-                    queue.add(depEntry)
-                }
+                val id = dep.getIdentifier()?.takeIf(String::isNotBlank) ?: continue
+                val depEntry = dep.getEntry() ?: continue
+                if (!seen.add(id)) continue
+                depEntry.setIdentifier(id)
+                entries.add(depEntry)
             }
         }
         return entries
@@ -121,7 +103,6 @@ object DlcRequiredRuntime {
         if (entries == null) {
             return dependents
         }
-        val index = HashMap(buildIndex(entries))
         for (entry in entries) {
             val id = entry.getIdentifier()
             if (id.isNullOrBlank()) {
@@ -132,11 +113,7 @@ object DlcRequiredRuntime {
                 if (depId.isNullOrBlank()) {
                     continue
                 }
-                val depEntry = dep.getEntry()
-                if (!index.containsKey(depId) && depEntry != null) {
-                    index[depId] = depEntry
-                }
-                dependents.computeIfAbsent(depId) { HashSet() }.add(id)
+                dependents.getOrPut(depId) { hashSetOf() }.add(id)
             }
         }
         return dependents
@@ -152,8 +129,8 @@ object DlcRequiredRuntime {
         val index = buildIndex(all)
         val queue = ArrayDeque(roots)
         val seen = HashSet<String>()
-        while (!queue.isEmpty()) {
-            val entry = queue.poll() ?: continue
+        while (queue.isNotEmpty()) {
+            val entry = queue.removeFirst()
             val id = entry.getIdentifier()
             if (id.isNullOrBlank() || !seen.add(id)) {
                 continue
@@ -165,12 +142,7 @@ object DlcRequiredRuntime {
                 if (depId.isNullOrBlank()) {
                     continue
                 }
-                val depEntry = index[depId]
-                if (depEntry != null) {
-                    queue.add(depEntry)
-                } else if (dep.getEntry() != null) {
-                    queue.add(dep.getEntry())
-                }
+                (index[depId] ?: dep.getEntry())?.let(queue::addLast)
             }
         }
         return result
@@ -178,10 +150,7 @@ object DlcRequiredRuntime {
 
     @JvmStatic
     fun hasMissingDownloads(): Boolean {
-        for (entry in loadAllEntriesInternal()) {
-            if (entry == null) {
-                continue
-            }
+        for (entry in loadAllEntries()) {
             var fileName = normalizeFileName(entry.requiredFileName)
             if (fileName == null) {
                 fileName = normalizeFileName(resolveFileNameLocal(entry))
@@ -207,10 +176,7 @@ object DlcRequiredRuntime {
 
     @JvmStatic
     fun hasMissingDownloadsForPrompt(): Boolean {
-        for (entry in loadAllEntriesInternal()) {
-            if (entry == null) {
-                continue
-            }
+        for (entry in loadAllEntries()) {
             var fileName = normalizeFileName(entry.requiredFileName)
             if (fileName == null) {
                 fileName = normalizeFileName(resolveFileNameLocal(entry))
@@ -236,10 +202,7 @@ object DlcRequiredRuntime {
 
     @JvmStatic
     fun hasMissingOrApply(): Boolean {
-        for (entry in loadAllEntriesInternal()) {
-            if (entry == null) {
-                continue
-            }
+        for (entry in loadAllEntries()) {
             var fileName = normalizeFileName(entry.requiredFileName)
             if (fileName == null) {
                 fileName = normalizeFileName(resolveFileNameLocal(entry))
@@ -263,10 +226,7 @@ object DlcRequiredRuntime {
     @JvmStatic
     fun collectMissingDownloads(): List<DlcRequiredEntry> {
         val missing = ArrayList<DlcRequiredEntry>()
-        for (entry in loadAllEntriesInternal()) {
-            if (entry == null) {
-                continue
-            }
+        for (entry in loadAllEntries()) {
             var fileName = normalizeFileName(entry.requiredFileName)
             if (fileName == null) {
                 fileName = normalizeFileName(resolveFileNameLocal(entry))
@@ -295,10 +255,7 @@ object DlcRequiredRuntime {
     @JvmStatic
     fun collectMissingDownloadsForPrompt(): List<DlcRequiredEntry> {
         val missing = ArrayList<DlcRequiredEntry>()
-        for (entry in loadAllEntriesInternal()) {
-            if (entry == null) {
-                continue
-            }
+        for (entry in loadAllEntries()) {
             var fileName = normalizeFileName(entry.requiredFileName)
             if (fileName == null) {
                 fileName = normalizeFileName(resolveFileNameLocal(entry))
@@ -327,10 +284,7 @@ object DlcRequiredRuntime {
     @JvmStatic
     fun collectMissingOrApply(): List<DlcRequiredEntry> {
         val list = ArrayList<DlcRequiredEntry>()
-        for (entry in loadAllEntriesInternal()) {
-            if (entry == null) {
-                continue
-            }
+        for (entry in loadAllEntries()) {
             var fileName = normalizeFileName(entry.requiredFileName)
             if (fileName == null) {
                 fileName = normalizeFileName(resolveFileNameLocal(entry))
@@ -590,6 +544,6 @@ object DlcRequiredRuntime {
         if (fileName == null) {
             return false
         }
-        return fileName.lowercase(Locale.ROOT).endsWith(".part")
+        return fileName.lowercase().endsWith(".part")
     }
 }

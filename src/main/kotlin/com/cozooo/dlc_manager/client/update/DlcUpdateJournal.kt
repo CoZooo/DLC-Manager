@@ -8,12 +8,12 @@ import com.cozooo.dclanguage.DcString
 import com.cozooo.dlc_manager.core.DlcDcFormatUtil
 import com.cozooo.dlc_manager.core.DlcPaths
 import java.io.IOException
-import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.PathWalkOption
+import kotlin.io.path.copyTo
 import kotlin.io.path.createDirectories
 import kotlin.io.path.deleteExisting
 import kotlin.io.path.exists
@@ -185,7 +185,7 @@ class DlcUpdateJournal private constructor(game: Path, directory: Path, private 
             if (source.isSymbolicLink()) throw IOException("Cannot back up symbolic link: $source")
             if (!source.isDirectory(LinkOption.NOFOLLOW_LINKS)) {
                 target.parent?.createDirectories()
-                Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES)
+                source.copyTo(target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES)
                 return
             }
             target.createDirectories()

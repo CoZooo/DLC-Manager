@@ -18,9 +18,15 @@ import java.io.RandomAccessFile
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
-import kotlin.io.path.*
-import java.util.*
+import java.util.Base64
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.Lock
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.io.path.*
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 
 class DlcSyncEndpoint(private val adapter: Adapter) : Peer, AutoCloseable {
     private data class ActiveItem(val key: String, val journal: Journal)
@@ -88,10 +94,14 @@ class DlcSyncEndpoint(private val adapter: Adapter) : Peer, AutoCloseable {
 
     @Volatile private var progress = JsonObject()
     private fun report(phase: String, resource: String, done: Long, total: Long) {
-        val value = JsonObject(); value.addProperty("phase", phase); value.addProperty("resource", resource)
-        value.addProperty("done", done); value.addProperty("total", total); progress = value
+        progress = JsonObject().apply {
+            addProperty("phase", phase)
+            addProperty("resource", resource)
+            addProperty("done", done)
+            addProperty("total", total)
+        }
     }
-    private var writeLock: java.util.concurrent.locks.ReentrantReadWriteLock.WriteLock? = null
+    private var writeLock: ReentrantReadWriteLock.WriteLock? = null
 
     override fun call(request: JsonObject): JsonObject {
         val result = JsonObject()
@@ -219,11 +229,12 @@ class DlcSyncEndpoint(private val adapter: Adapter) : Peer, AutoCloseable {
         catch (error: Exception) { release(); throw error }
     }
     private fun acquire(directory: Path) {
-        writeLock = LOCKS.computeIfAbsent(directory) { java.util.concurrent.locks.ReentrantReadWriteLock(true) }.writeLock()
-        val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(30)
-        while (writeLock?.tryLock(100, java.util.concurrent.TimeUnit.MILLISECONDS) != true) {
-            if (canceled || disconnected || System.nanoTime() > deadline) { writeLock = null; throw DlcSyncFailure("other_operation") }
+        val lock = lockFor(directory).writeLock()
+        val start = TimeSource.Monotonic.markNow()
+        while (!lock.tryLock(100, TimeUnit.MILLISECONDS)) {
+            if (canceled || disconnected || start.elapsedNow() > 30.seconds) throw DlcSyncFailure("other_operation")
         }
+        writeLock = lock
     }
     private fun exclusiveRecovery(operation: String?) {
         val directory = adapter.workDirectory().toAbsolutePath().normalize()
@@ -323,7 +334,7 @@ class DlcSyncEndpoint(private val adapter: Adapter) : Peer, AutoCloseable {
     private fun release() {
         operation?.let { OPERATIONS.remove(it, this) }
         OWNERS.remove(adapter.workDirectory().toAbsolutePath().normalize(), this); operation = null
-        if (writeLock != null && LOCKS[adapter.workDirectory().toAbsolutePath().normalize()]?.isWriteLockedByCurrentThread == true) writeLock?.unlock()
+        writeLock?.takeIf { it.isHeldByCurrentThread }?.unlock()
         writeLock = null
     }
     @Throws(IOException::class) override fun close() {
@@ -332,18 +343,19 @@ class DlcSyncEndpoint(private val adapter: Adapter) : Peer, AutoCloseable {
         catch (failure: IOException) { System.getLogger("DLC Sync").log(System.Logger.Level.ERROR, "DLC sync cleanup failed; recovery records retained", failure); throw failure }
         finally { validationScope.cancel(); release(); if (interrupted) Thread.currentThread().interrupt() }
     }
-    class OperationGuard internal constructor(private val lock: java.util.concurrent.locks.Lock) : AutoCloseable {
+    class OperationGuard internal constructor(private val lock: Lock) : AutoCloseable {
         override fun close() = lock.unlock()
     }
     fun disconnectCurrent() { disconnected = true }
     companion object {
         @JvmField val JSON = Gson()
-        private val LOCKS = ConcurrentHashMap<Path, java.util.concurrent.locks.ReentrantReadWriteLock>()
+        private val LOCKS = ConcurrentHashMap<Path, ReentrantReadWriteLock>()
         private val OWNERS = ConcurrentHashMap<Path, DlcSyncEndpoint>()
         private val OPERATIONS = ConcurrentHashMap<String, DlcSyncEndpoint>()
+        private fun lockFor(key: Path) = LOCKS.computeIfAbsent(key) { ReentrantReadWriteLock(true) }
         @JvmStatic @Throws(IOException::class) fun guard(directory: Path): OperationGuard {
             val key = directory.toAbsolutePath().normalize()
-            val lock = LOCKS.computeIfAbsent(key) { java.util.concurrent.locks.ReentrantReadWriteLock(true) }.readLock()
+            val lock = lockFor(key).readLock()
             if (busy(key) || !lock.tryLock()) throw DlcSyncFailure("busy")
             if (busy(key)) { lock.unlock(); throw DlcSyncFailure("busy") }
             return OperationGuard(lock)

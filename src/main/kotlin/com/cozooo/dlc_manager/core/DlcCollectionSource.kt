@@ -16,7 +16,6 @@ import com.cozooo.dlc_manager.client.pack.DlcPackPackage
 import java.io.IOException
 import java.nio.file.Path
 import java.security.MessageDigest
-import java.util.Locale
 import kotlin.io.path.createDirectories
 import kotlin.io.path.fileSize
 import kotlin.io.path.getLastModifiedTime
@@ -195,7 +194,7 @@ object DlcCollectionSource {
     private fun inspectMetadata(source: Path, dlcRoot: Path): CollectionInfo {
         val parent = source.parent ?: dlcRoot
         val emptyRoot = dlcRoot.resolve("tmp/collection").resolve("standalone-empty").resolve(cacheKey(source))
-        val name = source.fileName.toString().lowercase(Locale.ROOT)
+        val name = source.fileName.toString().lowercase()
         if (name == "modrinth.index.json") {
             val pack = DlcPackPackage(parent, DlcPackPackage.Format.MODRINTH, emptyRoot, emptyRoot, parent, source, null, source, emptyList(), syntheticMetadata(), DlcPackModrinthManifest.read(source))
             return CollectionInfo(pack, dlcRoot.resolve("tmp/collection").resolve(cacheKey(source)))
@@ -213,9 +212,9 @@ object DlcCollectionSource {
                 return candidate
             }
             val recognized = try {
-                candidate.useDirectoryEntries { entries -> entries.filter { it.isDirectory() }.map { it.name.lowercase(Locale.ROOT) }.filter(GAME_ROOT_DIRECTORIES::contains).distinct().count() }
+                candidate.useDirectoryEntries { entries -> entries.filter { it.isDirectory() }.map { it.name.lowercase() }.filter(GAME_ROOT_DIRECTORIES::contains).distinct().count() }
             } catch (_: IOException) { 0 }
-            val namedGameRoot = GAME_ROOT_DIRECTORIES.contains(candidate.fileName.toString().lowercase(Locale.ROOT))
+            val namedGameRoot = GAME_ROOT_DIRECTORIES.contains(candidate.fileName.toString().lowercase())
             if (!namedGameRoot && recognized >= 1) return candidate
             if (recognized >= 2) return candidate
         }
@@ -236,12 +235,12 @@ object DlcCollectionSource {
     }
 
     private fun isArchive(path: Path): Boolean {
-        val name = path.fileName?.toString()?.lowercase(Locale.ROOT) ?: return false
+        val name = path.fileName?.toString()?.lowercase() ?: return false
         return name.endsWith(".zip") || name.endsWith(".mrpack")
     }
 
     private fun isManifestFile(path: Path): Boolean {
-        val name = path.fileName?.toString()?.lowercase(Locale.ROOT) ?: return false
+        val name = path.fileName?.toString()?.lowercase() ?: return false
         return name == "manifest.json" || name == "modrinth.index.json"
     }
 

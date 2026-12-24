@@ -2,16 +2,17 @@ package com.cozooo.dlc_manager.client.screen
 
 import com.cozooo.dlc_manager.client.core.DlcTextFormatter
 import com.sighs.apricityui.init.Element
-import java.util.Locale
 
 internal object DlcUiText {
     data class Run(val text: String, val css: String)
+
+    fun colorStyle(rgb: Int): String = "color:#" + rgb.toUInt().toString(16).padStart(6, '0') + ";"
 
     @JvmStatic
     fun runs(value: String?): List<Run> = DlcTextFormatter.parse(value).siblings.map { part ->
         val style = part.style
         val css = buildString {
-            style.color?.let { append("color:").append(String.format(Locale.ROOT, "#%06x", it.value)).append(';') }
+            style.color?.let { append(colorStyle(it.value)) }
             if (style.isBold) append("font-weight:700;")
             if (style.isItalic) append("font-style:italic;")
             if (style.isUnderlined || style.isStrikethrough) {

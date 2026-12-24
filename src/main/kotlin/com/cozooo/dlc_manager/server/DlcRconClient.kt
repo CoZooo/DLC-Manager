@@ -8,7 +8,6 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.nio.charset.StandardCharsets
 
 class DlcRconClient private constructor(host: String, port: Int, timeoutMs: Int) : Closeable {
     private val socket = Socket()
@@ -43,7 +42,7 @@ class DlcRconClient private constructor(host: String, port: Int, timeoutMs: Int)
     @Throws(IOException::class)
     private fun send(type: Int, payload: String?): Int {
         val id = requestId++
-        val payloadBytes = payload?.toByteArray(StandardCharsets.UTF_8) ?: ByteArray(0)
+        val payloadBytes = payload?.encodeToByteArray() ?: ByteArray(0)
         val length = 4 + 4 + payloadBytes.size + 2
         val buffer = ByteBuffer.allocate(4 + length).order(ByteOrder.LITTLE_ENDIAN)
         buffer.putInt(length)
@@ -78,7 +77,7 @@ class DlcRconClient private constructor(host: String, port: Int, timeoutMs: Int)
         }
         val payloadBytes = ByteArray(payloadLength)
         buffer.get(payloadBytes)
-        val payload = String(payloadBytes, StandardCharsets.UTF_8)
+        val payload = payloadBytes.decodeToString()
         return RconResponse(id, type, payload)
     }
 

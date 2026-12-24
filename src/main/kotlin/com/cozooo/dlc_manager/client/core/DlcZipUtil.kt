@@ -3,7 +3,6 @@ package com.cozooo.dlc_manager.client.core
 import com.cozooo.dlc_manager.core.deleteTreeQuietly
 import com.cozooo.dlc_manager.core.ensureParentDirectories
 import java.io.IOException
-import java.nio.charset.StandardCharsets
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Path
 import java.util.function.Predicate
@@ -53,7 +52,7 @@ object DlcZipUtil {
         }
         val normalizedRoot = targetRoot.toAbsolutePath().normalize()
         normalizedRoot.createDirectories()
-        ZipFile(zipPath.toFile(), StandardCharsets.UTF_8).use { zip ->
+        ZipFile(zipPath.toFile(), Charsets.UTF_8).use { zip ->
             val entries = zip.entries().asSequence().filter { include.test(it.name.replace('\\', '/')) }.sortedBy { it.name }.toList()
             for (entry in entries) {
                 extractEntry(zip, entry, normalizedRoot)
