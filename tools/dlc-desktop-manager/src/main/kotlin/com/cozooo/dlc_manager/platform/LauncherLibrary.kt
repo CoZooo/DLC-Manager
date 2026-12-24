@@ -1,24 +1,26 @@
 package com.cozooo.dlc_manager.platform
 
-import com.cozooo.dlc_manager.core.DlcDcConfigIO
+import com.cozooo.dclanguage.DcArray
+import com.cozooo.dclanguage.DcDocument
 import com.cozooo.dlc_manager.core.DlcDcFormatUtil
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.jsonObject
 import java.io.File
 import java.net.URI
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
-import java.nio.file.NoSuchFileException
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption.ATOMIC_MOVE
-import java.nio.file.StandardCopyOption.REPLACE_EXISTING
-import java.security.MessageDigest
-import java.util.HexFormat
-import java.util.Locale
+
+class NoGameInstancesException : IllegalArgumentException()
+class LauncherLibraryFullException(val limit: Int) : IllegalArgumentException()
+
+internal data class LauncherImport(
+    val snapshot: LauncherSnapshot,
+    val instances: List<Path>,
+    val isContainer: Boolean,
+)
 
 data class LauncherPack(
     val path: Path,
@@ -28,7 +30,6 @@ data class LauncherPack(
     val icon: Path? = null,
     val background: Path? = null,
     val wikiUrl: String = "",
-    val starfall: Boolean = false,
 )
 
 data class LauncherSnapshot(
@@ -37,195 +38,189 @@ data class LauncherSnapshot(
     val theme: String = "dark",
     val themeStyle: String = "classic",
     val backdropMode: String = "auto",
-    val language: String? = null,
-    val proxyEnabled: Boolean = false,
-    val proxyAddress: String = "",
     val authorShortcutEnabled: Boolean = false,
-    val authorShortcutShowLabel: Boolean = true,
     val originalLayout: Boolean = false,
     val originalTheme: String = "light",
+    val disabledPlugins: Set<String> = emptySet(),
 ) {
     val activeTheme: String get() = if (originalLayout) originalTheme else theme
 }
 
-class LauncherLibrary(settingsFile: Path = defaultFile()) {
-    private val file = settingsFile.toAbsolutePath().normalize()
+class LauncherLibrary internal constructor(private val config: DesktopConfig) {
+    constructor() : this(DesktopConfig())
 
-    @Synchronized
-    fun read(): LauncherSnapshot = snapshot(load())
+    fun read(): LauncherSnapshot = snapshot(config.read())
 
-    @Synchronized
-    fun select(path: Path): LauncherSnapshot {
+    private fun readPack(directory: Path): LauncherPack {
+        val pack = LauncherPack(directory, defaultName(directory), false)
+        if (!isGameDirectory(directory)) return pack
+        return runCatching { inspect(pack.copy(available = true), directory.toRealPath()) }.getOrDefault(pack)
+    }
+
+    internal fun refreshSelected(snapshot: LauncherSnapshot): LauncherSnapshot {
+        val selected = snapshot.selected ?: return snapshot
+        val updated = readPack(selected.path)
+        return snapshot.copy(packs = snapshot.packs.map { if (it.path == selected.path) updated else it }, selected = updated)
+    }
+
+    private fun snapshot(document: DcDocument): LauncherSnapshot {
+        val entries = document.directories().map(::readPack)
+        val selected = document.selectedDirectory()
+        return LauncherSnapshot(
+            packs = entries,
+            selected = entries.firstOrNull { it.path == selected }
+                ?: entries.firstOrNull { it.available } ?: entries.firstOrNull(),
+            theme = document.getString("appearance", "launcherTheme") ?: "dark",
+            themeStyle = document.getString("appearance", "style") ?: "classic",
+            backdropMode = document.getString("appearance", "background") ?: "auto",
+            authorShortcutEnabled = document.get("general", "authorShortcut")?.asBoolean() ?: false,
+            originalLayout = document.getString("appearance", "layout") == "original",
+            originalTheme = document.getString("appearance", "originalTheme") ?: "light",
+            disabledPlugins = document.disabledPlugins(),
+        )
+    }
+
+    fun select(path: Path): LauncherSnapshot = select(path, discoverSiblings = false)
+
+    fun selectGameInstance(path: Path): LauncherSnapshot = select(path, discoverSiblings = true)
+
+    internal fun importDirectory(path: Path): LauncherImport {
+        val root = checkedPath(path.normalize())
+        fun single(game: Path) = LauncherImport(select(game), listOf(game), isContainer = false)
+        if (isGameDirectory(root)) return single(root)
+        if (root.parent == null || !Files.isDirectory(root, NOFOLLOW_LINKS)) throw NoGameInstancesException()
+        if (root.isPrismInstance()) root.instanceDirectory()?.let { return single(it) }
+        val instances = root.discoverInstances(MAX_PACKS + 1)
+        if (instances.isEmpty()) throw NoGameInstancesException()
+        return LauncherImport(addInstances(instances, preserveSelection = true), instances, isContainer = true)
+    }
+
+    private fun select(path: Path, discoverSiblings: Boolean): LauncherSnapshot {
         val directory = checkedPath(path.normalize())
         require(isGameDirectory(directory))
-        val settings = load()
-        val paths = directories(settings)
-        val key = packId(directory)
-        if (paths[key] == null) {
-            require(paths.size < MAX_PACKS)
-            paths[key] = directory
-        } else if (settings.string("selectedId") == key) {
-            return snapshot(settings)
-        }
-        return savePacks(settings, paths.values, key)
+        val neighbors = if (discoverSiblings) directory.launcherNeighbors() else emptyList()
+        return addInstances(listOf(directory), neighbors = neighbors)
     }
 
-    @Synchronized
-    fun remove(path: Path): LauncherSnapshot {
-        val settings = load()
-        val paths = directories(settings)
-        val key = packId(path.normalize())
-        require(paths.remove(key) != null)
-        val next = settings.string("selectedId")?.takeIf(paths::containsKey)
-            ?: paths.entries.firstOrNull { isGameDirectory(it.value) }?.key
-            ?: paths.keys.firstOrNull()
-        val updated = settings.toMutableMap()
-        for (field in listOf("wikiOverrides", "noticeAck")) {
-            val entries = settings[field] as? JsonObject ?: continue
-            updated[field] = JsonObject(entries - key)
-        }
-        return savePacks(JsonObject(updated), paths.values, next)
+    private fun addInstances(
+        instances: List<Path>,
+        preserveSelection: Boolean = false,
+        neighbors: List<Path> = emptyList(),
+    ): LauncherSnapshot {
+        return snapshot(config.update {
+            val paths = directories()
+            val selected = selectedDirectory()
+            val next = selected?.takeIf { preserveSelection && it in paths && isGameDirectory(it) }
+                ?: instances.first()
+            val previousSize = paths.size
+            paths.addAll(instances)
+            if (paths.size > MAX_PACKS) throw LauncherLibraryFullException(MAX_PACKS)
+            for (neighbor in neighbors) {
+                if (paths.size >= MAX_PACKS - 16) break
+                paths.add(neighbor)
+            }
+            if (previousSize != paths.size) {
+                set("library", "directories", DcArray.ofStrings(paths.map(Path::toString)))
+            }
+            if (next != selected) set("library", "selected", next.toString())
+        })
     }
 
-    @Synchronized
-    fun setWiki(path: Path, url: String): LauncherSnapshot {
-        val settings = load()
-        val key = packId(path.normalize())
-        require(key in directories(settings))
-        val overrides = (settings["wikiOverrides"]?.jsonObject ?: emptyMap()).toMutableMap()
-        if (url.isBlank()) overrides.remove(key) else overrides[key] = JsonPrimitive(requireNotNull(webUrl(url)))
-        val updated = JsonObject(settings + ("wikiOverrides" to JsonObject(overrides)))
-        save(updated)
-        return snapshot(updated)
-    }
+    fun remove(path: Path): LauncherSnapshot = snapshot(config.update {
+        val paths = directories()
+        require(paths.remove(path.normalize()))
+        val next = selectedDirectory()?.takeIf { it in paths }
+            ?: paths.firstOrNull(::isGameDirectory) ?: paths.firstOrNull()
+        set("library", "directories", DcArray.ofStrings(paths.map(Path::toString)))
+        if (next == null) remove("library", "selected") else set("library", "selected", next.toString())
+    })
 
-    @Synchronized
     fun setOriginalLayout(enabled: Boolean) {
-        save(JsonObject(load() + ("originalLayout" to JsonPrimitive(enabled))))
+        config.update { set("appearance", "layout", if (enabled) "original" else "launcher") }
     }
 
-    @Synchronized
     fun setAppearance(theme: String, themeStyle: String, backdropMode: String, originalLayout: Boolean = false) {
-        require(theme in themes && themeStyle in styles && backdropMode in backdrops)
-        val themeKey = if (originalLayout) "originalTheme" else "theme"
-        save(JsonObject(load() + mapOf(
-            themeKey to JsonPrimitive(theme),
-            "themeStyle" to JsonPrimitive(themeStyle),
-            "backdropMode" to JsonPrimitive(backdropMode),
-        )))
-    }
-
-    @Synchronized
-    fun setAuthorShortcut(enabled: Boolean, showLabel: Boolean) {
-        save(JsonObject(load() + mapOf(
-            "authorShortcutEnabled" to JsonPrimitive(enabled),
-            "authorShortcutShowLabel" to JsonPrimitive(showLabel),
-        )))
-    }
-
-    private fun savePacks(settings: JsonObject, paths: Collection<Path>, selectedId: String?): LauncherSnapshot {
-        val updated = JsonObject(settings + mapOf(
-            "paths" to JsonArray(paths.map { JsonPrimitive(it.toString()) }),
-            "selectedId" to JsonPrimitive(selectedId),
-        ))
-        save(updated)
-        return snapshot(updated)
-    }
-
-    private fun load(): JsonObject {
-        val text = try {
-            Files.readString(file).removePrefix("\uFEFF")
-        } catch (_: NoSuchFileException) {
-            return JsonObject(mapOf("paths" to JsonArray(emptyList())))
-        }
-        val settings = json.parseToJsonElement(text).jsonObject
-        require(settings["paths"] is JsonArray)
-        return settings
-    }
-
-    private fun save(settings: JsonObject) {
-        Files.createDirectories(file.parent)
-        val temp = Files.createTempFile(file.parent, "launcher-", ".tmp")
-        try {
-            Files.writeString(temp, json.encodeToString(JsonObject.serializer(), settings) + "\n")
-            Files.move(temp, file, ATOMIC_MOVE, REPLACE_EXISTING)
-        } finally {
-            Files.deleteIfExists(temp)
+        config.update {
+            set("appearance", if (originalLayout) "originalTheme" else "launcherTheme", theme)
+            set("appearance", "style", themeStyle)
+            set("appearance", "background", backdropMode)
         }
     }
 
-    private fun directories(settings: JsonObject): MutableMap<String, Path> {
-        val paths = settings["paths"] as JsonArray
-        require(paths.size <= MAX_PACKS)
-        val unique = linkedMapOf<String, Path>()
-        for (entry in paths) {
-            require(entry is JsonPrimitive && entry.isString)
-            val path = checkedPath(Path.of(entry.content.trim().removeSurrounding("\"")).normalize())
-            unique.putIfAbsent(packId(path), path)
-        }
-        return unique
+    fun setAuthorShortcut(enabled: Boolean) {
+        config.update { set("general", "authorShortcut", enabled) }
     }
 
-    private fun snapshot(settings: JsonObject): LauncherSnapshot {
-        val overrides = settings["wikiOverrides"] as? JsonObject
-        val entries = directories(settings).mapValues { (key, directory) ->
-            val fallback = LauncherPack(directory, defaultName(directory), false, wikiUrl = webUrl(overrides.string(key)).orEmpty())
-            if (!isGameDirectory(directory)) fallback else runCatching {
-                inspect(fallback.copy(available = true), directory.toRealPath())
-            }.getOrDefault(fallback)
-        }
-        val selected = settings.string("selectedId")?.let(entries::get)
-            ?: entries.values.firstOrNull { it.available } ?: entries.values.firstOrNull()
-        val proxy = settings["downloadProxy"] as? JsonObject
-        return LauncherSnapshot(
-            packs = entries.values.toList(),
-            selected = selected,
-            theme = settings.string("theme")?.takeIf(themes::contains) ?: "dark",
-            themeStyle = settings.string("themeStyle")?.takeIf(styles::contains) ?: "classic",
-            backdropMode = settings.string("backdropMode")?.takeIf(backdrops::contains) ?: "auto",
-            language = settings.string("language")?.lowercase()?.takeIf { it == "en_us" || it == "zh_cn" },
-            proxyEnabled = (proxy?.get("enabled") as? JsonPrimitive)?.booleanOrNull ?: false,
-            proxyAddress = proxy.string("address").orEmpty(),
-            authorShortcutEnabled = (settings["authorShortcutEnabled"] as? JsonPrimitive)?.booleanOrNull ?: false,
-            authorShortcutShowLabel = (settings["authorShortcutShowLabel"] as? JsonPrimitive)?.booleanOrNull ?: true,
-            originalLayout = settings["originalLayout"] == JsonPrimitive(true),
-            originalTheme = settings.string("originalTheme")?.takeIf(themes::contains) ?: "light",
-        )
+    internal fun setPluginEnabled(key: String, enabled: Boolean): Set<String> = config.update {
+        val disabled = disabledPlugins()
+        if (enabled) disabled.remove(key) else disabled.add(key)
+        if (disabled.isEmpty()) remove("plugins", "disabled")
+        else set("plugins", "disabled", DcArray.ofStrings(disabled))
+    }.disabledPlugins()
+
+    private fun DcDocument.disabledPlugins(): MutableSet<String> =
+        (get("plugins", "disabled") as? DcArray)?.mapTo(linkedSetOf()) { it.asString() } ?: linkedSetOf()
+
+    private fun DcDocument.selectedDirectory(): Path? =
+        getString("library", "selected")?.let { checkedPath(Path.of(it).normalize()) }
+
+    private fun DcDocument.directories(): MutableSet<Path> {
+        val paths = get("library", "directories")?.asArray() ?: return linkedSetOf()
+        require(paths.size() <= MAX_PACKS)
+        return paths.mapTo(linkedSetOf()) { checkedPath(Path.of(it.asString()).normalize()) }
     }
 
     companion object {
         private const val MAX_PACKS = 128
-        private val themes = setOf("dark", "light")
-        private val styles = setOf("classic", "industrial", "arcade")
-        private val backdrops = setOf("auto", "starfall", "none")
-        private val json = Json { prettyPrint = true }
-
-        fun defaultFile(): Path {
-            System.getenv("LAUNCHER_CONFIG")?.takeIf(String::isNotBlank)?.let { return Path.of(it) }
-            val home = System.getenv("LOCALAPPDATA")?.takeIf(String::isNotBlank)?.let { Path.of(it, "NovaGate") }
-                ?: Path.of(System.getProperty("user.home"), ".nova-gate")
-            val file = home.resolve("launcher.local.json")
-            val portable = Path.of("launcher.local.json").toAbsolutePath()
-            return if (Files.notExists(file) && Files.isRegularFile(portable)) portable else file
-        }
 
         fun isGameDirectory(path: Path?): Boolean =
             path != null && Files.isDirectory(path.resolve("mods")) && Files.isDirectory(path.resolve("config"))
 
-        private fun checkedPath(path: Path): Path {
+        internal fun checkedPath(path: Path): Path {
             val value = path.toString()
             require(path.isAbsolute && value.length <= 4096 && value.none(Char::isISOControl))
             if (File.separatorChar == '\\') require(!value.startsWith("\\\\"))
             return path
         }
-
-        // Nova Gate uses these exact IDs as keys for per-pack overrides and notice acknowledgments.
-        private fun packId(path: Path): String {
-            val key = if (File.separatorChar == '\\') path.toString().lowercase(Locale.ROOT) else path.toString()
-            val bytes = MessageDigest.getInstance("SHA-256").digest(key.toByteArray())
-            return HexFormat.of().formatHex(bytes, 0, 12)
-        }
     }
+}
+
+private val gameFolders = listOf(".minecraft", "minecraft")
+private val instanceContainers = setOf("instances", "minecraft instances", "versions", "profiles", "modpacks")
+
+private fun Path.isPrismInstance(): Boolean =
+    Files.isRegularFile(resolve("instance.cfg"), NOFOLLOW_LINKS) || Files.isRegularFile(resolve("mmc-pack.json"), NOFOLLOW_LINKS)
+
+private fun Path.hasLauncherMetadata(): Boolean = isPrismInstance() || listOf(
+    "instance.json", "minecraftinstance.json", "profile.json", "modrinth.index.json", "manifest.json", "$fileName.json",
+).any { Files.isRegularFile(resolve(it), NOFOLLOW_LINKS) }
+
+private fun Path.instanceDirectory(): Path? {
+    val candidates = if (isPrismInstance()) gameFolders.map(::resolve) + listOf(this) else listOf(this)
+    return candidates.firstOrNull { dir ->
+        Files.isDirectory(dir, NOFOLLOW_LINKS) && Files.isDirectory(dir.resolve("mods"), NOFOLLOW_LINKS) &&
+            Files.isDirectory(dir.resolve("config"), NOFOLLOW_LINKS)
+    }?.let { runCatching { LauncherLibrary.checkedPath(it) }.getOrNull() }
+}
+
+private fun Path.discoverInstances(limit: Int, owner: Path? = null, requireMetadata: Boolean = false): List<Path> =
+    Files.newDirectoryStream(this).use { entries ->
+        val candidates = if (owner == null) entries.asSequence() else entries.asSequence().take(256)
+        candidates.filter {
+            it != owner && Files.isDirectory(it, NOFOLLOW_LINKS) && (!requireMetadata || it.hasLauncherMetadata())
+        }.mapNotNull { it.instanceDirectory() }.take(limit).sorted().toList()
+    }
+
+private fun Path.launcherNeighbors(): List<Path> {
+    if (Files.isSymbolicLink(this)) return emptyList()
+    val owner = if (fileName.toString().lowercase() in gameFolders && parent?.isPrismInstance() == true) parent else this
+    val container = owner.parent ?: return emptyList()
+    if (container.parent == null || Files.isSymbolicLink(owner) || Files.isSymbolicLink(container)) return emptyList()
+    val knownLayout = container.fileName.toString().lowercase() in instanceContainers
+    if (!knownLayout && !owner.hasLauncherMetadata()) return emptyList()
+    return runCatching {
+        container.discoverInstances(32, owner, requireMetadata = !knownLayout)
+    }.getOrDefault(emptyList())
 }
 
 private fun JsonObject?.string(key: String): String? =
@@ -251,12 +246,14 @@ private val versionId = Regex(
 )
 
 private fun inspect(pack: LauncherPack, root: Path): LauncherPack {
-    var prism = root.metadata("instance.cfg")
-    var prismRoot = root
-    if (prism.isEmpty() && root.fileName.toString().equals(".minecraft", true) && root.parent != null) {
-        prism = root.parent.metadata("instance.cfg")
-        if (prism.isNotEmpty()) prismRoot = root.parent
-    }
+    val prismRoot = if (root.fileName.toString().lowercase() in gameFolders && root.parent?.isPrismInstance() == true)
+        root.parent else root
+    val prism = prismRoot.metadata("instance.cfg")
+    val components = prismRoot.jsonFile("mmc-pack.json")?.get("components") as? JsonArray
+    val minecraft = components?.filterIsInstance<JsonObject>()?.firstOrNull { it.string("uid") == "net.minecraft" }
+    val xmcl = root.jsonFile("instance.json")?.takeIf { it["runtime"] is JsonObject }
+    val profileMetadata = root.jsonFile("profile.json")?.get("metadata") as? JsonObject
+    val modrinthProfile = profileMetadata?.takeIf { it.string("game_version") != null }
     val modrinth = root.jsonFile("modrinth.index.json")?.takeIf { it.string("game") == "minecraft" }
     val manifest = root.jsonFile("manifest.json")?.takeIf { it.string("manifestType") == "minecraftModpack" }
     val curse = root.jsonFile("minecraftinstance.json")
@@ -265,31 +262,27 @@ private fun inspect(pack: LauncherPack, root: Path): LauncherPack {
         it == profile.string("inheritsFrom") || it == profile.string("clientVersion") || versionId.matches(it)
     }
     val name = label(
-        prism.setting("name", '='), curse.string("name"), modrinth.string("name"), manifest.string("name"),
+        prism.setting("name", '='), xmcl.string("name"), modrinthProfile.string("name"),
+        curse.string("name"), modrinth.string("name"), manifest.string("name"),
         profile.string("name"), profile.string("displayName"), id,
-    ) ?: pack.name
+    ) ?: if (prismRoot != root) defaultName(prismRoot) else pack.name
     val version = label(
+        minecraft.string("version"), (xmcl?.get("runtime") as? JsonObject).string("minecraft"),
+        modrinthProfile.string("game_version"),
         (modrinth?.get("dependencies") as? JsonObject).string("minecraft"),
         (manifest?.get("minecraft") as? JsonObject).string("version"),
         curse.string("gameVersion"), profile.string("clientVersion"), profile.string("inheritsFrom"),
     )
-    val config = root.metadata("config/dlc_manager/config.dc").takeIf(String::isNotBlank)?.let(DlcDcFormatUtil::readGenericText)
-    fun field(section: String, key: String) =
-        DlcDcConfigIO.getStringIgnoreCase(DlcDcConfigIO.getObjectIgnoreCase(config, section), key)
-    val wiki = pack.wikiUrl.ifEmpty {
-        webUrl(field("modpack", "modpackUrl")) ?: webUrl(field("ui", "modpackUrl"))
-            ?: if ("无穷匠艺" in listOf(name, pack.name)) "https://www.mcmod.cn/modpack/1257.html" else ""
-    }
+    val config = root.metadata("config/dlc_manager/config.dc").takeIf(String::isNotBlank)
+        ?.let(DlcDcFormatUtil::readGenericText)?.let { DlcDcFormatUtil.Record(it) }
     return pack.copy(
         name = name,
         version = version,
-        wikiUrl = wiki,
-        icon = root.icon() ?: if (prismRoot != root) prismRoot.image("icon.png", false) else null,
-        background = root.background(field("ui", "backgroundImage"))
+        wikiUrl = webUrl(config?.category("modpack")?.text("modpackUrl")).orEmpty(),
+        icon = (xmcl.string("icon") ?: modrinthProfile.string("icon"))?.let { root.image(it, false) }
+            ?: root.icon() ?: if (prismRoot != root) prismRoot.image("icon.png", false) else null,
+        background = root.background(config?.category("ui")?.text("backgroundImage"))
             ?: if (prismRoot != root) prismRoot.background(null) else null,
-        starfall = listOf(name, pack.name).any { it.contains("starfall", true) || "星渊列车" in it } ||
-            Files.isDirectory(root.resolve("config/fancymenu/assets/starfall"), NOFOLLOW_LINKS) ||
-            Files.isDirectory(root.resolve("kubejs/assets/starfall"), NOFOLLOW_LINKS),
     )
 }
 
@@ -305,7 +298,7 @@ private fun Path.versionProfile(): JsonObject? {
     profile("$fileName.json")?.let { return it }
     val candidate = runCatching {
         Files.newDirectoryStream(this, "*.jar").use { paths ->
-            paths.asSequence().map { it.fileName.toString().removeSuffix(".jar") + ".json" }
+            paths.asSequence().take(128).map { it.fileName.toString().removeSuffix(".jar") + ".json" }
                 .filter { Files.isRegularFile(resolve(it), NOFOLLOW_LINKS) }.singleOrNull()
         }
     }.getOrNull()

@@ -16,6 +16,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -50,6 +51,7 @@ import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -166,8 +168,13 @@ fun DlcSettingsButton(
         hovered -> DlcColors.PanelMuted
         else -> DlcColors.Panel
     }
-    val border = if (hovered || pressed) Color(0xFFAAB6C8) else DlcColors.BorderStrong
-    val shape = RoundedCornerShape(8.dp)
+    val focused by interactionSource.collectIsFocusedAsState()
+    val border = when {
+        hovered || pressed -> if (DlcColors.launcher) DlcColors.BorderHover else Color(0xFFAAB6C8)
+        focused -> DlcColors.TextMuted
+        else -> DlcColors.BorderStrong
+    }
+    val shape = DlcColors.shapes.icon
     Box(
         modifier = modifier
             .size(36.dp)
@@ -178,6 +185,7 @@ fun DlcSettingsButton(
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
+                role = Role.Button,
                 onClick = onClick,
             )
             .pointerHoverIcon(PointerIcon.Hand),
@@ -187,7 +195,6 @@ fun DlcSettingsButton(
     }
 }
 
-private val TabItemShape = RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp)
 private val TabIndicatorShape = RoundedCornerShape(topStart = 2.dp, topEnd = 2.dp)
 
 @Composable
@@ -252,7 +259,13 @@ fun <T> DlcTabStrip(
                         val isSelected = tab == selected
                         val interactionSource = remember(tab) { MutableInteractionSource() }
                         val hovered by interactionSource.collectIsHoveredAsState()
-                        val tabBg = if (isSelected) DlcColors.PanelMuted else DlcColors.Panel
+                        val focused by interactionSource.collectIsFocusedAsState()
+                        val tabBg = when {
+                            isSelected -> DlcColors.PanelMuted
+                            focused -> DlcColors.RowSelectedNeutral
+                            hovered && DlcColors.launcher -> DlcColors.RowHover
+                            else -> DlcColors.Panel
+                        }
                         val tabTextColor = when {
                             isSelected -> DlcColors.Text
                             hovered -> DlcColors.Text
@@ -261,11 +274,12 @@ fun <T> DlcTabStrip(
                         Box(
                             modifier = Modifier
                                 .defaultMinSize(minHeight = 34.dp)
-                                .background(tabBg, TabItemShape)
+                                .background(tabBg, DlcColors.shapes.tab)
                                 .hoverable(interactionSource)
                                 .clickable(
                                     interactionSource = interactionSource,
                                     indication = null,
+                                    role = Role.Tab,
                                 ) { onSelect(tab) }
                                 .pointerHoverIcon(PointerIcon.Hand)
                                 .onGloballyPositioned { coords ->

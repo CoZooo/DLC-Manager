@@ -1,5 +1,9 @@
 package com.cozooo.dlc_manager.author
 
+import com.cozooo.dclanguage.DcDocuments
+import com.cozooo.dclanguage.DcLanguageService
+import com.cozooo.dclanguage.DcParseException
+import com.cozooo.dlc_manager.core.DlcDcDefinition
 import com.cozooo.dlc_manager.platform.PlatformDesktop
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
@@ -43,6 +47,7 @@ class DcEditorHostServer(
     }
 
     internal val token: String = generateToken()
+    private val dc by lazy { DcLanguageService(DlcDcDefinition.catalog()) }
     private var server: HttpServer? = null
     private var executor: ExecutorService? = null
 
@@ -158,6 +163,25 @@ class DcEditorHostServer(
         }
 
         when (path) {
+            "$BRIDGE_PREFIX/diagnostics" -> {
+                val diagnostics = dc.diagnostics("", payload.str("text"), payload.str("profile"))
+                val issues = buildJsonArray {
+                    diagnostics.forEach { diagnostic ->
+                        add(buildJsonObject {
+                            put("source", diagnostic.code())
+                            put("severity", when (diagnostic.severity()) {
+                                1 -> "error"
+                                2 -> "warning"
+                                else -> "info"
+                            })
+                            put("line", diagnostic.range().start().line() + 1)
+                            put("message", diagnostic.message())
+                        })
+                    }
+                }
+                sendText(exchange, 200, issues.toString(), "application/json; charset=utf-8")
+            }
+
             "$BRIDGE_PREFIX/open-files" -> {
                 try {
                     val files = dialogs.openDcFiles()
@@ -305,6 +329,7 @@ class DcEditorHostServer(
   window.dlcEditorHost = {
     modLookupConfig: () => MOD_CONFIG,
     openFiles: () => postHost('open-files', {}),
+    diagnostics: (profile, text) => postHost('diagnostics', { profile, text }),
     pickFile: () => postHost('pick-file', {}),
     saveFile: (suggestedName, text, path) => postHost('save-file', { suggestedName, text, path: path ?? null }),
     saveArchive: (suggestedName, base64) => postHost('save-archive', { suggestedName, base64 }),
@@ -462,7 +487,7 @@ class DcEditorHostServer(
                 OpenedFile(
                     name = path.fileName.toString(),
                     path = path.toAbsolutePath().toString(),
-                    text = Files.readString(path, Charsets.UTF_8),
+                    text = readEditorSource(path),
                 )
             }
         }
@@ -516,8 +541,16 @@ class DcEditorHostServer(
         fun normalizeLocale(locale: String?): String =
             if (locale.equals("en_us", ignoreCase = true)) "en_us" else "zh_cn"
 
-        fun loadClasspathResource(path: String): ByteArray? =
-            DcEditorHostServer::class.java.getResourceAsStream(path)?.use { it.readBytes() }
+        fun loadClasspathResource(path: String): ByteArray? {
+            val resource = if (path == "$BUNDLE_PREFIX/favicon.png") "/assets/dlc_manager/textures/gui/icon.png" else path
+            return DcEditorHostServer::class.java.getResourceAsStream(resource)?.use { it.readBytes() }
+        }
+
+        internal fun readEditorSource(path: Path): String = try {
+            DcDocuments.read(path).toText()
+        } catch (_: DcParseException) {
+            Files.readString(path, Charsets.UTF_8)
+        }
 
         internal fun atomicWrite(target: Path, content: ByteArray) {
             val absolute = target.toAbsolutePath().normalize()

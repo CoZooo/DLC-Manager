@@ -9,10 +9,12 @@ import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -44,26 +46,53 @@ internal fun ToolIcon(
     framed: Boolean = false,
     danger: Boolean = false,
     enabled: Boolean = true,
+    titleHint: MutableState<String?>? = null,
     onClick: () -> Unit,
+) {
+    LauncherIconButton(label, size, enabled, onClick, framed, danger, titleHint) { tint ->
+        if (icon != null) {
+            LauncherGlyph(icon, tint, Modifier.size(if (size < 38.dp) 16.dp else 19.dp))
+        } else {
+            val mc = remember { loadResourcePainter("/launcher/mcmod-icon.png") }
+            if (mc != null) Image(mc, null, Modifier.size(20.dp))
+        }
+    }
+}
+
+@Composable
+internal fun LauncherIconButton(
+    label: String,
+    size: Dp,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    framed: Boolean = false,
+    danger: Boolean = false,
+    titleHint: MutableState<String?>? = null,
+    content: @Composable (Color) -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val focused by interaction.collectIsFocusedAsState()
-    val shape = RoundedCornerShape(if (DlcColors.style == "industrial") 2.dp else 8.dp)
+    val pressed by interaction.collectIsPressedAsState()
+    val shape = DlcColors.shapes.icon
     val background = when {
         hovered && danger -> Color(0xFFD93644)
+        pressed -> DlcColors.AccentSoft
         hovered -> DlcColors.AccentHover
+        focused -> DlcColors.RowSelectedNeutral
         framed -> DlcColors.PanelMuted
         else -> Color.Transparent
     }
-    DlcPlainTooltipBox(if (enabled) label else null) {
+    if (titleHint != null && enabled && hovered) {
+        DisposableEffect(titleHint, label) {
+            titleHint.value = label
+            onDispose { if (titleHint.value == label) titleHint.value = null }
+        }
+    }
+    DlcPlainTooltipBox(if (enabled && titleHint == null) label else null) {
         Box(
             Modifier.size(size).alpha(if (enabled) 1f else 0.5f).clip(shape).background(background)
-                .then(when {
-                    focused -> Modifier.border(2.dp, DlcColors.Accent, shape)
-                    framed -> Modifier.border(1.dp, DlcColors.Border, shape)
-                    else -> Modifier
-                })
+                .then(if (framed) Modifier.border(1.dp, DlcColors.Border, shape) else Modifier)
                 .hoverable(interaction, enabled)
                 .then(if (enabled) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
                 .semantics { contentDescription = label }
@@ -75,12 +104,7 @@ internal fun ToolIcon(
                 hovered -> DlcColors.Accent
                 else -> DlcColors.Text
             }
-            if (icon != null) {
-                LauncherGlyph(icon, tint, Modifier.size(if (size < 38.dp) 16.dp else 19.dp))
-            } else {
-                val mc = remember { loadResourcePainter("/launcher/mcmod-icon.png") }
-                if (mc != null) Image(mc, null, Modifier.size(20.dp))
-            }
+            content(tint)
         }
     }
 }
@@ -101,10 +125,8 @@ internal enum class Glyph(vararg data: String) {
     Gift("M4 8h16a1 1 0 0 1 1 1v2a1 1 0 0 1 -1 1h-16a1 1 0 0 1 -1 -1v-2a1 1 0 0 1 1 -1Z", "M12 8v13", "M19 12v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7", "M7.5 8a2.5 2.5 0 0 1 0-5A4.8 8 0 0 1 12 8a4.8 8 0 0 1 4.5-5 2.5 2.5 0 0 1 0 5"),
     Layers("M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z", "M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12", "M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"),
     Server("M4 2h16a2 2 0 0 1 2 2v4a2 2 0 0 1 -2 2h-16a2 2 0 0 1 -2 -2v-4a2 2 0 0 1 2 -2Z", "M4 14h16a2 2 0 0 1 2 2v4a2 2 0 0 1 -2 2h-16a2 2 0 0 1 -2 -2v-4a2 2 0 0 1 2 -2Z", "M6 6L6.01 6", "M6 18L6.01 18"),
-    Menu("M4 12L20 12", "M4 6L20 6", "M4 18L20 18"),
     FolderOpen("m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"),
     Plus("M5 12h14", "M12 5v14"),
-    Pencil("M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z", "m15 5 4 4"),
     Trash2("M3 6h18", "M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6", "M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2", "M10 11L10 17", "M14 11L14 17"),
     FileCode2("M4 22h14a2 2 0 0 0 2-2V7l-5-5H6a2 2 0 0 0-2 2v4", "M14 2v4a2 2 0 0 0 2 2h4", "m5 12-3 3 3 3", "m9 18 3-3-3-3"),
     // Font Awesome Free 6.7.2, Copyright 2024 Fonticons, Inc., CC BY 4.0.

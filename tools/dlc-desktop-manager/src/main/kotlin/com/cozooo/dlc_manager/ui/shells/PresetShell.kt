@@ -22,7 +22,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollbarAdapter
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
@@ -251,8 +250,8 @@ fun <T> PresetShellView(
                 .weight(1f)
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 12.dp)
-                .background(DlcColors.Panel, RoundedCornerShape(8.dp))
-                .border(BorderStroke(1.dp, DlcColors.Border), RoundedCornerShape(8.dp)),
+                .background(DlcColors.Panel, DlcColors.shapes.panel)
+                .border(BorderStroke(1.dp, DlcColors.Border), DlcColors.shapes.panel),
         ) {
             LazyColumn(
                 state = listState,
@@ -270,7 +269,7 @@ fun <T> PresetShellView(
                     val rowInteraction = remember(adapter.id(entry)) { MutableInteractionSource() }
                     val hovered by rowInteraction.collectIsHoveredAsState()
                     val rowBg = if (hovered) DlcColors.RowHover else DlcColors.Panel
-                    val presetRowShape = RoundedCornerShape(5.dp)
+                    val presetRowShape = DlcColors.shapes.row
                     DlcTooltipBox(
                         tooltipProvider = {
                             val blockers = adapter.blockerNames(entry, state.entries.toList(), state.flow, lang)

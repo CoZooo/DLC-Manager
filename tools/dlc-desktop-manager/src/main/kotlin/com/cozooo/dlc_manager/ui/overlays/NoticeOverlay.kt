@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.rememberScrollbarAdapter
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
@@ -32,7 +31,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import com.cozooo.dlc_manager.client.notice.DlcNoticeConfig
 import com.cozooo.dlc_manager.i18n.I18n
@@ -76,7 +75,7 @@ fun NoticeOverlay(
         }
     }
 
-    val shape = RoundedCornerShape(10.dp)
+    val shape = DlcColors.shapes.dialog
     val swallow = remember { MutableInteractionSource() }
     val scrollState = rememberScrollState()
 
@@ -85,7 +84,7 @@ fun NoticeOverlay(
             .fillMaxWidth()
             .widthIn(min = 600.dp, max = 920.dp)
             .heightIn(min = 420.dp, max = 640.dp)
-            .border(BorderStroke(1.dp, Color(0x1A0F172A)), shape)
+            .clip(shape)
             .background(DlcColors.Panel, shape)
             .border(BorderStroke(1.dp, DlcColors.BorderStrong), shape)
             .clickable(interactionSource = swallow, indication = null) {},

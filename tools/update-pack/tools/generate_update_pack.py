@@ -11,6 +11,8 @@ import sys
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
+from dc_reader import read_dc
+
 
 CHANGELOG_CANDIDATES = [
     "changelog",
@@ -171,8 +173,11 @@ def filter_paths(
             return False
         if basename == "version.dc":
             return False
+        if low.startswith("tools/update-pack/"):
+            return False
         if low == "config/dlc_manager" or (
             low.startswith("config/dlc_manager/") and low != "config/dlc_manager/config.dc"
+            and not low.startswith("config/dlc_manager/desktop/")
         ):
             return False
         if ".github" in segments:
@@ -308,6 +313,8 @@ def strip_config_extension(name: str) -> str:
 
 def detect_remote_required_kind(path: str) -> str | None:
     normalized = normalize_relpath(path).lower()
+    if normalized.startswith("config/dlc_manager/desktop/"):
+        return None
     parts = [p for p in normalized.split("/") if p]
     if len(parts) < 2 or not parts[-1].endswith(".dc"):
         return None
@@ -451,74 +458,6 @@ def extract_identifier_from_config(text: str, path: str) -> str:
     return strip_config_extension(Path(path).name)
 
 
-def parse_dc_flat_map(text: str) -> dict[str, object]:
-    out: dict[str, object] = {}
-    if not text:
-        return out
-    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    section: list[str] = []
-    i = 0
-    while i < len(lines):
-        line = lines[i]
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#") or stripped.startswith("//"):
-            i += 1
-            continue
-        section_match = re.match(r"^\s*\[(.+)]\s*$", line)
-        if section_match:
-            raw = section_match.group(1).strip()
-            if not raw:
-                section = []
-            else:
-                parts = [p.strip() for p in raw.split(".") if p.strip()]
-                section = []
-                for part in parts:
-                    if (part.startswith('"') and part.endswith('"')) or (part.startswith("'") and part.endswith("'")):
-                        v = parse_scalar(part)
-                        section.append("" if v is None else str(v))
-                    else:
-                        section.append(part)
-            i += 1
-            continue
-        kv = re.match(
-            r'^\s*(?:"([^"\\]*(?:\\.[^"\\]*)*)"|\'([^\'\\]*(?:\\.[^\'\\]*)*)\'|([A-Za-z0-9_.-]+))\s*=\s*(.*)$',
-            line,
-        )
-        if not kv:
-            i += 1
-            continue
-        if kv.group(1) is not None:
-            key = bytes(kv.group(1), "utf-8").decode("unicode_escape")
-        elif kv.group(2) is not None:
-            key = kv.group(2)
-        else:
-            key = kv.group(3) or ""
-        rhs = (kv.group(4) or "").strip()
-        if rhs.startswith('"""'):
-            remain = rhs[3:]
-            chunks: list[str] = []
-            if '"""' in remain:
-                chunks.append(remain.split('"""', 1)[0])
-            else:
-                chunks.append(remain)
-                i += 1
-                while i < len(lines):
-                    seg = lines[i]
-                    if '"""' in seg:
-                        chunks.append(seg.split('"""', 1)[0])
-                        break
-                    chunks.append(seg)
-                    i += 1
-            value: object = "\n".join(chunks)
-        else:
-            rhs, i = collect_multiline_value(lines, i, rhs)
-            value = parse_scalar(rhs)
-        path = ".".join([*section, key]) if section else key
-        out[path] = value
-        i += 1
-    return out
-
-
 def parse_object_block_values(text: str, object_key: str) -> dict[str, object]:
     out: dict[str, object] = {}
     if not text:
@@ -593,18 +532,22 @@ def parse_legacy_flat_map(text: str, path: str) -> dict[str, object]:
 
 
 def parse_config_flat_map(text: str, path: str) -> dict[str, object]:
-    if re.search(r"(?m)^\s*\[[^\]]+]\s*$", text or ""):
-        parsed = parse_dc_flat_map(text)
-        if parsed:
-            return parsed
-    return parse_legacy_flat_map(text, path)
+    if not path.lower().endswith(".dc"):
+        return parse_legacy_flat_map(text, path)
+    fields = {}
+    for key, value in read_dc(text, path).items():
+        if isinstance(value, dict) and key.lower() in {"basic", "download", "displayname", "tip"}:
+            fields.update({f"{key}.{name}": item for name, item in value.items()})
+        else:
+            fields[key] = value
+    return fields
 
 
 def canonicalize_config_map(raw: dict[str, object], path: str) -> dict[str, object]:
     canonical: dict[str, object] = {}
     identifier = None
     for key in ("basic.identifier", "identifier"):
-        value = raw.get(key)
+        value = next((v for name, v in raw.items() if name.lower() == key), None)
         if isinstance(value, str) and value.strip():
             identifier = value.strip()
             break

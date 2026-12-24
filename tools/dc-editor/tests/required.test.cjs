@@ -47,7 +47,7 @@ test("lookup defaults to a compatible release without overriding explicit filter
   assert.equal(initialLookupEnvironment(result, "26.4-rc-2").gameVersion, "26.4-rc-2");
 });
 
-test("JavaFX uses the host catalogs, preserves version metadata and cancels pending work", async (t) => {
+test("Embedded editor uses the host catalogs, preserves version metadata and cancels pending work", async (t) => {
   const calls = [];
   const cancelled = [];
   const previous = global.window;
@@ -95,7 +95,7 @@ test("JavaFX uses the host catalogs, preserves version metadata and cancels pend
   assert.deepEqual(cancelled, [calls.at(-1).id]);
 });
 
-test("JavaFX loads the private index and only falls back on failed catalog operations", async (t) => {
+test("Embedded editor loads the private index and only falls back on failed catalog operations", async (t) => {
   const previous = global.window;
   t.after(() => { global.window = previous; });
   const calls = [];
@@ -389,6 +389,46 @@ test("versioned schema exposes distinct document lists", () => {
   assert.ok(isEditorTargetVersion("4.0"));
   assert.ok(isEditorTargetVersion("5.0"));
   assert.ok(!isEditorTargetVersion("4.1"));
+});
+
+test("the embedded editor uses host diagnostics for 5.0 and resumes form editing after repair", async (t) => {
+  const { LocalBackend } = require("../src/services/backend/LocalBackend.ts");
+  const previous = global.window;
+  t.after(() => { global.window = previous; });
+  const broken = '[ui]\nbackgroundImage = "art/a.png';
+  const fixed = broken + '"';
+  const syntax = { severity: "error", source: "syntax", line: 2, message: "Unterminated string" };
+  const requests = [];
+  global.window = { dlcEditorHost: {
+    diagnostics: async (profile, text) => {
+      requests.push([profile, text]);
+      return JSON.stringify(text === broken ? [syntax] : []);
+    }
+  } };
+  const backend = new LocalBackend("5.0");
+  const invalid = await backend.parse("config", broken);
+  assert.equal(invalid.model, null);
+  assert.deepEqual(await backend.validate("config", broken, invalid.model, invalid.issues), [syntax]);
+  assert.equal((await backend.parse("config", fixed)).model.ui.backgroundImage, "art/a.png");
+  await new LocalBackend("4.0").parse("config", "[ui]\nShowOnFirstRun = true");
+  assert.deepEqual(requests, [["config", broken], ["config", fixed]]);
+});
+
+test("5.0 desktop artwork edits preserve unknown fields, comments and line endings", () => {
+  const schema = documentSchemas.config;
+  assert.ok(!versionFields("4.0", "config", "ui").some((field) => field.key === "backgroundImage"));
+  const ui = schema.sections.find((section) => section.key === "ui");
+  const field = ui.fields.find((item) => item.key === "backgroundImage");
+  assert.equal(field.kind, "text");
+  assert.equal(ui.fields.some((item) => item.key === "modpackUrl"), false);
+  assert.ok(schema.sections.find((section) => section.key === "modpack").fields.some((item) => item.key === "modpackUrl"));
+  for (const locale of ["zh_cn", "en_us"]) {
+    assert.notEqual(translateStaticText(locale, field.help), field.help);
+  }
+  const raw = '# Keep\r\n[ui]\r\nbackgroundImage  =  "art/a.png"  # Desktop\r\nextraField = 9\r\n[future]\r\nenabled = true\r\n';
+  const model = parseStructuredDocument(raw, schema).model;
+  model.ui.backgroundImage = "art/b.png";
+  assert.equal(serializeStructuredDocumentWithPreservedRaw(raw, model, schema), raw.replace("art/a.png", "art/b.png"));
 });
 
 test("config fields do not leak across versions", () => {

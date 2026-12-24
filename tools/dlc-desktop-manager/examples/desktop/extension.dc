@@ -1,0 +1,16 @@
+[home]
+header = ["guide", "wiki"]
+actions = ["local", "remote"]
+shortcuts = ["config", "mods", "downloads", "notice", "diagnostics", "updates"]
+showLinks = false
+
+[controls.guide]
+label = "Field guide"
+labelZh = "探索手册"
+action = "page"
+entry = "index.html"
+
+[controls.local]
+label = "Choose a preset"
+labelZh = "选择预设"
+action = "presets"

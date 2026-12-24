@@ -31,7 +31,7 @@ MPS Definition
 - `resources/com/cozooo/dclanguage/language-definition.json`：语法及 schema profiles 元数据。
 - `generation-manifest.json`：源模型及每个生成文件的 SHA-256。
 
-这些生成文件提交到仓库。普通运行库、Minecraft 模组、Bootstrap 和 JavaFX 构建使用它们，不要求安装 MPS。修改语言定义后，语言维护者使用下述命令重新生成。
+这些生成文件提交到仓库。普通运行库、Minecraft 模组、Bootstrap 和 桌面管理器 构建使用它们，不要求安装 MPS。修改语言定义后，语言维护者使用下述命令重新生成。
 
 ## 生成和验证
 

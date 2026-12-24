@@ -2,6 +2,11 @@ import groovy.json.JsonOutput
 import groovy.json.JsonSlurper
 import org.gradle.jvm.toolchain.JavaLanguageVersion
 import org.gradle.jvm.toolchain.JvmVendorSpec
+import org.gradle.jvm.tasks.Jar
+import dev.nucleusframework.desktop.application.dsl.GraalvmChannel
+import dev.nucleusframework.desktop.application.dsl.GraalvmDistribution
+import dev.nucleusframework.desktop.application.dsl.NativeImageMarch
+import dev.nucleusframework.desktop.application.dsl.NativeImageOptimization
 import dev.nucleusframework.desktop.application.dsl.TargetFormat
 import dev.nucleusframework.desktop.application.tasks.AbstractJLinkTask
 import dev.nucleusframework.desktop.application.tasks.AbstractJPackageTask
@@ -112,6 +117,7 @@ fun javaMajorVersion(home: File): Int {
 
 val runtimeJavaHome = resolveRuntimeJavaHome()
 val runtimeJavaMajor = javaMajorVersion(runtimeJavaHome)
+val desktopMainClass = "com.cozooo.dlc_manager.app.MainKt"
 
 val appJvmArgs = buildList {
     add("-Dfile.encoding=UTF-8")
@@ -163,7 +169,6 @@ val sharedKotlin = tasks.register<Sync>("syncSharedKotlin") {
 
 val generateModLookup = tasks.register("generateModLookup") {
     val localSettings = layout.projectDirectory.file("mod-lookup.properties").asFile
-    val legacySettings = layout.projectDirectory.file("../dlc-javafx-manager/mod-lookup.properties").asFile
     val keys = listOf(
         "MOD_INDEX_URL",
         "MOD_SEARCH_API_BASE",
@@ -173,7 +178,7 @@ val generateModLookup = tasks.register("generateModLookup") {
         "MOD_SEARCH_AUTH_QUERY_PARAM",
     )
     val outputDir = layout.buildDirectory.dir("generated/sources/modLookup/kotlin")
-    inputs.files(localSettings, legacySettings).optional()
+    inputs.files(localSettings).optional()
     keys.forEach { name ->
         inputs.property(
             name,
@@ -184,14 +189,13 @@ val generateModLookup = tasks.register("generateModLookup") {
     }
     outputs.dir(outputDir)
     doLast {
-        val activeFile = listOf(localSettings, legacySettings).firstOrNull { it.isFile }
         val fileProps = Properties()
-        if (activeFile != null) {
-            activeFile.reader(Charsets.UTF_8).use(fileProps::load)
+        if (localSettings.isFile) {
+            localSettings.reader(Charsets.UTF_8).use(fileProps::load)
         }
         val settings = Properties()
         for (name in keys) {
-            val value = if (activeFile != null) fileProps.getProperty(name) else System.getenv(name)
+            val value = if (localSettings.isFile) fileProps.getProperty(name) else System.getenv(name)
             if (!value.isNullOrBlank()) settings.setProperty(name, value)
         }
         val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
@@ -306,8 +310,7 @@ tasks.named<ProcessResources>("processResources") {
     }
     from(dcEditorDist) {
         into("author-tools/dc-editor")
-        // Exclude bundled TTF fonts from the embedded DC Editor copy; WebView falls back to native OS system fonts.
-        exclude("assets/NotoSansSC-*.ttf", "assets/JetbrainsMono-*.ttf")
+        exclude("assets/NotoSansSC-*.ttf", "assets/JetbrainsMono-*.ttf", "favicon.png")
     }
     from(managerDir.file("src/main/resources/META-INF/dlc-manager/dlc-definition.json")) {
         into("META-INF/dlc-manager")
@@ -318,6 +321,7 @@ tasks.named<ProcessResources>("processResources") {
 }
 
 tasks.withType<Jar>().configureEach {
+    includeEmptyDirs = false
     exclude("**/mod-lookup.properties", "rebel.xml")
 }
 
@@ -446,8 +450,22 @@ tasks.withType<AbstractJLinkTask>().configureEach {
 nucleus {
     application {
         javaHome = runtimeJavaHome.absolutePath
-        mainClass = "com.cozooo.dlc_manager.app.MainKt"
+        mainClass = desktopMainClass
         jvmArgs(*appJvmArgs.toTypedArray())
+        graalvm {
+            isEnabled.set(true)
+            imageName.set("dlc-manager")
+            march.set(NativeImageMarch.COMPATIBILITY)
+            optimization.set(NativeImageOptimization.SIZE)
+            nativeImageConfigBaseDir.set(layout.projectDirectory.dir("packaging/graalvm"))
+            buildArgs.add("--enable-url-protocols=http,https")
+            toolchain {
+                channel.set(GraalvmChannel.LTS)
+                distribution.set(providers.gradleProperty("desktopGraalvmDistribution")
+                    .map { GraalvmDistribution.valueOf(it.uppercase(Locale.ROOT)) }
+                    .orElse(GraalvmDistribution.COMMUNITY))
+            }
+        }
         nucleusOptimization {
             partialRedraw = true
             idleGc = true
@@ -513,6 +531,11 @@ nucleus {
 }
 
 afterEvaluate {
+    tasks.named<Jar>("packageReleaseUberJarForCurrentOS") {
+        destinationDirectory.set(layout.buildDirectory.dir("portable"))
+        archiveFileName.set("dlc-desktop-manager-$appVersion-$hostOs-$hostArch.jar")
+        exclude("META-INF/native-image/**", "META-INF/proguard/**", "META-INF/*.kotlin_module")
+    }
     tasks.withType<AbstractProguardTask>().configureEach {
         dependsOn(stripNonTargetNatives, tasks.jar)
         inputFiles.setFrom(
@@ -530,3 +553,11 @@ afterEvaluate {
         }
     }
 }
+
+tasks.register("packagePortableJar") {
+    group = "distribution"
+    description = "Build a single JAR for the current OS and CPU, using an installed Java 17+ runtime."
+    dependsOn("packageReleaseUberJarForCurrentOS")
+}
+
+apply(from = "packaging/portable/portable.gradle.kts")

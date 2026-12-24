@@ -47,7 +47,10 @@ class UpdateAndConfigModelsTest {
         assertEquals(4, model.options(ConfigModel.Tab.PATHS).size)
         assertEquals(3, model.options(ConfigModel.Tab.SERVER).size)
         assertEquals(27, model.options(ConfigModel.Tab.UI).size)
-        assertEquals(6, model.options(ConfigModel.Tab.MODPACK).size)
+        assertEquals(
+            listOf("modpack", "updateGitRepo", "autoUpdate", "forceUpdate", "packUpdateChannel"),
+            model.options(ConfigModel.Tab.MODPACK).map { it.name },
+        )
         assertEquals(7, model.options(ConfigModel.Tab.DOWNLOADS).size)
         assertEquals(DlcConfig.DEFAULT_COMPLEMENT_MODE, model.find("complementMode").value)
         assertTrue(model.find("titleAnchor").choiceValues.contains(DlcConfig.TITLE_ANCHOR_HIDDEN))

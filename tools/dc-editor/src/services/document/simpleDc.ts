@@ -612,7 +612,7 @@ export function serializeStructuredDocumentWithPreservedRaw(
   schema: DocumentSchema,
   options: SerializeOptions = {}
 ): string {
-  if (schema.type === "required" || schema.sectionTemplate) {
+  if (schema.type === "required" || schema.type === "config" || schema.sectionTemplate) {
     return patchStructuredDocument(rawText, model, schema);
   }
   if (schema.type !== "update") {

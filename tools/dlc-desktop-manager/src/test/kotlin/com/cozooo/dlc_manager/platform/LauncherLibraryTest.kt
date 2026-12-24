@@ -1,13 +1,13 @@
 package com.cozooo.dlc_manager.platform
 
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.jsonObject
+import com.cozooo.dclanguage.DcArray
+import com.cozooo.dlc_manager.core.DlcUserPaths
 import org.junit.jupiter.api.io.TempDir
-import java.io.File
 import java.nio.file.Path
 import kotlin.io.path.createDirectories
+import kotlin.io.path.exists
 import kotlin.io.path.isDirectory
+import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
 import kotlin.io.path.writeBytes
 import kotlin.io.path.writeText
@@ -23,8 +23,16 @@ class LauncherLibraryTest {
     @TempDir
     lateinit var temp: Path
 
-    private val settings get() = temp.resolve("launcher.local.json")
+    private val settingsFile get() = temp.resolve("desktop.dc")
+    private val settings get() = DesktopConfig(settingsFile)
     private val png = byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10)
+
+    private fun savePaths(paths: List<Path>, selected: Path? = null) {
+        settings.update {
+            set("library", "directories", DcArray.ofStrings(paths.map(Path::toString)))
+            if (selected != null) set("library", "selected", selected.toString())
+        }
+    }
 
     private fun pack(name: String): Path = temp.resolve(name).also {
         it.resolve("mods").createDirectories()
@@ -32,58 +40,45 @@ class LauncherLibraryTest {
     }
 
     @Test
-    fun readsLegacySelectionAndPreservesUnrelatedFields() {
-        val windows = File.separatorChar == '\\'
-        val offline = if (windows) "C:/Nova-test/Offline" else "/nova-test/Offline"
-        val id = if (windows) "5cf3fe27906fade5d2f35e1d" else "c7ed2e739cb6ba0f30b79a95"
+    fun remembersOfflineSelectionAndPreservesOtherSettingsOnRemoval() {
         val first = pack("One")
-        val encoded = JsonPrimitive(first.toString())
-        val legacy = """
-            {
-              "paths": [$encoded, "$offline"],
-              "selectedId": "$id",
-              "wikiOverrides": {"$id": "https://example.org/old"},
-              "noticeAck": {"$id": "never", "other": "read:2"},
-              "theme": "light", "themeStyle": "industrial", "backdropMode": "none",
-              "language": "en_us", "future": {"nested": [1, false]},
-              "downloadProxy": {"enabled": true, "address": "http://127.0.0.1:8888"}
-            }
-        """.trimIndent()
-        settings.writeText("\uFEFF$legacy")
+        val offline = temp.resolve("Unavailable")
+        savePaths(listOf(first, offline), offline)
+        settings.setLanguage("zh_cn")
         val library = LauncherLibrary(settings)
-        val snapshot = library.read()
-        assertEquals(Path.of(offline), snapshot.selected?.path)
-        assertFalse(assertNotNull(snapshot.selected).available)
-        assertEquals("https://example.org/old", snapshot.selected.wikiUrl)
-        assertEquals("light", snapshot.theme)
-        assertEquals("industrial", snapshot.themeStyle)
-        assertEquals("none", snapshot.backdropMode)
-        assertEquals("en_us", snapshot.language)
-        assertTrue(snapshot.proxyEnabled)
-        assertEquals("http://127.0.0.1:8888", snapshot.proxyAddress)
-        assertFalse(snapshot.authorShortcutEnabled)
-        assertTrue(snapshot.authorShortcutShowLabel)
-        assertFalse(snapshot.originalLayout)
-        assertEquals("light", snapshot.activeTheme)
+        val selected = assertNotNull(library.read().selected)
+        assertEquals(offline, selected.path)
+        assertFalse(selected.available)
+        library.remove(offline)
 
-        library.setAuthorShortcut(enabled = true, showLabel = false)
-        library.setOriginalLayout(true)
-        assertEquals(first, library.remove(Path.of(offline)).selected?.path)
-        library.setAppearance("dark", "arcade", "starfall")
         val reopened = LauncherLibrary(settings).read()
-        assertTrue(reopened.originalLayout)
-        assertEquals("light", reopened.activeTheme)
-        assertEquals("dark", reopened.theme)
-        assertTrue(reopened.authorShortcutEnabled)
-        assertFalse(reopened.authorShortcutShowLabel)
-        assertEquals("arcade", reopened.themeStyle)
-        assertEquals("starfall", reopened.backdropMode)
-        val stored = Json.parseToJsonElement(settings.readText()).jsonObject
-        val original = Json.parseToJsonElement(legacy).jsonObject
-        assertEquals(original["future"], stored["future"])
-        assertEquals(original["downloadProxy"], stored["downloadProxy"])
-        assertEquals(JsonPrimitive("read:2"), stored["noticeAck"]?.jsonObject?.get("other"))
-        assertNull(stored["noticeAck"]?.jsonObject?.get(id))
+        assertEquals(first, reopened.packs.single().path)
+        assertEquals(first, reopened.selected?.path)
+        assertEquals("zh_cn", settings.language())
+    }
+
+    @Test
+    fun roundTripsLongListsOfDirectories() {
+        val paths = List(96) { temp.resolve("Directory-$it-" + "x".repeat(80)) }
+        savePaths(paths)
+        val selected = pack("Active")
+        LauncherLibrary(settings).select(selected)
+        val reopened = LauncherLibrary(settings).read()
+        assertEquals(paths + listOf(selected), reopened.packs.map { it.path })
+        assertEquals(selected, reopened.selected?.path)
+    }
+
+    @Test
+    fun normalizesDuplicateEntriesBeforeRemovingTheSelectedPack() {
+        val first = pack("First")
+        val second = pack("Second")
+        savePaths(listOf(first, first.resolve("."), second), first)
+        val library = LauncherLibrary(settings)
+        assertEquals(listOf(first, second), library.read().packs.map { it.path })
+        library.remove(first)
+        val reopened = LauncherLibrary(settings).read()
+        assertEquals(second, reopened.packs.single().path)
+        assertEquals(second, reopened.selected?.path)
     }
 
     @Test
@@ -105,37 +100,31 @@ class LauncherLibraryTest {
         val launcher = LauncherLibrary(settings).read()
         assertEquals(customized.copy(originalLayout = false), launcher)
         assertEquals("light", launcher.activeTheme)
+        assertEquals("industrial", launcher.themeStyle)
+        assertEquals("none", launcher.backdropMode)
         assertEquals(initial.selected, launcher.selected)
     }
 
     @Test
-    fun invalidLayoutAndThemeFallBackToDefaults() {
-        settings.writeText("""{"paths":[],"originalLayout":"true","originalTheme":"invalid"}""")
-        assertEquals(LauncherSnapshot(), LauncherLibrary(settings).read())
-    }
-
-    @Test
-    fun authorShortcutKeepsItsDisplayModeAcrossRestartsAndPackChanges() {
+    fun authorShortcutPersistsAcrossRestartsAndPackChanges() {
         val library = LauncherLibrary(settings)
         assertEquals(LauncherSnapshot(), library.read())
         val initial = library.select(pack("One"))
-        library.setAuthorShortcut(enabled = true, showLabel = true)
+        library.setAuthorShortcut(enabled = true)
         assertEquals(initial.copy(authorShortcutEnabled = true), LauncherLibrary(settings).read())
 
-        library.setAuthorShortcut(enabled = true, showLabel = false)
         val next = library.select(pack("Two"))
         assertTrue(next.authorShortcutEnabled)
-        assertFalse(next.authorShortcutShowLabel)
 
-        library.setAuthorShortcut(enabled = false, showLabel = false)
+        library.setAuthorShortcut(enabled = false)
         val disabled = LauncherLibrary(settings).read()
         assertEquals(next.copy(authorShortcutEnabled = false), disabled)
-        library.setAuthorShortcut(enabled = true, showLabel = disabled.authorShortcutShowLabel)
+        library.setAuthorShortcut(enabled = true)
         assertEquals(next, LauncherLibrary(settings).read())
     }
 
     @Test
-    fun selectingAndRemovingPreservesPerPackLinksAndNeverDeletesDirectories() {
+    fun selectingAndRemovingRereadsPackMetadataAndNeverDeletesDirectories() {
         val first = pack("One")
         val prism = pack("Prism/.minecraft")
         first.resolve("modrinth.index.json").writeText(
@@ -150,7 +139,7 @@ class LauncherLibraryTest {
         assertEquals("First", modrinth.name)
         assertEquals("1.20.1", modrinth.version)
         assertEquals("https://example.org/pack", modrinth.wikiUrl)
-        library.setWiki(first, "https://example.org/custom")
+        assertFalse(settingsFile.readText().contains("https://example.org/pack"))
         val chosen = assertNotNull(library.select(prism).selected)
         assertEquals("Prism instance", chosen.name)
         assertEquals(prism.parent.resolve("icon.png").toRealPath(), chosen.icon)
@@ -158,19 +147,18 @@ class LauncherLibraryTest {
         assertEquals(prism, LauncherLibrary(settings).read().selected?.path)
         val reselected = library.select(first.resolve("."))
         assertEquals(2, reselected.packs.size)
-        assertEquals("https://example.org/custom", reselected.selected?.wikiUrl)
-        assertEquals(modrinth.wikiUrl, library.setWiki(first, "").selected?.wikiUrl)
-        assertFailsWith<IllegalArgumentException> { library.setWiki(first, "file:///secret") }
-        assertFailsWith<IllegalArgumentException> { library.setWiki(first, "https://user@example.org/") }
+        assertEquals(modrinth.wikiUrl, reselected.selected?.wikiUrl)
         assertEquals(prism, library.remove(first).selected?.path)
         assertNull(library.remove(prism).selected)
         assertTrue(first.resolve("mods").isDirectory())
         assertTrue(prism.resolve("config").isDirectory())
+        assertEquals("name=Prism instance\n", prism.parent.resolve("instance.cfg").readText())
+        assertEquals("https://example.org/pack", library.select(first).selected?.wikiUrl)
     }
 
     @Test
     fun ignoresInvalidAndEscapingImagesAndFindsFancyMenuAssets() {
-        val root = pack("Starfall")
+        val root = pack("Example")
         temp.resolve("outside.png").writeBytes(png)
         root.resolve("PCL").createDirectories().resolve("Setup.ini")
             .writeText("LogoCustom:True\nLogo:../outside.png\n")
@@ -180,10 +168,9 @@ class LauncherLibraryTest {
         root.resolve("config/fancymenu").createDirectories().resolve("options.txt")
             .writeText("B:show_custom_window_icon = 'true';\nS:custom_window_icon_32 = 'custom.png';\n")
         root.resolve("custom.png").writeBytes(png)
-        root.resolve("Starfall.json").writeText("""{"id":"Starfall","inheritsFrom":"1.21.1"}""")
+        root.resolve("Example.json").writeText("""{"id":"Example","inheritsFrom":"1.21.1"}""")
         val library = LauncherLibrary(settings)
         val selected = assertNotNull(library.select(root).selected)
-        assertTrue(selected.starfall)
         assertEquals("1.21.1", selected.version)
         assertEquals(root.resolve("custom.png").toRealPath(), selected.icon)
         assertNull(selected.background)
@@ -195,9 +182,179 @@ class LauncherLibraryTest {
     fun invalidGameDirectoryAndBrokenSettingsAreNotSaved() {
         val library = LauncherLibrary(settings)
         assertFailsWith<IllegalArgumentException> { library.select(temp) }
-        val invalid = """{"paths":"bad value","unknown":true}"""
-        settings.writeText(invalid)
+        assertFalse(settingsFile.exists())
+        savePaths(listOf(Path.of("relative")))
+        val previous = settingsFile.readText()
         assertFailsWith<IllegalArgumentException> { library.select(pack("One")) }
-        assertEquals(invalid, settings.readText())
+        assertEquals(previous, settingsFile.readText())
+    }
+
+    @Test
+    fun encyclopediaOnlyComesFromTheModpackSectionOfTheSelectedInstance() {
+        val game = pack("Active")
+        val config = game.resolve("config/dlc_manager").createDirectories().resolve("config.dc")
+        val library = LauncherLibrary(settings)
+        library.select(game)
+        for (bad in listOf("file:///secret", "https://user@example.org/", "http:///path", "")) {
+            config.writeText("[ui]\nmodpackUrl = \"https://example.org/ui\"\n[modpack]\nmodpackUrl = \"$bad\"\n")
+            assertEquals("", library.read().selected?.wikiUrl)
+        }
+        config.writeText("[ui]\nmodpackUrl = \"https://example.org/ui\"\n")
+        assertEquals("", library.read().selected?.wikiUrl)
+        config.writeText("[modpack]\nmodpackUrl = \"https://example.org/new\"\n")
+        assertEquals("https://example.org/new", library.read().selected?.wikiUrl)
+    }
+
+    @Test
+    fun importingAVersionsFolderAddsInstancesOnceAndKeepsTheCurrentGame() {
+        val current = pack("Existing")
+        val first = pack("versions/Alpha")
+        val second = pack("versions/Beta")
+        second.resolve("instance.json").writeText("""{"name":"XMCL pack","runtime":{"minecraft":"1.20.1"}}""")
+        first.resolve("Alpha.json").writeText("""{"id":"Alpha","inheritsFrom":"1.21.1"}""")
+        temp.resolve("versions/Empty/config").createDirectories()
+        pack("versions/Archive/Hidden")
+        val outside = pack("Outside")
+        runCatching { java.nio.file.Files.createSymbolicLink(first.parent.resolve("Link"), outside) }
+        savePaths(listOf(current, first), current)
+        val library = LauncherLibrary(settings)
+        val imported = library.importDirectory(first.parent)
+        assertTrue(imported.isContainer)
+        assertEquals(listOf(first, second), imported.instances)
+        assertEquals(listOf(current, first, second), imported.snapshot.packs.map { it.path })
+        assertEquals(current, imported.snapshot.selected?.path)
+        assertEquals("1.21.1", imported.snapshot.packs[1].version)
+        assertEquals("XMCL pack", imported.snapshot.packs[2].name)
+        assertEquals(imported, library.importDirectory(first.parent.resolve(".")))
+        assertEquals(imported.snapshot, LauncherLibrary(settings).read())
+    }
+
+    @Test
+    fun explicitImportSelectsOneGameOrTheFirstNewInstanceWhenTheCurrentOneIsUnavailable() {
+        val missing = temp.resolve("Missing")
+        savePaths(listOf(missing), missing)
+        val first = pack("My Games/Alpha/.minecraft")
+        val second = pack("My Games/Beta/minecraft")
+        first.parent.resolve("instance.cfg").writeText("name=Alpha\n")
+        second.parent.resolve("mmc-pack.json").writeText("""{"components":[]}""")
+        val library = LauncherLibrary(settings)
+        val imported = library.importDirectory(first.parent.parent)
+        assertEquals(listOf(missing, first, second), imported.snapshot.packs.map { it.path })
+        assertEquals(first, imported.snapshot.selected?.path)
+        val prism = library.importDirectory(second.parent)
+        assertFalse(prism.isContainer)
+        assertEquals(listOf(second), prism.instances)
+        assertEquals(second, prism.snapshot.selected?.path)
+        val third = pack("Other/Third")
+        pack("Other/Fourth")
+        val selected = library.importDirectory(third)
+        assertFalse(selected.isContainer)
+        assertEquals(third, selected.snapshot.selected?.path)
+        assertEquals(listOf(missing, first, second, third), selected.snapshot.packs.map { it.path })
+    }
+
+    @Test
+    fun cannotImportEmptyOrOversizedCollectionsAndNeverPartiallyWritesThem() {
+        val library = LauncherLibrary(settings)
+        val empty = temp.resolve("Empty").createDirectories()
+        assertFailsWith<NoGameInstancesException> { library.importDirectory(empty) }
+        assertFalse(settingsFile.exists())
+        val existing = List(127) { temp.resolve("Existing-$it") }
+        savePaths(existing, existing.first())
+        val previous = settingsFile.readText()
+        pack("versions/One")
+        pack("versions/Two")
+        assertFailsWith<LauncherLibraryFullException> { library.importDirectory(temp.resolve("versions")) }
+        assertEquals(previous, settingsFile.readText())
+    }
+
+    @Test
+    fun gameLaunchSelectsXmclAndPersistsNeighboringInstancesWithoutChangingTheirFiles() {
+        val library = LauncherLibrary(settings)
+        val old = pack("Other")
+        val game = pack("XMCL/instances/Active")
+        val second = pack("XMCL/instances/Other")
+        val metadata = """{"name":"Custom","runtime":{"minecraft":"1.21.1"},"icon":"art/icon.png"}"""
+        game.resolve("instance.json").writeText(metadata)
+        game.resolve("art").createDirectories().resolve("icon.png").writeBytes(png)
+        second.resolve("instance.json").writeText("""{"name":"Neighbor","runtime":{"minecraft":"1.20.1"}}""")
+        temp.resolve("XMCL/instances/Not a pack/config").createDirectories()
+        library.select(old)
+        assertEquals(2, library.select(game).packs.size)
+        library.select(old)
+        val current = assertNotNull(library.selectGameInstance(game).selected)
+        assertEquals(game, current.path)
+        assertEquals("Custom", current.name)
+        assertEquals("1.21.1", current.version)
+        assertEquals(game.resolve("art/icon.png").toRealPath(), current.icon)
+        val reopened = LauncherLibrary(settings).read()
+        assertEquals(current, reopened.selected)
+        assertEquals(listOf(old, game, second), reopened.packs.map { it.path })
+        assertEquals("Neighbor", reopened.packs.last().name)
+        assertEquals(reopened, library.selectGameInstance(game))
+        assertEquals(metadata, game.resolve("instance.json").readText())
+    }
+
+    @Test
+    fun recognizesBothPrismGameFolderNamesAndUsesTheMinecraftComponent() {
+        val active = pack("Prism/instances/Active/minecraft")
+        val neighbor = pack("Prism/instances/Other/.minecraft")
+        active.parent.resolve("instance.cfg").writeText("name=Prism\n")
+        active.parent.resolve("mmc-pack.json").writeText(
+            """{"components":[{"uid":"net.minecraftforge","version":"47.2"},{"uid":"net.minecraft","version":"1.20.1"}]}""",
+        )
+        neighbor.parent.resolve("instance.cfg").writeText("name=Other\n")
+        val library = LauncherLibrary(settings)
+        val result = library.selectGameInstance(active)
+        assertEquals("1.20.1", result.selected?.version)
+        assertEquals("Prism", result.selected?.name)
+        assertEquals(listOf(active, neighbor), library.read().packs.map { it.path })
+        assertEquals(neighbor, library.selectGameInstance(neighbor).selected?.path)
+        assertEquals(2, library.read().packs.size)
+    }
+
+    @Test
+    fun discoversPeersOutsideNamedContainersOnlyWhenThereIsLauncherEvidence() {
+        val game = pack("Custom/Current")
+        val unrelated = pack("Custom/Unrelated")
+        val neighbor = pack("Custom/Other")
+        neighbor.resolve("profile.json").writeText(
+            """{"metadata":{"name":"Other profile","game_version":"1.19.2","icon":"../Unrelated/icon.png"}}""",
+        )
+        unrelated.resolve("icon.png").writeBytes(png)
+        val library = LauncherLibrary(settings)
+        assertEquals(game, library.selectGameInstance(game).packs.single().path)
+        game.resolve("profile.json").writeText("""{"metadata":{"name":"Active","game_version":"1.19.2"}}""")
+        val snapshot = library.selectGameInstance(game)
+        assertEquals(listOf(game, neighbor), snapshot.packs.map { it.path })
+        assertEquals("Other profile", snapshot.packs.last().name)
+        assertEquals("1.19.2", snapshot.packs.last().version)
+        assertNull(snapshot.packs.last().icon)
+    }
+
+    @Test
+    fun discoveryNeverFollowsLinksOrScansDescendants() {
+        val current = pack("versions/One")
+        val sibling = pack("versions/Two")
+        val outside = pack("Outside")
+        pack("versions/Nested/Child")
+        runCatching { java.nio.file.Files.createSymbolicLink(current.parent.resolve("Link"), outside) }
+        val snapshot = LauncherLibrary(settings).selectGameInstance(current)
+        assertEquals(listOf(current, sibling), snapshot.packs.map { it.path })
+    }
+
+    @Test
+    fun desktopLockUsesTheManagerStateDirectory() {
+        val previous = System.setProperty("dlc_manager.user.dir", temp.toString())
+        try {
+            assertNotNull(SingleInstance.acquireOrForward(null)).use {
+                assertTrue(DlcUserPaths.stateFile("desktop.lock").isRegularFile())
+                assertNull(SingleInstance.acquireOrForward(null))
+            }
+            assertNotNull(SingleInstance.acquireOrForward(null)).close()
+        } finally {
+            if (previous == null) System.clearProperty("dlc_manager.user.dir")
+            else System.setProperty("dlc_manager.user.dir", previous)
+        }
     }
 }

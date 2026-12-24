@@ -8,9 +8,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -19,7 +21,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
@@ -32,8 +33,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -58,10 +62,10 @@ private enum class NewsTab(val label: String, val empty: String) {
 }
 
 @Composable
-internal fun LauncherNews(controller: AppController, modifier: Modifier = Modifier) {
+internal fun LauncherNews(controller: AppController, modifier: Modifier = Modifier, expanded: Boolean = false) {
     val path = controller.launcher.selected?.takeIf { it.available }?.path
     val language = LocalLanguage.current
-    val shape = RoundedCornerShape(8.dp)
+    val shape = DlcColors.shapes.panel
     BoxWithConstraints(
         modifier.background(DlcColors.Panel.copy(alpha = 0.94f), shape)
             .border(1.dp, DlcColors.Border, shape).padding(horizontal = 14.dp, vertical = 8.dp),
@@ -69,13 +73,13 @@ internal fun LauncherNews(controller: AppController, modifier: Modifier = Modifi
     ) {
         val compact = maxHeight < 180.dp
         key(path, language) {
-            PackNews(controller, path, language, compact)
+            PackNews(controller, path, language, compact, expanded)
         }
     }
 }
 
 @Composable
-private fun PackNews(controller: AppController, path: Path?, language: String, compact: Boolean) {
+private fun PackNews(controller: AppController, path: Path?, language: String, compact: Boolean, expanded: Boolean) {
     if (path == null) {
         Text(tr("dlc_manager.launcher.no_pack"), style = LocalDlcTextStyles.current.muted)
         return
@@ -95,69 +99,98 @@ private fun PackNews(controller: AppController, path: Path?, language: String, c
         )
         return
     }
-    Column(Modifier.fillMaxWidth()) {
-        if (!compact) {
-            Text(
-                tr("dlc_manager.launcher.overview"),
-                style = LocalDlcTextStyles.current.sectionTitle,
-                modifier = Modifier.padding(bottom = 6.dp),
-            )
-        }
-        Row(Modifier.fillMaxWidth()) {
-            Stat(tr("dlc_manager.launcher.enabled"), overview.enabled, Modifier.weight(1f)) {
-                controller.openLocal(LocalTab.DLC)
+    if (expanded) {
+        Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(if (compact) 16.dp else 28.dp)) {
+            Column(Modifier.weight(1.1f).fillMaxHeight().padding(vertical = if (compact) 6.dp else 12.dp)) {
+                Text(launcherText("overview"), style = LocalDlcTextStyles.current.sectionTitle)
+                Spacer(Modifier.height(if (compact) 10.dp else 16.dp))
+                OverviewActions(controller, overview, true)
             }
-            Stat(tr(LocalTab.PRESET.labelKey), overview.presets, Modifier.weight(1f)) {
-                controller.openLocal(LocalTab.PRESET)
-            }
-            Stat(tr(LocalTab.PACK.labelKey), overview.packs, Modifier.weight(1f)) {
-                controller.openLocal(LocalTab.PACK)
-            }
-            Stat(tr("dlc_manager.launcher.updates"), overview.updates.size, Modifier.weight(1f)) {
-                controller.openLocal(LocalTab.UPDATE)
+            Column(Modifier.weight(1f).fillMaxHeight()) {
+                NewsFeed(controller, overview, compact)
             }
         }
-        var current by remember { mutableStateOf(NewsTab.EVENTS) }
-        Row(
-            Modifier.fillMaxWidth().selectableGroup().padding(top = if (compact) 2.dp else 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            for (tab in NewsTab.entries) {
-                val active = current == tab
-                Column(
-                    Modifier.selectable(active, role = Role.Tab) { current = tab },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Text(
-                        tr("dlc_manager.launcher." + tab.label),
-                        style = LocalDlcTextStyles.current.bodyStrong,
-                        color = if (active) DlcColors.Text else DlcColors.TextMuted,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
-                    )
-                    Spacer(Modifier.width(38.dp).height(2.dp).background(if (active) DlcColors.Accent else Color.Transparent))
-                }
+    } else {
+        Column(Modifier.fillMaxWidth()) {
+            if (!compact) {
+                Text(
+                    launcherText("overview"),
+                    style = LocalDlcTextStyles.current.sectionTitle,
+                    modifier = Modifier.padding(bottom = 6.dp),
+                )
             }
-        }
-        HorizontalDivider(color = DlcColors.Border)
-        key(current) {
-            val scroll = rememberScrollState()
-            Box(Modifier.weight(1f).fillMaxWidth()) {
-                Column(Modifier.fillMaxWidth().verticalScroll(scroll).padding(end = 10.dp)) {
-                    Headlines(controller, overview, current)
-                }
-                VerticalScrollbar(rememberScrollbarAdapter(scroll), Modifier.align(Alignment.CenterEnd).fillMaxHeight())
-            }
+            OverviewActions(controller, overview, false)
+            NewsFeed(controller, overview, compact)
         }
     }
 }
 
 @Composable
-private fun Stat(label: String, count: Int?, modifier: Modifier, onClick: () -> Unit) {
-    Column(
-        modifier.clickable(role = Role.Button, onClick = onClick).padding(vertical = 3.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
+private fun OverviewActions(controller: AppController, overview: LauncherOverview, expanded: Boolean) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (expanded) 8.dp else 0.dp)) {
+        val tile = if (expanded) Modifier.weight(1f).fillMaxHeight()
+            .clip(DlcColors.shapes.row).background(DlcColors.RowHover) else Modifier.weight(1f)
+        Stat(tr("dlc_manager.launcher.enabled"), overview.enabled, tile, expanded) {
+            controller.openLocal(LocalTab.DLC)
+        }
+        Stat(tr(LocalTab.PRESET.labelKey), overview.presets, tile, expanded) {
+            controller.openLocal(LocalTab.PRESET)
+        }
+        Stat(tr(LocalTab.PACK.labelKey), overview.packs, tile, expanded) {
+            controller.openLocal(LocalTab.PACK)
+        }
+        Stat(tr("dlc_manager.launcher.updates"), overview.updates.size, tile, expanded) {
+            controller.openLocal(LocalTab.UPDATE)
+        }
+    }
+}
+
+@Composable
+private fun ColumnScope.NewsFeed(
+    controller: AppController, overview: LauncherOverview, compact: Boolean,
+) {
+    var current by remember { mutableStateOf(NewsTab.EVENTS) }
+    Row(
+        Modifier.fillMaxWidth().selectableGroup().padding(top = if (compact) 2.dp else 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(count?.toString() ?: "-", style = LocalDlcTextStyles.current.title.copy(fontSize = 20.sp))
+        for (tab in NewsTab.entries) {
+            val active = current == tab
+            Column(
+                Modifier.selectable(active, role = Role.Tab) { current = tab },
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    tr("dlc_manager.launcher." + tab.label),
+                    style = LocalDlcTextStyles.current.bodyStrong,
+                    color = if (active) DlcColors.Text else DlcColors.TextMuted,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
+                )
+                Spacer(Modifier.width(38.dp).height(2.dp).background(if (active) DlcColors.Accent else Color.Transparent))
+            }
+        }
+    }
+    HorizontalDivider(color = DlcColors.Border)
+    key(current) {
+        val scroll = rememberScrollState()
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth().verticalScroll(scroll).padding(end = 10.dp)) {
+                Headlines(controller, overview, current)
+            }
+            VerticalScrollbar(rememberScrollbarAdapter(scroll), Modifier.align(Alignment.CenterEnd).fillMaxHeight())
+        }
+    }
+}
+
+@Composable
+private fun Stat(label: String, count: Int?, modifier: Modifier, expanded: Boolean, onClick: () -> Unit) {
+    Column(
+        modifier.pointerHoverIcon(PointerIcon.Hand).clickable(role = Role.Button, onClick = onClick).padding(vertical = 3.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(count?.toString() ?: "–", style = LocalDlcTextStyles.current.title.copy(fontSize = if (expanded) 28.sp else 20.sp))
+        if (expanded) Spacer(Modifier.height(4.dp))
         Text(label, style = LocalDlcTextStyles.current.caption, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

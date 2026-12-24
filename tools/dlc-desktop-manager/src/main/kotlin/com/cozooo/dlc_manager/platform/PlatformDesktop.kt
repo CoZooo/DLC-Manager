@@ -23,6 +23,24 @@ object PlatformDesktop {
         }
     }
 
+    internal val macFolderAppleScript: String = """
+        on run argv
+            set promptText to item 1 of argv
+            set directoryPath to item 2 of argv
+            try
+                if directoryPath is "" then
+                    set selectedFolder to choose folder with prompt promptText with invisibles and showing package contents
+                else
+                    set initialFolder to (POSIX file directoryPath) as alias
+                    set selectedFolder to choose folder with prompt promptText default location initialFolder with invisibles and showing package contents
+                end if
+                return POSIX path of selectedFolder
+            on error number -128
+                return ""
+            end try
+        end run
+    """.trimIndent()
+
     internal val macDialogAppleScript: String = """
         use framework "Foundation"
         use framework "AppKit"
@@ -53,9 +71,9 @@ object PlatformDesktop {
                 if pName is not "" then panel's setNameFieldStringValue:pName
             else
                 set panel to current application's NSOpenPanel's openPanel()
-                panel's setCanChooseDirectories:(pMode is "dir")
-                panel's setCanChooseFiles:(pMode is not "dir")
-                panel's setCanCreateDirectories:(pMode is "dir")
+                panel's setCanChooseDirectories:false
+                panel's setCanChooseFiles:true
+                panel's setCanCreateDirectories:false
                 panel's setAllowsMultipleSelection:(pMode is "multi")
             end if
 
@@ -64,7 +82,7 @@ object PlatformDesktop {
                 panel's setDirectoryURL:(current application's NSURL's fileURLWithPath:pDir)
             end if
 
-            if pMode is not "dir" and (count of argList) > 4 then
+            if (count of argList) > 4 then
                 set extList to items 5 thru -1 of argList
                 set utTypes to current application's NSMutableArray's array()
                 repeat with ext in extList
@@ -97,7 +115,8 @@ object PlatformDesktop {
     """.trimIndent()
 
     internal val windowsDialogScript: String = """
-        [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+        ${'$'}ErrorActionPreference = 'Stop'
+        [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new(${'$'}false)
         Add-Type -AssemblyName System.Windows.Forms
         ${'$'}mode = ${'$'}env:DLC_DIALOG_MODE
         ${'$'}title = ${'$'}env:DLC_DIALOG_TITLE
@@ -125,7 +144,6 @@ object PlatformDesktop {
             ${'$'}owner.Activate()
             if (${'$'}mode -eq 'dir') {
                 ${'$'}dlg = New-Object System.Windows.Forms.FolderBrowserDialog
-                ${'$'}dlg.UseDescriptionForTitle = ${'$'}true
                 ${'$'}dlg.ShowNewFolderButton = ${'$'}true
                 if (-not [string]::IsNullOrWhiteSpace(${'$'}title)) { ${'$'}dlg.Description = ${'$'}title }
                 if (-not [string]::IsNullOrWhiteSpace(${'$'}dir)) { ${'$'}dlg.SelectedPath = ${'$'}dir }
@@ -197,12 +215,14 @@ object PlatformDesktop {
         @Suppress("UNUSED_PARAMETER") window: NucleusWindow?,
         title: String? = null,
         initialDirectory: Path? = null,
+        onFailure: (Throwable) -> Unit = {},
     ): Path? = runDialog(
         mode = "dir",
         title = title,
         initialDirectory = initialDirectory?.takeIf { it.isDirectory() },
         suggestedName = null,
         extensions = emptyList(),
+        onFailure = onFailure,
     ).firstOrNull()
 
     suspend fun pickSingleFile(
@@ -273,13 +293,23 @@ object PlatformDesktop {
     }
 
     internal fun parseDialogOutput(stdout: String, multi: Boolean): List<Path> {
-        val parsed = stdout
+        val parsed = stdout.removePrefix("\uFEFF")
             .lineSequence()
             .map { it.trimEnd('\r', '\n') }
             .filter { it.isNotBlank() }
             .mapNotNull { line -> runCatching { Path.of(line).toAbsolutePath().normalize() }.getOrNull() }
             .toList()
         return if (multi) parsed else parsed.take(1)
+    }
+
+    internal fun parseDirectoryOutput(stdout: String): Path? {
+        val line = stdout.removePrefix("\uFEFF").trimEnd('\r', '\n')
+        if (line.isBlank()) return null
+        val selected = runCatching { Path.of(line).normalize() }.getOrNull()
+        if ('\r' in line || '\n' in line || selected == null || !selected.isAbsolute || !selected.isDirectory()) {
+            throw IOException("The folder picker did not return an accessible directory")
+        }
+        return selected
     }
 
     internal fun buildMacDialogCommand(
@@ -291,6 +321,13 @@ object PlatformDesktop {
     ): List<String> = buildList {
         add("osascript")
         add("-e")
+        if (mode == "dir") {
+            add(macFolderAppleScript)
+            add("--")
+            add(title.orEmpty())
+            add(initialDirectory?.toAbsolutePath()?.normalize()?.toString().orEmpty())
+            return@buildList
+        }
         add(macDialogAppleScript)
         add("--")
         add(mode)
@@ -405,37 +442,36 @@ object PlatformDesktop {
         initialDirectory: Path?,
         suggestedName: String?,
         extensions: List<String>,
-    ): List<Path> = withContext(Dispatchers.IO) {
-        val multi = mode == "multi"
-        when (currentOs) {
-            DesktopOs.MACOS -> {
-                val cmd = buildMacDialogCommand(mode, title, initialDirectory, suggestedName, extensions)
-                executeDialogCommand(cmd, env = emptyMap(), multi = multi) ?: emptyList()
+        onFailure: (Throwable) -> Unit = {},
+    ): List<Path> = try {
+        withContext(Dispatchers.IO) {
+            val stdout = when (currentOs) {
+                DesktopOs.MACOS -> executeDialogCommand(
+                    buildMacDialogCommand(mode, title, initialDirectory, suggestedName, extensions),
+                )
+                DesktopOs.WINDOWS -> executeDialogCommand(
+                    listOf("powershell.exe", "-NoProfile", "-NonInteractive", "-STA", "-Command", windowsDialogScript),
+                    buildWindowsDialogEnv(mode, title, initialDirectory, suggestedName, extensions),
+                )
+                DesktopOs.LINUX -> try {
+                    executeDialogCommand(buildZenityCommand(mode, title, initialDirectory, suggestedName, extensions))
+                } catch (_: IOException) {
+                    executeDialogCommand(buildKdialogCommand(mode, title, initialDirectory, suggestedName, extensions))
+                }
+                DesktopOs.OTHER -> throw IOException("Folder picker unavailable")
             }
-            DesktopOs.WINDOWS -> {
-                val cmd = listOf("powershell.exe", "-NoProfile", "-NonInteractive", "-STA", "-Command", windowsDialogScript)
-                val env = buildWindowsDialogEnv(mode, title, initialDirectory, suggestedName, extensions)
-                executeDialogCommand(cmd, env = env, multi = multi) ?: emptyList()
-            }
-            DesktopOs.LINUX -> {
-                val zenity = buildZenityCommand(mode, title, initialDirectory, suggestedName, extensions)
-                executeDialogCommand(zenity, env = emptyMap(), multi = multi)
-                    ?: executeDialogCommand(
-                        buildKdialogCommand(mode, title, initialDirectory, suggestedName, extensions),
-                        env = emptyMap(),
-                        multi = multi,
-                    )
-                    ?: emptyList()
-            }
-            DesktopOs.OTHER -> emptyList()
+            if (mode == "dir") listOfNotNull(parseDirectoryOutput(stdout))
+            else parseDialogOutput(stdout, mode == "multi")
         }
+    } catch (error: IOException) {
+        onFailure(error)
+        emptyList()
     }
 
     private fun executeDialogCommand(
         command: List<String>,
-        env: Map<String, String>,
-        multi: Boolean,
-    ): List<Path>? = try {
+        env: Map<String, String> = emptyMap(),
+    ): String = try {
         val builder = ProcessBuilder(command)
             .redirectError(ProcessBuilder.Redirect.DISCARD)
         if (env.isNotEmpty()) {
@@ -444,15 +480,13 @@ object PlatformDesktop {
         val process = builder.start()
         val stdout = process.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
         val exitCode = process.waitFor()
-        if (exitCode != 0 || stdout.isBlank()) {
-            emptyList()
-        } else {
-            parseDialogOutput(stdout, multi)
+        when {
+            exitCode == 0 -> stdout
+            currentOs == DesktopOs.LINUX && exitCode == 1 -> ""
+            else -> throw IOException("Folder picker failed with status $exitCode")
         }
-    } catch (_: IOException) {
-        null
     } catch (_: InterruptedException) {
         Thread.currentThread().interrupt()
-        emptyList()
+        ""
     }
 }

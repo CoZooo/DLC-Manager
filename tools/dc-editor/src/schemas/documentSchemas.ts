@@ -336,6 +336,9 @@ const configUiSection: SectionSchema = {
   key: "ui",
   label: "[ui]",
   fields: [
+    ...dlcLanguages.get("config")!.category(["ui"]).fields
+      .filter((field) => field.name === "backgroundImage")
+      .map(({ name }) => ({ key: name, label: name, kind: "text" as const, help: "static.help.configBackgroundImage" })),
     { key: "isEnableAllButtonShown", label: "isEnableAllButtonShown", kind: "boolean", help: "static.help.configEnableAllButton" },
     { key: "isConfigButtonShown", label: "isConfigButtonShown", kind: "boolean", help: "static.help.configConfigButton" },
     { key: "isUButtomShown", label: "isUButtomShown", kind: "boolean", help: "static.help.configUButton" },

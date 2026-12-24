@@ -9,11 +9,7 @@ import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.net.URLEncoder;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -37,9 +33,6 @@ public final class DlcCurseForgeClient {
     };
     private static final int API_KEY_PART2_SEED = 0xA5;
     private static String API_KEY_CACHE;
-    private static final HttpClient CLIENT = HttpClient.newBuilder()
-        .connectTimeout(Duration.ofMillis(DlcConfig.getConnectTimeoutMs()))
-        .build();
     private static final Map<String, CurseForgeFile> CACHE = new ConcurrentHashMap<>();
     private static final Map<String, List<CurseForgeFile>> FILES_CACHE = new ConcurrentHashMap<>();
     private static final int FILE_PAGE_SIZE = 50;
@@ -551,15 +544,7 @@ public final class DlcCurseForgeClient {
         IOException lastError = null;
         for (int attempt = 1; attempt <= API_MAX_ATTEMPTS; attempt++) {
             try {
-                HttpRequest.Builder builder = HttpRequest.newBuilder()
-                    .uri(URI.create(endpoint))
-                    .header("User-Agent", "DLC-Manager")
-                    .timeout(Duration.ofMillis(DlcConfig.getTaskTimeoutMs()))
-                    .GET();
-                if (apiKey != null && !apiKey.isBlank()) {
-                    builder.header("x-api-key", apiKey);
-                }
-                HttpResponse<String> response = CLIENT.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+                var response = DlcSharedService.catalogRequest(endpoint, null, apiKey);
                 if (response.statusCode() < 200 || response.statusCode() >= 300) {
                     if (isRetryableStatus(response.statusCode()) && attempt < API_MAX_ATTEMPTS) {
                         continue;

@@ -14,6 +14,36 @@ import kotlin.io.path.fileSize
 import kotlin.io.path.moveTo
 
 object DlcSharedService {
+    @JvmRecord
+    data class CatalogResponse(val statusCode: Int, val body: String)
+
+    @JvmStatic
+    @Throws(IOException::class, InterruptedException::class)
+    fun catalogRequest(endpoint: String, body: String?, apiKey: String?): CatalogResponse {
+        if (Thread.interrupted()) throw InterruptedException()
+        val connection = URI.create(endpoint).toURL().openConnection() as HttpURLConnection
+        try {
+            connection.instanceFollowRedirects = false
+            connection.connectTimeout = DlcConfig.getConnectTimeoutMs()
+            connection.readTimeout = DlcConfig.getTaskTimeoutMs()
+            connection.setRequestProperty("User-Agent", "DLC-Manager")
+            if (!apiKey.isNullOrBlank()) connection.setRequestProperty("x-api-key", apiKey)
+            if (body != null) {
+                val bytes = body.toByteArray(Charsets.UTF_8)
+                connection.requestMethod = "POST"
+                connection.setRequestProperty("Content-Type", "application/json")
+                connection.doOutput = true
+                connection.setFixedLengthStreamingMode(bytes.size)
+                connection.outputStream.use { it.write(bytes) }
+            }
+            val status = connection.responseCode
+            if (status !in 200..299) return CatalogResponse(status, "")
+            return CatalogResponse(status, connection.inputStream.use { it.readBytes().toString(Charsets.UTF_8) })
+        } finally {
+            connection.disconnect()
+        }
+    }
+
     fun interface ProgressListener {
         fun onProgress(downloadedBytes: Long, totalBytes: Long)
 

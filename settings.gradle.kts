@@ -57,11 +57,7 @@ fun requestedStoneNodes(allVersionNodes: List<String>): List<String> {
 
 gradle.beforeProject {
     if (Regex("""\d+\.\d+(?:\.\d+)?-.+""").matches(name)) {
-        val javaOnly = providers.gradleProperty("enable_kotlin")
-            .map { it.toBooleanStrictOrNull() == false }
-            .getOrElse(false)
-        val nodeBuildDir = rootProject.layout.buildDirectory.dir(if (javaOnly) "java-only/$name" else name)
-        layout.buildDirectory.set(nodeBuildDir)
+        layout.buildDirectory.set(rootProject.layout.buildDirectory.dir(name))
     }
 }
 
@@ -100,10 +96,6 @@ stonecutter {
     }
 
     create(rootProject)
-}
-
-includeBuild("tools/dlc-javafx-manager") {
-    name = "dlcJavafxManager"
 }
 
 includeBuild("tools/dlc-desktop-manager") {

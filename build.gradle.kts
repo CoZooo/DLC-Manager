@@ -11,6 +11,7 @@ import me.modmuss50.mpp.platforms.curseforge.CurseforgeOptions
 import me.modmuss50.mpp.platforms.modrinth.ModrinthOptions
 import org.gradle.api.Project
 import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.FileCollection
 import org.gradle.api.provider.Provider
 import org.gradle.api.services.BuildService
@@ -18,7 +19,6 @@ import org.gradle.api.services.BuildServiceParameters
 import org.gradle.jvm.toolchain.JavaLanguageVersion
 import org.gradle.jvm.toolchain.JavaToolchainService
 import org.gradle.api.tasks.Copy
-import org.gradle.api.tasks.Delete
 import org.gradle.api.tasks.GradleBuild
 import org.gradle.api.tasks.JavaExec
 import org.gradle.api.tasks.SourceSetContainer
@@ -227,6 +227,15 @@ fun Project.optionalProp(name: String): String? =
 
 fun Project.booleanProp(name: String, fallback: Boolean = false): Boolean =
     optionalProp(name)?.toBoolean() ?: fallback
+
+fun Project.configureIdeSources(modelTask: String) {
+    tasks.matching { it.name == modelTask }.configureEach {
+        dependsOn(
+            gradle.includedBuild("dlcBootstrap").task(":prepareIdeSources"),
+            gradle.includedBuild("dlcDesktopManager").task(":syncSharedKotlin"),
+        )
+    }
+}
 
 fun String?.asPublishValue(): String? {
     val value = this?.trim()?.takeIf { it.isNotEmpty() } ?: return null
@@ -452,13 +461,7 @@ if (!rootProject.extensions.extraProperties.has("dlcRootBuildTasksConfigured")) 
         dependsOn(gradle.includedBuild("dlcBootstrap").task(":test"))
     }
 
-    tasks.matching { it.name == "prepareKotlinBuildScriptModel" }.configureEach {
-        dependsOn(
-            gradle.includedBuild("dlcBootstrap").task(":prepareIdeSources"),
-            gradle.includedBuild("dlcJavafxManager").task(":syncReusedCommonJava"),
-            gradle.includedBuild("dlcDesktopManager").task(":syncSharedKotlin"),
-        )
-    }
+    configureIdeSources("prepareKotlinBuildScriptModel")
 
     fun registerIncludedBuildTask(name: String, groupName: String, descriptionText: String, buildName: String, taskPath: String) {
         tasks.register(name) {
@@ -498,24 +501,12 @@ if (!rootProject.extensions.extraProperties.has("dlcRootBuildTasksConfigured")) 
         dependsOn("helperPublish")
     }
 
-    registerIncludedBuildTask("javafxManagerBuild", "build", "Build the JavaFX DLC Manager desktop application.", "dlcJavafxManager", ":build")
-    registerIncludedBuildTask("javafxManagerTest", "verification", "Run JavaFX DLC Manager tests.", "dlcJavafxManager", ":test")
-    registerIncludedBuildTask("javafxManagerRun", "application", "Run the JavaFX DLC Manager desktop application.", "dlcJavafxManager", ":run")
-    registerIncludedBuildTask("javafxManagerJarWin", "distribution", "Build the JavaFX DLC Manager runnable jar for Windows.", "dlcJavafxManager", ":jarWin")
-    registerIncludedBuildTask("javafxManagerJarLinux", "distribution", "Build the JavaFX DLC Manager runnable jar for Linux x64.", "dlcJavafxManager", ":jarLinux")
-    registerIncludedBuildTask("javafxManagerJarLinuxAarch64", "distribution", "Build the JavaFX DLC Manager runnable jar for Linux aarch64.", "dlcJavafxManager", ":jarLinuxAarch64")
-    registerIncludedBuildTask("javafxManagerJarMacX64", "distribution", "Build the JavaFX DLC Manager runnable jar for macOS x64.", "dlcJavafxManager", ":jarMacX64")
-    registerIncludedBuildTask("javafxManagerJarMacAarch64", "distribution", "Build the JavaFX DLC Manager runnable jar for macOS aarch64.", "dlcJavafxManager", ":jarMacAarch64")
-    registerIncludedBuildTask("javafxManagerJarAll", "distribution", "Build the JavaFX DLC Manager runnable jars for all supported platforms.", "dlcJavafxManager", ":jarAll")
-    registerIncludedBuildTask("javafxManagerInstaller", "distribution", "Build the JavaFX DLC Manager installer for the current platform.", "dlcJavafxManager", ":jpackageInstaller")
-    registerIncludedBuildTask("javafxManagerInstallers", "distribution", "Build both JavaFX DLC Manager installer formats for the current platform.", "dlcJavafxManager", ":jpackageInstallers")
-    registerIncludedBuildTask("javafxManagerNotarizedInstallers", "distribution", "Build, sign, and notarize both macOS JavaFX installer formats.", "dlcJavafxManager", ":notarizeInstallers")
-
     registerIncludedBuildTask("desktopManagerBuild", "build", "Build the Compose Desktop DLC Manager application.", "dlcDesktopManager", ":build")
     registerIncludedBuildTask("desktopManagerTest", "verification", "Run Compose Desktop DLC Manager tests.", "dlcDesktopManager", ":test")
     registerIncludedBuildTask("desktopManagerRun", "application", "Run the Compose Desktop DLC Manager application.", "dlcDesktopManager", ":run")
     registerIncludedBuildTask("desktopManagerRunRelease", "application", "Run the ProGuard-shrunk release Compose Desktop DLC Manager application.", "dlcDesktopManager", ":runRelease")
     registerIncludedBuildTask("desktopManagerDistributable", "distribution", "Build the ProGuard-shrunk Compose Desktop DLC Manager app bundle.", "dlcDesktopManager", ":createReleaseDistributable")
+    registerIncludedBuildTask("desktopManagerPortable", "distribution", "Package the portable desktop application.", "dlcDesktopManager", ":packagePortableDesktop")
     registerIncludedBuildTask("desktopManagerInstaller", "distribution", "Build the ProGuard-shrunk Compose Desktop DLC Manager installer for the current platform.", "dlcDesktopManager", ":packageReleaseDistributionForCurrentOS")
     registerIncludedBuildTask("desktopManagerInstallers", "distribution", "Build ProGuard-shrunk Compose Desktop DLC Manager installers for the current platform.", "dlcDesktopManager", ":packageReleaseDistributionForCurrentOS")
     registerIncludedBuildTask("desktopManagerNotarizedInstallers", "distribution", "Build, sign, and notarize macOS Compose Desktop installer formats.", "dlcDesktopManager", ":notarizeInstallers")
@@ -549,8 +540,6 @@ if (stoneNodes.contains(project.name)) {
     val nodeName = project.name
     val loaderName = stoneNodeLoader(nodeName)
     val minecraftVersion = stoneNodeMinecraftVersion(nodeName)
-    val kotlinEnabled = booleanProp("enable_kotlin", true)
-    val kotlinExcludeJavaCompile = kotlinEnabled && booleanProp("kotlin_exclude_java_compile", false)
     val publishDryRun = booleanProp("mod_publish_dry_run", false) ||
         (publishEnv("MOD_PUBLISH_DRY_RUN")?.toBooleanStrictOrNull() ?: false)
     val publishPlatforms = selectedModPublishPlatforms()
@@ -573,8 +562,7 @@ if (stoneNodes.contains(project.name)) {
         }
     }
 
-    val nodeBuildDirName = if (kotlinEnabled) nodeName else "java-only/$nodeName"
-    layout.buildDirectory.set(rootProject.layout.buildDirectory.dir(nodeBuildDirName))
+    layout.buildDirectory.set(rootProject.layout.buildDirectory.dir(nodeName))
 
     val javaVersion = prop("java_version").toInt()
     val javaToolchains = extensions.getByType<JavaToolchainService>()
@@ -638,13 +626,11 @@ if (stoneNodes.contains(project.name)) {
                 includeGroup("net.neoforged.gradle")
             }
         }
-        if (kotlinEnabled) {
-            maven {
-                name = "Kotlin for Forge"
-                url = uri("https://thedarkcolour.github.io/KotlinForForge/")
-                content {
-                    includeGroup("thedarkcolour")
-                }
+        maven {
+            name = "Kotlin for Forge"
+            url = uri("https://thedarkcolour.github.io/KotlinForForge/")
+            content {
+                includeGroup("thedarkcolour")
             }
         }
         maven {
@@ -745,31 +731,24 @@ if (stoneNodes.contains(project.name)) {
         }
     }
 
-    if (kotlinEnabled) {
-        pluginManager.apply("org.jetbrains.kotlin.jvm")
-        extensions.configure<KotlinJvmProjectExtension> {
-            jvmToolchain(javaVersion)
-            val runtime = when (loaderName) {
-                "fabric" -> prop("fabric_language_kotlin_version").substringAfter("+kotlin.")
-                else -> prop("kotlin_runtime_version")
-            }
-            val api = KotlinApi.fromVersion(runtime.substringBeforeLast('.'))
-            if (api < KotlinApi.KOTLIN_2_1) {
-                compilerOptions.apiVersion.set(KotlinApi.KOTLIN_2_1)
-                compilerOptions.freeCompilerArgs.add("-Xsuppress-version-warnings")
-            } else {
-                compilerOptions.apiVersion.set(api.coerceAtLeast(KotlinApi.KOTLIN_2_2))
-            }
+    pluginManager.apply("org.jetbrains.kotlin.jvm")
+    extensions.configure<KotlinJvmProjectExtension> {
+        jvmToolchain(javaVersion)
+        val runtime = when (loaderName) {
+            "fabric" -> prop("fabric_language_kotlin_version").substringAfter("+kotlin.")
+            else -> prop("kotlin_runtime_version")
+        }
+        val api = KotlinApi.fromVersion(runtime.substringBeforeLast('.'))
+        if (api < KotlinApi.KOTLIN_2_1) {
+            compilerOptions.apiVersion.set(KotlinApi.KOTLIN_2_1)
+            compilerOptions.freeCompilerArgs.add("-Xsuppress-version-warnings")
+        } else {
+            compilerOptions.apiVersion.set(api.coerceAtLeast(KotlinApi.KOTLIN_2_2))
         }
     }
 
     tasks.withType<JavaCompile>().configureEach {
         options.release.set(javaVersion)
-        if (name == "compileJava" && (minecraftVersion == "1.21.1" || minecraftVersion == "26.1")) {
-            doLast {
-                FtbControlRewardVoidClaimBridgePatcher.patch(destinationDirectory.get().asFile)
-            }
-        }
     }
     tasks.withType<KotlinCompile>().configureEach {
         compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.fromTarget(javaVersion.toString()))
@@ -843,16 +822,17 @@ if (stoneNodes.contains(project.name)) {
 
     val stonecutterBuild = extensions.getByType<StonecutterBuildExtension>()
 
-    if (kotlinEnabled) {
-        extensions.configure<KotlinJvmProjectExtension> {
-            sourceSets.named("main") {
-                kotlin.setSrcDirs(listOf(layout.projectDirectory.dir("src/main/kotlin")))
-            }
+    extensions.configure<KotlinJvmProjectExtension> {
+        sourceSets.named("main") {
+            kotlin.setSrcDirs(listOf(layout.projectDirectory.dir("src/main/kotlin")))
         }
     }
 
+    val kotlinClasses = tasks.named<KotlinCompile>("compileKotlin").flatMap { it.destinationDirectory }
     extensions.configure<SourceSetContainer> {
         named("main") {
+            java.setSrcDirs(emptyList<File>())
+            (output.classesDirs as ConfigurableFileCollection).setFrom(kotlinClasses)
             stonecutterBuild.tasks.configureSource(this)
         }
         named("test") {
@@ -860,40 +840,19 @@ if (stoneNodes.contains(project.name)) {
         }
     }
 
-    if (kotlinEnabled) {
-        val mainSources = stonecutterBuild.tasks.links.getByName("main").processed
-        tasks.named("compileKotlin") {
-            dependsOn(mainSources)
-        }
+    val mainSources = stonecutterBuild.tasks.links.getByName("main").processed
+    tasks.named("compileKotlin") {
+        dependsOn(mainSources)
     }
 
-    tasks.matching { it.name == "ideaSyncTask" }.configureEach {
-        dependsOn(
-            gradle.includedBuild("dlcBootstrap").task(":prepareIdeSources"),
-            gradle.includedBuild("dlcJavafxManager").task(":syncReusedCommonJava"),
-            gradle.includedBuild("dlcDesktopManager").task(":syncSharedKotlin"),
-        )
+    configureIdeSources("ideaSyncTask")
+
+    tasks.named<JavaCompile>("compileJava") {
+        enabled = false
+        setDependsOn(emptyList<Any>())
     }
 
-    if (kotlinExcludeJavaCompile) {
-        extensions.configure<SourceSetContainer> {
-            named("main") {
-                java.setSrcDirs(emptyList<File>())
-            }
-        }
-        tasks.named<JavaCompile>("compileJava") {
-            enabled = false
-            setDependsOn(emptyList<Any>())
-        }
-        val clearMainJavaClasses = tasks.register<Delete>("clearMainJavaClasses") {
-            delete(tasks.named<JavaCompile>("compileJava").flatMap { it.destinationDirectory })
-        }
-        tasks.named<Jar>("jar") {
-            dependsOn(clearMainJavaClasses)
-        }
-    }
-
-    val kffDependencyText = if (kotlinEnabled && (loaderName == "forge" || loaderName == "neoforge")) {
+    val kffDependencyText = if (loaderName == "forge" || loaderName == "neoforge") {
         """
 
         [[dependencies.${prop("mod_id")}]]
@@ -939,7 +898,7 @@ if (stoneNodes.contains(project.name)) {
         )
     }
 
-    if (loaderName == "fabric" && kotlinEnabled) {
+    if (loaderName == "fabric") {
         tasks.named<ProcessResources>("processResources") {
             inputs.property("fabricLanguageKotlinVersion", prop("fabric_language_kotlin_version"))
             doLast {
@@ -1000,10 +959,8 @@ if (stoneNodes.contains(project.name)) {
 
     configurations {
         maybeCreate("embedded")
-        if (loaderName == "neoforge" && kotlinEnabled) {
-            maybeCreate("kotlinForForgeModDiscovery")
-        }
         if (loaderName == "neoforge") {
+            maybeCreate("kotlinForForgeModDiscovery")
             named("testRuntimeClasspath") {
                 exclude(group = "net.neoforged", module = "neoforge")
             }
@@ -1046,7 +1003,7 @@ if (stoneNodes.contains(project.name)) {
         val apricityDependency = "com.sighs:ApricityUI-$loaderName-$minecraftVersion:$apricityUiVersion"
         add(modDependencyConfiguration, apricityDependency)
 
-        if (kotlinEnabled && loaderName != "forge") {
+        if (loaderName != "forge") {
             listOf(
                 "org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:${rootProject.prop("kotlin_coroutines_version")}",
                 "org.jetbrains.kotlinx:kotlinx-serialization-json-jvm:${rootProject.prop("kotlin_serialization_version")}",
@@ -1101,33 +1058,27 @@ if (stoneNodes.contains(project.name)) {
         }
 
         if (loaderName == "fabric") {
-            if (kotlinEnabled) {
-                add(modDependencyConfiguration, "net.fabricmc:fabric-language-kotlin:${prop("fabric_language_kotlin_version")}")
-            }
+            add(modDependencyConfiguration, "net.fabricmc:fabric-language-kotlin:${prop("fabric_language_kotlin_version")}")
         }
 
         if (loaderName == "forge") {
-            if (kotlinEnabled) {
-                add("implementation", "thedarkcolour:kotlinforforge:${prop("kotlin_for_forge_version")}")
-            }
+            add("implementation", "thedarkcolour:kotlinforforge:${prop("kotlin_for_forge_version")}")
         }
 
         if (loaderName == "neoforge") {
-            if (kotlinEnabled) {
-                add("kotlinForForgeModDiscovery", "thedarkcolour:kotlinforforge-neoforge:${prop("kotlin_for_forge_version")}") {
-                    isTransitive = false
-                }
-                if (minecraftVersion == "26.1") {
-                    val kotlinRuntimeVersion = optionalProp("kotlin_runtime_version")
-                        ?: error("Missing Kotlin runtime version for ${nodeName}")
-                    add(modDependencyConfiguration, "org.jetbrains.kotlin:kotlin-reflect:$kotlinRuntimeVersion")
-                }
-                add(modDependencyConfiguration, "thedarkcolour:kfflang-neoforge:${prop("kotlin_for_forge_version")}") {
-                    isTransitive = false
-                }
-                add(modDependencyConfiguration, "thedarkcolour:kffmod-neoforge:${prop("kotlin_for_forge_version")}") {
-                    isTransitive = false
-                }
+            add("kotlinForForgeModDiscovery", "thedarkcolour:kotlinforforge-neoforge:${prop("kotlin_for_forge_version")}") {
+                isTransitive = false
+            }
+            if (minecraftVersion == "26.1") {
+                val kotlinRuntimeVersion = optionalProp("kotlin_runtime_version")
+                    ?: error("Missing Kotlin runtime version for ${nodeName}")
+                add(modDependencyConfiguration, "org.jetbrains.kotlin:kotlin-reflect:$kotlinRuntimeVersion")
+            }
+            add(modDependencyConfiguration, "thedarkcolour:kfflang-neoforge:${prop("kotlin_for_forge_version")}") {
+                isTransitive = false
+            }
+            add(modDependencyConfiguration, "thedarkcolour:kffmod-neoforge:${prop("kotlin_for_forge_version")}") {
+                isTransitive = false
             }
         }
 
@@ -1156,9 +1107,8 @@ if (stoneNodes.contains(project.name)) {
         val distributionJar = rootProject.layout.projectDirectory.file(
             "output/${rootProject.prop("mod_version")}/DLC-Manager-${rootProject.prop("mod_version")}-$loaderName-$minecraftVersion.jar"
         )
-        val serviceBuild = if (kotlinEnabled) "build/dlc-bootstrap" else "build/java-only/dlc-bootstrap"
         val bootstrapJar = rootProject.layout.projectDirectory.file(
-            "$serviceBuild/services/$loaderName/DLC-Manager-bootstrap-$loaderName-$minecraftVersion-${rootProject.prop("mod_version")}.jar"
+            "build/dlc-bootstrap/services/$loaderName/DLC-Manager-bootstrap-$loaderName-$minecraftVersion-${rootProject.prop("mod_version")}.jar"
         )
         val payloadTaskName = if (tasks.findByName("remapJar") != null) "remapJar" else "jar"
         val devPayload = if (payloadTaskName == "remapJar") {
@@ -1205,7 +1155,7 @@ if (stoneNodes.contains(project.name)) {
         }
     }
 
-    if (loaderName == "neoforge" && kotlinEnabled) {
+    if (loaderName == "neoforge") {
         val discoveryJarName = "kotlinforforge-neoforge.jar"
         val discoveryJar = layout.buildDirectory.file("kotlinForForgeModDiscovery/$discoveryJarName")
         val prepareKotlinForForgeModDiscovery = tasks.register<Copy>("prepareKotlinForForgeModDiscovery") {
@@ -1252,9 +1202,8 @@ if (stoneNodes.contains(project.name)) {
         }
     }
     if (earlyLoading) {
-        val serviceBuild = if (kotlinEnabled) "build/dlc-bootstrap" else "build/java-only/dlc-bootstrap"
         val serviceJar = rootProject.layout.projectDirectory.file(
-            "$serviceBuild/services/$loaderName/DLC-Manager-bootstrap-$loaderName-$minecraftVersion-${rootProject.prop("mod_version")}.jar"
+            "build/dlc-bootstrap/services/$loaderName/DLC-Manager-bootstrap-$loaderName-$minecraftVersion-${rootProject.prop("mod_version")}.jar"
         )
         val remappedArchive = remappedJar.flatMap { it.archiveFile }
         val serviceJarFile = serviceJar.asFile

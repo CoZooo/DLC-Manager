@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.heightIn
@@ -20,12 +21,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -39,12 +36,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.cozooo.dlc_manager.i18n.I18n
 import com.cozooo.dlc_manager.i18n.tr
 import com.cozooo.dlc_manager.platform.DesktopPlatformProvider
+import com.cozooo.dlc_manager.platform.DownloadProxyMode
+import com.cozooo.dlc_manager.platform.DownloadProxyProtocol
 import com.cozooo.dlc_manager.platform.DownloadProxySettings
 import com.cozooo.dlc_manager.platform.LauncherSnapshot
 import com.cozooo.dlc_manager.platform.LocalDownloadProxy
@@ -52,7 +49,6 @@ import com.cozooo.dlc_manager.theme.DlcColors
 import com.cozooo.dlc_manager.theme.LocalDlcTextStyles
 import com.cozooo.dlc_manager.ui.components.ButtonVariant
 import com.cozooo.dlc_manager.ui.components.DlcButton
-import com.cozooo.dlc_manager.ui.components.DlcCheckbox
 import com.cozooo.dlc_manager.ui.components.DlcDropdown
 import com.cozooo.dlc_manager.ui.components.DlcTextField
 import com.cozooo.dlc_manager.ui.components.Glyph
@@ -70,9 +66,9 @@ fun ManagerSettingsOverlay(
     onThemeChanged: (String) -> Unit,
     onStyleChanged: (String) -> Unit,
     onBackdropChanged: (String) -> Unit,
-    onAuthorShortcutChanged: (Boolean, Boolean) -> Unit,
+    onAuthorShortcutChanged: (Boolean) -> Unit,
 ) {
-    val shape = RoundedCornerShape(8.dp)
+    val shape = DlcColors.shapes.compactDialog
     val scroll = rememberScrollState()
     Column(
         Modifier.width(704.dp).heightIn(max = 520.dp).clip(shape)
@@ -99,14 +95,14 @@ fun ManagerSettingsOverlay(
                         LauncherSetting("color_mode", launcher.activeTheme, listOf("light", "dark"), onThemeChanged)
                         if (!launcher.originalLayout) {
                             LauncherSetting("style", launcher.themeStyle, listOf("classic", "industrial", "arcade"), onStyleChanged)
-                            LauncherSetting("background", launcher.backdropMode, listOf("auto", "none", "starfall"), onBackdropChanged)
+                            LauncherSetting("background", launcher.backdropMode, listOf("auto", "none"), onBackdropChanged)
                         }
                     }
                 }
                 if (!launcher.originalLayout) {
                     HorizontalDivider(color = DlcColors.Border)
                     SettingsGroup(Glyph.FileCode2, tr("dlc_manager.launcher.author")) {
-                        AuthorShortcutSettings(launcher.authorShortcutEnabled, launcher.authorShortcutShowLabel, onAuthorShortcutChanged)
+                        AuthorShortcutSettings(launcher.authorShortcutEnabled, onAuthorShortcutChanged)
                     }
                 }
                 HorizontalDivider(color = DlcColors.Border)
@@ -141,6 +137,7 @@ private fun RowScope.LanguageSetting(provider: DesktopPlatformProvider, onLangua
         )
     }
     val currentCode = I18n.normalizeLanguage(provider.languageCode()) ?: I18n.FALLBACK_LANG
+    var saveFailed by remember { mutableStateOf(false) }
     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(tr("dlc_manager.language.label"), style = LocalDlcTextStyles.current.muted)
         DlcDropdown(
@@ -148,12 +145,15 @@ private fun RowScope.LanguageSetting(provider: DesktopPlatformProvider, onLangua
             options = options,
             onSelect = { next ->
                 if (next.code != currentCode) {
-                    provider.languageOverride = next.code
-                    onLanguageChanged(next.code)
+                    saveFailed = runCatching { provider.languageOverride = next.code }
+                        .onSuccess { onLanguageChanged(next.code) }.isFailure
                 }
             },
             label = { I18n.tr(it.labelKey) },
         )
+        if (saveFailed) {
+            Text(tr("dlc_manager.launcher.library_error"), style = LocalDlcTextStyles.current.caption, color = DlcColors.Error)
+        }
     }
 }
 
@@ -166,81 +166,62 @@ private fun RowScope.LauncherSetting(key: String, selected: String, choices: Lis
 }
 
 @Composable
-private fun AuthorShortcutSettings(enabled: Boolean, showLabel: Boolean, onChange: (Boolean, Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Row(
-            Modifier.weight(1f).heightIn(min = 44.dp).clip(RoundedCornerShape(6.dp))
-                .pointerHoverIcon(PointerIcon.Hand)
-                .toggleable(enabled, role = Role.Switch) { onChange(it, showLabel) },
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Switch(checked = enabled, onCheckedChange = null)
-            Text(tr("dlc_manager.manager_settings.author_shortcut"), style = LocalDlcTextStyles.current.body)
-        }
-        val label = tr("dlc_manager.manager_settings.author_display")
-        SingleChoiceSegmentedButtonRow(Modifier.width(266.dp).semantics { contentDescription = label }) {
-            for (withText in listOf(false, true)) {
-                SegmentedButton(
-                    selected = showLabel == withText,
-                    enabled = enabled,
-                    shape = SegmentedButtonDefaults.itemShape(if (withText) 1 else 0, 2, RoundedCornerShape(6.dp)),
-                    onClick = { if (showLabel != withText) onChange(true, withText) },
-                    modifier = if (enabled) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier,
-                    colors = SegmentedButtonDefaults.colors(
-                        activeContainerColor = DlcColors.AccentSoft,
-                        activeContentColor = DlcColors.Accent,
-                        activeBorderColor = DlcColors.Accent,
-                        inactiveContainerColor = DlcColors.PanelMuted,
-                        inactiveContentColor = DlcColors.Text,
-                        inactiveBorderColor = DlcColors.BorderStrong,
-                        disabledActiveContainerColor = DlcColors.TrackBg,
-                        disabledInactiveContainerColor = DlcColors.PanelMuted,
-                        disabledActiveBorderColor = DlcColors.Border,
-                        disabledInactiveBorderColor = DlcColors.Border,
-                        disabledActiveContentColor = DlcColors.TextMuted,
-                        disabledInactiveContentColor = DlcColors.TextMuted,
-                    ),
-                ) {
-                    Text(
-                        tr(if (withText) "dlc_manager.manager_settings.icon_label" else "dlc_manager.manager_settings.icon_only"),
-                        color = if (!enabled) DlcColors.TextMuted else if (showLabel == withText) DlcColors.Accent else DlcColors.Text,
-                    )
-                }
-            }
-        }
+private fun AuthorShortcutSettings(enabled: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier.heightIn(min = 44.dp).clip(DlcColors.shapes.control)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .toggleable(enabled, role = Role.Switch, onValueChange = onChange),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Switch(checked = enabled, onCheckedChange = null)
+        Text(tr("dlc_manager.manager_settings.author_shortcut"), style = LocalDlcTextStyles.current.body)
     }
 }
 
 @Composable
 private fun DownloadProxySettingsSection() {
     var saved by remember { mutableStateOf(LocalDownloadProxy.current) }
-    var enabled by remember { mutableStateOf(saved.enabled) }
-    var address by remember { mutableStateOf(saved.address) }
+    var mode by remember { mutableStateOf(saved.mode) }
+    var protocol by remember { mutableStateOf(saved.protocol) }
+    var address by remember { mutableStateOf(saved.address.substringAfter("://")) }
     var message by remember { mutableStateOf<String?>(null) }
-    val settings = remember(enabled, address) { DownloadProxySettings(enabled, address) }
+    val settings = remember(mode, protocol, address, saved) {
+        val custom = mode == DownloadProxyMode.CUSTOM
+        DownloadProxySettings(mode, if (custom) "${protocol.name.lowercase()}://${address.trim()}" else saved.address)
+    }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        DlcCheckbox(
-            checked = enabled,
-            onCheckedChange = {
-                enabled = it
-                if (!it && !settings.valid) address = ""
-                message = null
-            },
-            label = tr("dlc_manager.manager_settings.proxy.enabled"),
-        )
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            DlcTextField(
-                value = address,
-                onValueChange = { address = it; message = null },
-                enabled = enabled,
-                placeholder = "192.168.1.10:7890",
-                modifier = Modifier.weight(1f),
+            DlcDropdown(
+                selected = mode, options = DownloadProxyMode.entries,
+                onSelect = { mode = it; message = null },
+                label = { I18n.tr("dlc_manager.manager_settings.proxy.${it.name.lowercase()}") },
+                modifier = Modifier.width(156.dp),
             )
+            if (mode == DownloadProxyMode.CUSTOM) {
+                DlcDropdown(
+                    selected = protocol, options = DownloadProxyProtocol.entries,
+                    onSelect = { protocol = it; message = null },
+                    label = { it.name }, modifier = Modifier.width(118.dp),
+                )
+                DlcTextField(
+                    value = address,
+                    onValueChange = { input ->
+                        val scheme = DownloadProxyProtocol.entries.firstOrNull {
+                            input.trim().startsWith("${it.name}://", ignoreCase = true)
+                        }
+                        if (scheme != null) protocol = scheme
+                        address = if (scheme == null) input else input.trim().substringAfter("://")
+                        message = null
+                    },
+                    placeholder = "127.0.0.1:7890",
+                    modifier = Modifier.weight(1f),
+                )
+            } else Spacer(Modifier.weight(1f))
             DlcButton(
                 text = tr("dlc_manager.manager_settings.proxy.save"),
                 variant = ButtonVariant.PRIMARY,
@@ -248,7 +229,7 @@ private fun DownloadProxySettingsSection() {
                 onClick = {
                     if (LocalDownloadProxy.save(settings)) {
                         saved = LocalDownloadProxy.current
-                        address = saved.address
+                        address = saved.address.substringAfter("://")
                         message = "dlc_manager.config.saved_local"
                     } else {
                         message = if (settings.valid) "dlc_manager.manager_settings.proxy.failed"
@@ -258,7 +239,8 @@ private fun DownloadProxySettingsSection() {
             )
         }
         Text(tr("dlc_manager.manager_settings.proxy.scope"), style = LocalDlcTextStyles.current.caption)
-        val status = message ?: if (!saved.valid) "dlc_manager.manager_settings.proxy.invalid" else null
+        val status = message ?: if (!settings.valid && (address.isNotBlank() || !saved.valid))
+            "dlc_manager.manager_settings.proxy.invalid" else null
         if (status != null) {
             Text(
                 text = tr(status),

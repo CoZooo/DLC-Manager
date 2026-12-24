@@ -11,7 +11,7 @@
 - 使用整合包作者提供的预设，快速切换内容组合。
 - 下载可选内容与必要资源，导入、启用和管理拓展包。
 - 查看公告、内容说明、项目链接和更新日志。
-- 通过游戏内入口或外部管理器管理已配置的服务器。
+- 通过游戏内入口或桌面管理器管理已配置的服务器。
 - 用配套编辑器编写 `.dc` 配置，在 VS Code、JetBrains IDE 中获得编辑提示，在 macOS Finder 中直接预览。
 
 实际显示的入口和可用内容由整合包配置决定。涉及模组启停时，请按提示重启游戏；资源包等内容按提示重新加载。
@@ -30,7 +30,7 @@
 
 ## 安装与开始使用
 
-1. 从项目的 [Releases](https://github.com/CoZooo/DLC-Manager/releases) 获取适合当前实例的 DLC Manager 模组文件，并安装对应前置：Architectury API、客户端的 ApricityUI，以及 Fabric 版的 Fabric API。默认发行版还需要对应加载器的 Kotlin 支持，具体见下载说明。
+1. 从项目的 [Releases](https://github.com/CoZooo/DLC-Manager/releases) 获取适合当前实例的 DLC Manager 模组文件，并安装对应前置：Architectury API、客户端的 ApricityUI，以及 Fabric 版的 Fabric API。请按下载说明安装对应加载器的 Kotlin 支持。
 2. 将模组文件放入该 Minecraft 实例的 `mods` 文件夹，启动游戏。
 3. 在主菜单打开 **DLC 管理器**，浏览整合包已经提供的内容。
 4. 选择要启用或停用的项目，确认前置或冲突提示，然后点击 **应用**。
@@ -46,7 +46,7 @@
 
 ## 配套工具
 
-- [DLC 外部管理器](tools/dlc-javafx-manager/README.zh.md)：在独立窗口中管理本地实例或服务器。
+- [DLC 桌面管理器](tools/dlc-desktop-manager/README.zh.md)：在独立窗口中管理本地实例或服务器。
 - [DC Editor](tools/dc-editor/README.zh.md)：通过表单和文本编辑 `.dc`，预览公告并导出配置。
 - [VS Code 插件](tools/editor/vscode-dc-language/README.zh.md)：高亮、补全、错误提示、格式化和颜色选择。
 - [JetBrains 插件](tools/editor/jetbrains-dc-plugin/README.zh.md)：在支持的 JetBrains IDE 中编辑 `.dc`。
@@ -64,7 +64,7 @@
 
 **找不到预设、公告或下载入口。** 这些功能需要整合包作者提供相应内容，也可能在整合包设置中关闭。
 
-**不想启动游戏也要管理内容。** 使用 [DLC 外部管理器](tools/dlc-javafx-manager/README.zh.md)，选择对应实例目录。
+**不想启动游戏也要管理内容。** 打开 [DLC 桌面管理器](tools/dlc-desktop-manager/README.zh.md)，在整合包库中选择对应实例。
 
 ## 反馈
 

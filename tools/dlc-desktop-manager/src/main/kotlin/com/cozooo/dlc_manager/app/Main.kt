@@ -33,6 +33,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -47,13 +48,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.rememberWindowState
+import com.cozooo.dclanguage.DcDocuments
+import com.cozooo.dlc_manager.core.DlcDcDefinition
+import com.cozooo.dlc_manager.i18n.I18n
 import com.cozooo.dlc_manager.i18n.ProvideI18n
 import com.cozooo.dlc_manager.i18n.tr
 import com.cozooo.dlc_manager.platform.DesktopPlatformProvider
+import com.cozooo.dlc_manager.platform.GameLaunch
+import com.cozooo.dlc_manager.author.PackExtensionView
 import com.cozooo.dlc_manager.platform.LauncherLibrary
 import com.cozooo.dlc_manager.platform.LauncherSnapshot
 import com.cozooo.dlc_manager.platform.LocalDownloadProxy
-import com.cozooo.dlc_manager.platform.PreferencesStore
 import com.cozooo.dlc_manager.platform.SingleInstance
 import com.cozooo.dlc_manager.theme.DlcColors
 import com.cozooo.dlc_manager.theme.DlcMotion
@@ -73,6 +78,8 @@ import dev.nucleusframework.window.NucleusDecoratedWindowTheme
 import dev.nucleusframework.window.WindowAppearance
 import dev.nucleusframework.window.WindowAppearanceMode
 import dev.nucleusframework.window.WindowBackground
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.awt.datatransfer.StringSelection
 import java.net.URI
@@ -80,19 +87,23 @@ import java.nio.file.Path
 import kotlin.io.path.isDirectory
 
 fun main(args: Array<String>) {
-    val instance = SingleInstance.acquire() ?: return
+    LocalDownloadProxy.install()
+    if (args.contentEquals(arrayOf("--self-test"))) {
+        val document = DcDocuments.readText("[appearance]\nlayout = \"launcher\"\n")
+        check(DlcDcDefinition.register("desktop").validate(document).valid())
+        check(I18n.translations("zh_cn").containsKey("dlc_manager.launcher.library"))
+        check(AppController::class.java.getResource("/author-tools/dc-editor/index.html") != null)
+        check(AppController::class.java.getResource(appIconPath) != null)
+        println("DLC Desktop Manager self-test passed")
+        return
+    }
+    val game = GameLaunch.directory(args)
+    val instance = SingleInstance.acquireOrForward(game) ?: return
     instance.use {
-        val config = args.indexOf("--config")
-        val library = if (config < 0) LauncherLibrary() else {
-            val path = args.getOrNull(config + 1)?.takeIf { it.isNotBlank() }
-            requireNotNull(path) { "--config <launcher.local.json>" }
-            LauncherLibrary(Path.of(path))
-        }
-        val initial = runCatching { library.read() }
-        val snapshot = initial.getOrNull()
-        LocalDownloadProxy.install(snapshot?.proxyEnabled == true, snapshot?.proxyAddress.orEmpty())
-        (snapshot ?: LauncherSnapshot()).applyAppearance()
-        runDesktop(args, library, initial)
+        val library = LauncherLibrary()
+        val initial = runCatching { if (game == null) library.read() else library.selectGameInstance(game) }
+        initial.getOrDefault(LauncherSnapshot()).applyAppearance()
+        runDesktop(args, library, initial, instance)
     }
 }
 
@@ -101,16 +112,14 @@ private fun runDesktop(
     args: Array<String>,
     library: LauncherLibrary,
     initial: Result<LauncherSnapshot>,
+    instance: SingleInstance,
 ) {
     nucleusApplication(args = args) {
         val windowState = rememberWindowState(width = 1280.dp, height = 720.dp)
         val appIcon = remember { loadResourcePainter(appIconPath, FilterQuality.Medium) }
         val scope = rememberCoroutineScope()
         val controller = remember {
-            val provider = DesktopPlatformProvider(readStoredLang = {
-                PreferencesStore.getOrNull(PreferencesStore.KEY_LANGUAGE) ?: initial.getOrNull()?.language
-            })
-            AppController(scope, provider, library = library, initialLibrary = initial)
+            AppController(scope, DesktopPlatformProvider(), library = library, initialLibrary = initial)
         }
 
         DisposableEffect(controller) {
@@ -145,14 +154,22 @@ private fun runDesktop(
                             controller.windowProvider = { nucleusWindow }
                             controller.copyToClipboard = copyToClipboard
                             nucleusWindow.setMinimumSize(DpSize(840.dp, 520.dp))
+                            instance.requests.collectLatest { path ->
+                                nucleusWindow.setMinimized(false)
+                                snapshotFlow { controller.workspaceNavigationAllowed }.first { it }
+                                controller.acceptGameLaunch(path)
+                            }
                         }
 
                         CompositionLocalProvider(LocalClipboardWriter provides copyToClipboard) {
                             Box(Modifier.fillMaxSize().background(DlcColors.Bg)) {
-                                if (controller.showingLauncherHome) LauncherBackdrop(controller)
+                                val artwork = rememberPackImage(controller.launcher.selected?.background?.takeIf {
+                                    !controller.launcher.originalLayout && controller.launcher.backdropMode != "none"
+                                })
+                                if (controller.showingLauncherHome && artwork.painter != null) LauncherBackdrop(artwork.painter)
                                 Column(Modifier.fillMaxSize()) {
                                     LauncherTitleBar(controller, nucleusWindow, appIcon) { exitApplication() }
-                                    AppRoot(controller)
+                                    AppRoot(controller, hasArtwork = artwork.loading || artwork.painter != null)
                                 }
                             }
                         }
@@ -165,15 +182,15 @@ private fun runDesktop(
 
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalFoundationApi::class)
 @Composable
-private fun AppRoot(controller: AppController) {
+private fun AppRoot(controller: AppController, hasArtwork: Boolean) {
     val statusText by controller.statusText.collectAsState()
     val dropTarget = remember(controller) {
         object : DragAndDropTarget {
             override fun onDrop(event: DragAndDropEvent): Boolean {
-                if (controller.requiredInstaller.isBlocking || controller.modalController.isShowing ||
+                if (controller.choosingDirectory || controller.requiredInstaller.isBlocking || controller.modalController.isShowing ||
                     controller.activeOverlay !in listOf(ActiveOverlay.None, ActiveOverlay.Library)) return false
                 val dir = extractFirstDirectory(event) ?: return false
-                controller.acceptDirectory(dir)
+                controller.scope.launch { controller.acceptDirectory(dir) }
                 return true
             }
         }
@@ -201,7 +218,10 @@ private fun AppRoot(controller: AppController) {
         modifier = Modifier
             .fillMaxSize()
             .dragAndDropTarget(
-                shouldStartDragAndDrop = { !controller.requiredInstaller.isBlocking },
+                shouldStartDragAndDrop = {
+                    !controller.requiredInstaller.isBlocking && !controller.choosingDirectory &&
+                        controller.currentView != ViewMode.AUTHOR
+                },
                 target = dropTarget,
             ),
     ) {
@@ -217,7 +237,7 @@ private fun AppRoot(controller: AppController) {
                         label = "workspaceView",
                     ) { view ->
                         when (view) {
-                            ViewMode.HOME -> HomeScreen(controller)
+                            ViewMode.HOME -> HomeScreen(controller, hasArtwork)
                             ViewMode.LOCAL -> LocalWorkspaceScreen(controller)
                             ViewMode.REMOTE -> RemoteWorkspaceScreen(controller)
                             ViewMode.AUTHOR -> AuthorWorkspaceScreen(
@@ -238,7 +258,7 @@ private fun AppRoot(controller: AppController) {
                             label = "workspaceView",
                         ) { view ->
                             when (view) {
-                                ViewMode.HOME -> HomeScreen(controller)
+                                ViewMode.HOME -> HomeScreen(controller, hasArtwork)
                                 ViewMode.LOCAL -> LocalWorkspaceScreen(controller)
                                 ViewMode.REMOTE -> RemoteWorkspaceScreen(controller)
                                 ViewMode.AUTHOR -> Unit
@@ -298,6 +318,11 @@ private fun AppRoot(controller: AppController) {
                     when (val overlay = lastOverlay) {
                         ActiveOverlay.None -> Unit
                         ActiveOverlay.Library -> PackLibraryOverlay(controller)
+                        is ActiveOverlay.PackPage -> if (controller.activeOverlay == overlay) {
+                            PackExtensionView(overlay.page, controller::dismissOverlay) { action ->
+                                controller.requestPageAction(overlay.page, action)
+                            }
+                        }
                         ActiveOverlay.ManagerSettings -> ManagerSettingsOverlay(
                             provider = controller.provider,
                             onLanguageChanged = controller::notifyLanguageChanged,
@@ -330,6 +355,13 @@ private fun AppRoot(controller: AppController) {
             }
         }
 
+        if (controller.choosingDirectory) {
+            Box(Modifier.fillMaxSize().background(DlcColors.OverlayScrim)
+                .clickable(interactionSource = overlaySwallow, indication = null) {}, Alignment.Center) {
+                Text(launcherText("selecting"), style = LocalDlcTextStyles.current.bodyStrong,
+                    modifier = Modifier.background(DlcColors.Panel, DlcColors.shapes.panel).padding(18.dp))
+            }
+        }
         DlcModalHost(controller.modalController)
         RequiredInstallerOverlay(controller.requiredInstaller)
     }

@@ -49,6 +49,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -57,12 +58,6 @@ import androidx.compose.ui.unit.dp
 import com.cozooo.dlc_manager.theme.DlcColors
 import com.cozooo.dlc_manager.theme.LocalDlcTextStyles
 
-private val FieldShape = RoundedCornerShape(6.dp)
-private val FieldHaloShape = RoundedCornerShape(8.dp)
-private val PillShape = RoundedCornerShape(999.dp)
-private val DropdownMenuShape = RoundedCornerShape(10.dp)
-private val DropdownItemShape = RoundedCornerShape(7.dp)
-private val CheckboxShape = RoundedCornerShape(4.dp)
 private val IndeterminateBarShape = RoundedCornerShape(1.dp)
 
 @Composable
@@ -80,8 +75,8 @@ fun DlcTextField(
     val focused by interactionSource.collectIsFocusedAsState()
     val hovered by interactionSource.collectIsHoveredAsState()
     val borderColor = when {
-        focused -> DlcColors.Accent
-        enabled && hovered -> Color(0xFF9FB0C9)
+        focused -> if (DlcColors.launcher) DlcColors.TextMuted else DlcColors.Accent
+        enabled && hovered -> DlcColors.BorderHover
         else -> DlcColors.BorderStrong
     }
     val haloColor = if (focused) DlcColors.FocusHalo else DlcColors.FocusHalo.copy(alpha = 0f)
@@ -117,10 +112,10 @@ fun DlcTextField(
     val fieldModifier = modifier
         .defaultMinSize(minHeight = 32.dp)
         .alpha(if (enabled) 1f else 0.6f)
-        .border(BorderStroke(2.dp, haloColor), FieldHaloShape)
+        .border(BorderStroke(2.dp, haloColor), DlcColors.shapes.focus)
         .padding(2.dp)
-        .background(DlcColors.Panel, FieldShape)
-        .border(BorderStroke(1.dp, borderColor), FieldShape)
+        .background(DlcColors.Panel, DlcColors.shapes.control)
+        .border(BorderStroke(1.dp, borderColor), DlcColors.shapes.control)
         .hoverable(interactionSource, enabled)
         .padding(horizontal = 8.dp, vertical = 6.dp)
     val decorator = TextFieldDecorator { innerTextField ->
@@ -177,20 +172,25 @@ fun <T> DlcDropdown(
     var expanded by remember { mutableStateOf(false) }
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
-    val shape = if (pill) PillShape else FieldShape
+    val focused by interactionSource.collectIsFocusedAsState()
+    val shape = if (pill) DlcColors.shapes.pill else DlcColors.shapes.control
 
     val bg = when {
         pill && !enabled -> DlcColors.PanelMuted.copy(alpha = 0f)
+        DlcColors.launcher && enabled && (expanded || focused) -> DlcColors.RowSelectedNeutral
+        DlcColors.launcher && enabled && hovered -> DlcColors.RowHover
         pill && (hovered || expanded) -> DlcColors.AccentHover
         pill -> DlcColors.PanelMuted
         else -> DlcColors.Panel
     }
     val borderColor = when {
-        pill && !enabled -> Color(0xFFC8D7F0).copy(alpha = 0f)
+        pill && !enabled -> Color.Transparent
+        DlcColors.launcher && enabled && (expanded || focused || hovered) -> DlcColors.BorderHover
+        DlcColors.launcher -> DlcColors.BorderStrong
         pill && (hovered || expanded) -> Color(0xFF91B5E8)
         pill -> Color(0xFFC8D7F0)
         expanded -> DlcColors.Accent
-        enabled && hovered -> Color(0xFF9FB0C9)
+        enabled && hovered -> DlcColors.BorderHover
         else -> DlcColors.BorderStrong
     }
     val fgColor = if (pill) DlcColors.Accent else DlcColors.Text
@@ -209,6 +209,7 @@ fun <T> DlcDropdown(
                     interactionSource = interactionSource,
                     indication = null,
                     enabled = enabled,
+                    role = Role.Button,
                 ) { expanded = true }
                 .then(if (enabled) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
                 .padding(horizontal = 10.dp),
@@ -236,7 +237,7 @@ fun <T> DlcDropdown(
         DropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
-            shape = DropdownMenuShape,
+            shape = DlcColors.shapes.menu,
             containerColor = DlcColors.Panel,
             border = BorderStroke(1.dp, DlcColors.Border),
             modifier = Modifier.widthIn(min = 120.dp),
@@ -269,7 +270,7 @@ fun <T> DlcDropdown(
                     interactionSource = itemInteraction,
                     modifier = Modifier
                         .padding(horizontal = 4.dp, vertical = 1.dp)
-                        .clip(DropdownItemShape)
+                        .clip(DlcColors.shapes.menuItem)
                         .background(itemBg),
                 )
             }
@@ -288,6 +289,7 @@ fun DlcCheckbox(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
+    val focused by interactionSource.collectIsFocusedAsState()
     val state = when {
         indeterminate -> ToggleableState.Indeterminate
         checked -> ToggleableState.On
@@ -295,8 +297,9 @@ fun DlcCheckbox(
     }
     val boxFill = if (state == ToggleableState.Off) DlcColors.Panel else DlcColors.Accent
     val boxBorder = when {
-        state != ToggleableState.Off -> DlcColors.Accent
-        enabled && hovered -> Color(0xFF9FB0C9)
+        enabled && focused && !hovered -> DlcColors.TextMuted
+        state != ToggleableState.Off -> Color.Transparent
+        enabled && hovered -> DlcColors.BorderHover
         else -> DlcColors.BorderStrong
     }
 
@@ -323,8 +326,8 @@ fun DlcCheckbox(
         Box(
             modifier = Modifier
                 .size(16.dp)
-                .background(boxFill, CheckboxShape)
-                .border(BorderStroke(1.dp, boxBorder), CheckboxShape),
+                .background(boxFill, DlcColors.shapes.badge)
+                .border(BorderStroke(1.dp, boxBorder), DlcColors.shapes.badge),
             contentAlignment = Alignment.Center,
         ) {
             when (state) {

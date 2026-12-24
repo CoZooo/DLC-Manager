@@ -559,7 +559,17 @@ object DlcConfig {
         }
         val root = DcObject()
         writeShared(root)
-        writeDc(root, path)
+        DlcDcFormatUtil.readGeneric(path)?.entrySet()?.forEach { (key, previous) ->
+            val current = DlcDcConfigIO.getIgnoreCase(root, key)
+            if (current == null) {
+                root.put(key, previous)
+            } else if (current is DcObject && previous is DcObject) {
+                for ((field, value) in previous.entrySet()) {
+                    if (!DlcDcConfigIO.hasIgnoreCase(current, field)) current.put(field, value)
+                }
+            }
+        }
+        DlcDcFormatUtil.writeGeneric(path, root)
     }
 
     private fun saveServerToDisk() {
@@ -741,7 +751,6 @@ object DlcConfig {
         "noticePanelOffsetY" to { value -> noticePanelOffsetY = asInt(value, DEFAULT_NOTICE_PANEL_OFFSET_Y).coerceIn(-MAX_NOTICE_OFFSET, MAX_NOTICE_OFFSET) },
         "noticePanelWidth" to { value -> noticePanelWidth = asInt(value, DEFAULT_NOTICE_PANEL_WIDTH).coerceIn(0, MAX_NOTICE_PANEL_SIZE) },
         "noticePanelHeight" to { value -> noticePanelHeight = asInt(value, DEFAULT_NOTICE_PANEL_HEIGHT).coerceIn(0, MAX_NOTICE_PANEL_SIZE) },
-        "modpackUrl" to { value -> modpackUrlClient = asString(value, DEFAULT_MODPACK_URL) },
         "updateGithubRepo" to { value -> updateGitRepoClient = asString(value, DEFAULT_UPDATE_GIT_REPO_URL) },
     )
 

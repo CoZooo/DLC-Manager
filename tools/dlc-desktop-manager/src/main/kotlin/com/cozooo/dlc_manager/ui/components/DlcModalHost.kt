@@ -23,11 +23,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -172,14 +171,15 @@ fun DlcModalHost(controller: ModalController) {
     val swallow = remember { MutableInteractionSource() }
     val transitionState = remember { MutableTransitionState(false) }
     transitionState.targetState = active != null
-    SideEffect {
-        controller.isOverlayTransitionActive = transitionState.currentState || transitionState.targetState
-    }
     AnimatedVisibility(
         visibleState = transitionState,
         enter = fadeIn(tween(160, easing = DlcMotion.StandardEasing)),
         exit = fadeOut(tween(130, easing = DlcMotion.StandardEasing)),
     ) {
+        DisposableEffect(controller) {
+            controller.isOverlayTransitionActive = true
+            onDispose { controller.isOverlayTransitionActive = false }
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -207,7 +207,7 @@ fun DlcModalHost(controller: ModalController) {
 
 @Composable
 private fun DialogCard(dialog: ModalContent.Dialog, dismiss: () -> Unit) {
-    val shape = RoundedCornerShape(8.dp)
+    val shape = DlcColors.shapes.compactDialog
     val swallow = remember { MutableInteractionSource() }
     Column(
         modifier = Modifier
@@ -257,7 +257,7 @@ private fun DialogCard(dialog: ModalContent.Dialog, dismiss: () -> Unit) {
 private fun UrlInputCard(prompt: ModalContent.UrlInput, dismiss: () -> Unit) {
     var url by remember { mutableStateOf("") }
     var fileName by remember { mutableStateOf("") }
-    val shape = RoundedCornerShape(8.dp)
+    val shape = DlcColors.shapes.compactDialog
     val swallow = remember { MutableInteractionSource() }
     Column(
         modifier = Modifier

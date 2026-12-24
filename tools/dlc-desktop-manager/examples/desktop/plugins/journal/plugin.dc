@@ -1,0 +1,16 @@
+[plugin]
+id = "journal"
+api = 1
+name = "Journey checklist"
+nameZh = "出发清单"
+version = "1.0"
+capabilities = ["context", "storage", "navigate"]
+
+[contribute]
+shortcuts = ["journal"]
+
+[controls.journal]
+label = "Journey checklist"
+labelZh = "出发清单"
+action = "page"
+entry = "index.html"

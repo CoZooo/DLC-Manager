@@ -58,7 +58,7 @@ fun WorkspaceHeader(
 @Composable
 fun LocalWorkspaceScreen(controller: AppController) {
     Column(modifier = Modifier.fillMaxSize().background(DlcColors.Bg)) {
-        WorkspaceHeader(
+        if (controller.launcher.originalLayout) WorkspaceHeader(
             title = tr("dlc_manager.workspace.local_title"),
             onBack = controller::showHome,
             onOpenSettings = controller::openManagerSettings,

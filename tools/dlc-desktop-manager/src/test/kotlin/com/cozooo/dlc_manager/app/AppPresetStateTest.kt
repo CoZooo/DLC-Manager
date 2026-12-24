@@ -4,6 +4,7 @@ import com.cozooo.dlc_manager.core.DlcItem
 import com.cozooo.dlc_manager.core.DlcRuntimeState
 import com.cozooo.dlc_manager.core.DlcType
 import com.cozooo.dlc_manager.platform.DesktopPlatformProvider
+import com.cozooo.dlc_manager.platform.DesktopConfig
 import com.cozooo.dlc_manager.platform.LauncherLibrary
 import kotlinx.coroutines.test.TestScope
 import org.junit.jupiter.api.io.TempDir
@@ -63,7 +64,8 @@ class AppPresetStateTest {
 
     private fun newController(): AppController {
         val provider = DesktopPlatformProvider(tempDir, { "en_us" }, {})
-        return AppController(scope = TestScope(), provider = provider, library = LauncherLibrary(tempDir.resolve("launcher.local.json")))
+        val library = LauncherLibrary(DesktopConfig(tempDir.resolve("desktop.dc")))
+        return AppController(scope = TestScope(), provider = provider, library = library)
     }
 
     private fun dlcItem(id: String, identifier: String, enabled: Boolean) = DlcItem(

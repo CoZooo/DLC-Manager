@@ -4,6 +4,7 @@ import com.cozooo.dlc_manager.core.DlcConfig;
 import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -132,6 +133,38 @@ public final class DlcSharedService {
     }
 
     private DlcSharedService() {
+    }
+
+    record CatalogResponse(int statusCode, String body) {
+    }
+
+    static CatalogResponse catalogRequest(String endpoint, String body, String apiKey) throws IOException, InterruptedException {
+        if (Thread.interrupted()) throw new InterruptedException();
+        HttpURLConnection connection = (HttpURLConnection) URI.create(endpoint).toURL().openConnection();
+        try {
+            connection.setInstanceFollowRedirects(false);
+            connection.setConnectTimeout(DlcConfig.getConnectTimeoutMs());
+            connection.setReadTimeout(DlcConfig.getTaskTimeoutMs());
+            connection.setRequestProperty("User-Agent", "DLC-Manager");
+            if (apiKey != null && !apiKey.isBlank()) connection.setRequestProperty("x-api-key", apiKey);
+            if (body != null) {
+                byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+                connection.setRequestMethod("POST");
+                connection.setRequestProperty("Content-Type", "application/json");
+                connection.setDoOutput(true);
+                connection.setFixedLengthStreamingMode(bytes.length);
+                try (var output = connection.getOutputStream()) {
+                    output.write(bytes);
+                }
+            }
+            int status = connection.getResponseCode();
+            if (status < 200 || status >= 300) return new CatalogResponse(status, "");
+            try (var input = connection.getInputStream()) {
+                return new CatalogResponse(status, new String(input.readAllBytes(), StandardCharsets.UTF_8));
+            }
+        } finally {
+            connection.disconnect();
+        }
     }
 
     public static <T> BatchResult<T> downloadAll(List<T> entries,

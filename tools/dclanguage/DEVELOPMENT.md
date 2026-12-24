@@ -164,7 +164,7 @@ Document objects are not thread-safe. Saving computes changes from the original 
 
 ## Relationship to DLC configuration
 
-The library preserves the generic `.dc` structure: categories such as `[basic]` and `[download]` remain objects, and bare entries map names to empty objects. It does not perform DLC-specific flattening, downloading, or installation. DLC Manager's Java and Kotlin implementations, JavaFX, and Bootstrap use this library. The main project's `DlcDcFormatUtil` retains DLC field expansion and relationship conversion. Update configurations use the same parser, then convert bare `del` entries to application lists. `dc-editor` remains a separate TypeScript implementation.
+The library preserves the generic `.dc` structure: categories such as `[basic]` and `[download]` remain objects, and bare entries map names to empty objects. It does not perform DLC-specific flattening, downloading, or installation. DLC Manager, Desktop Manager, and Bootstrap use this library. The main project's `DlcDcFormatUtil` retains DLC field expansion and relationship conversion. Update configurations use the same parser, then convert bare `del` entries to application lists. `dc-editor` remains a separate TypeScript implementation.
 
 For imports from older dialects, `DcDocuments.categoryHeaders(text)` exposes category name segments, character ranges, indentation, and bracket or colon style. The scan skips multiline strings and other complete values. It does not construct an application data tree or require fields awaiting migration to satisfy uniqueness rules. After conversion, the importer should use `readText` for strict parsing.
 
@@ -186,11 +186,11 @@ Tests cover existing Remote, dependency/conflict, history, state, update, and an
 
 ## Main project integration
 
-The root project, Bootstrap, and JavaFX resolve the `com.cozooo:dclanguage` library from Maven Central without a local composite-build replacement.
+The root project, Bootstrap, and Desktop Manager resolve the `com.cozooo:dclanguage` library from Maven Central without a local composite-build replacement.
 
 - Fabric, Forge, and NeoForge distributions embed the library. Development environments resolve the same dependency.
 - Bootstrap relocates the library in its independent early-loading package so it does not rely on the game's runtime libraries being loaded.
-- JavaFX includes the library through the runtime dependencies of its distribution fat JAR.
+- Desktop Manager packages the library with the application.
 - Run library tests separately with `./gradlew test` in `tools/dclanguage`. MPS SDK verification belongs to the separate MPS project.
 - MPS and LSP development builds can still use a local composite build to develop and verify language changes.
 

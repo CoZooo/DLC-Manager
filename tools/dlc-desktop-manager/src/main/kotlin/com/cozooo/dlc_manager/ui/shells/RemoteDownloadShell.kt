@@ -1,6 +1,5 @@
 package com.cozooo.dlc_manager.ui.shells
 
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -10,7 +9,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -24,13 +22,11 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollbarAdapter
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
@@ -42,12 +38,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.PointerIcon
-import androidx.compose.ui.input.pointer.pointerHoverIcon
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -61,7 +52,6 @@ import com.cozooo.dlc_manager.theme.DlcColors
 import com.cozooo.dlc_manager.theme.DlcMotion
 import com.cozooo.dlc_manager.theme.LocalDlcTextStyles
 import com.cozooo.dlc_manager.ui.components.ButtonVariant
-import com.cozooo.dlc_manager.ui.components.ChevronIcon
 import com.cozooo.dlc_manager.ui.components.ChipTone
 import com.cozooo.dlc_manager.ui.components.DlcActionPanel
 import com.cozooo.dlc_manager.ui.components.DlcButton
@@ -229,8 +219,8 @@ fun <T> RemoteDownloadShellView(
                 .weight(1f)
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 12.dp)
-                .background(DlcColors.Panel, RoundedCornerShape(8.dp))
-                .border(BorderStroke(1.dp, DlcColors.Border), RoundedCornerShape(8.dp)),
+                .background(DlcColors.Panel, DlcColors.shapes.panel)
+                .border(BorderStroke(1.dp, DlcColors.Border), DlcColors.shapes.panel),
         ) {
             LazyColumn(
                 state = listState,
@@ -249,46 +239,12 @@ fun <T> RemoteDownloadShellView(
                     },
                 ) { row ->
                     if (row.type == RemoteDownloadListModel.RowType.GROUP) {
-                        val isCollapsed = state.collapseModel.isCollapsed(row.groupKey)
-                        val rotation by animateFloatAsState(
-                            targetValue = if (isCollapsed) 180f else 0f,
-                            animationSpec = tween(180, easing = DlcMotion.StandardEasing),
-                            label = "remoteChevron",
-                        )
-                        val headerInteraction = remember(row.groupKey) { MutableInteractionSource() }
-                        val headerHovered by headerInteraction.collectIsHoveredAsState()
-                        val btnBg = if (headerHovered) DlcColors.AccentHover else DlcColors.AccentHover.copy(alpha = 0f)
-                        val btnBorder = if (headerHovered) Color(0xFFD5E2F7) else Color(0xFFD5E2F7).copy(alpha = 0f)
-                        val btnShape = RoundedCornerShape(6.dp)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 4.dp)
-                                .clickable(interactionSource = headerInteraction, indication = null) { state.toggleFolder(row.groupKey) }
-                                .hoverable(headerInteraction)
-                                .pointerHoverIcon(PointerIcon.Hand)
-                                .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text(
-                                text = row.groupLabel.orEmpty(),
-                                style = LocalDlcTextStyles.current.caption.copy(
-                                    color = Color(0xFF475467),
-                                    fontWeight = FontWeight.SemiBold,
-                                ),
-                                modifier = Modifier.weight(1f),
+                        Box(modifier = Modifier.padding(bottom = 4.dp)) {
+                            FolderHeaderRow(
+                                label = row.groupLabel.orEmpty(),
+                                collapsed = state.collapseModel.isCollapsed(row.groupKey),
+                                onToggle = { state.toggleFolder(row.groupKey) },
                             )
-                            Box(
-                                modifier = Modifier
-                                    .size(width = 28.dp, height = 26.dp)
-                                    .clip(btnShape)
-                                    .background(btnBg, btnShape)
-                                    .border(BorderStroke(1.dp, btnBorder), btnShape),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                ChevronIcon(modifier = Modifier.size(14.dp).rotate(rotation), color = Color(0xFF475467))
-                            }
                         }
                     } else {
                         val item = row.item ?: return@items
@@ -311,8 +267,8 @@ fun <T> RemoteDownloadShellView(
                                 selected -> DlcColors.RowSelectedNeutral
                                 else -> DlcColors.Panel
                             }
-                            val rowBorder = if (selected) Color(0xFFBBD3FF) else Color(0xFFBBD3FF).copy(alpha = 0f)
-                            val rowShape = RoundedCornerShape(5.dp)
+                            val rowBorder = if (selected) DlcColors.SelectionBorder else Color.Transparent
+                            val rowShape = DlcColors.shapes.row
                             Box(modifier = Modifier.padding(bottom = 4.dp)) {
                                 DlcTooltipBox(tooltipProvider = { adapter.tooltip(item) }) {
                                     Row(

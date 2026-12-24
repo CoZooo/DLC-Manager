@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
@@ -384,7 +383,7 @@ class ServerPackTab(
             ModalContent.Custom { dismiss ->
                 var path by remember { mutableStateOf("") }
                 var error by remember { mutableStateOf("") }
-                val shape = RoundedCornerShape(10.dp)
+                val shape = DlcColors.shapes.dialog
                 Column(
                     modifier = Modifier
                         .widthIn(min = 420.dp, max = 560.dp)

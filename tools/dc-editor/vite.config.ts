@@ -18,7 +18,7 @@ export default defineConfig({
     "import.meta.env.PREFER_MODRINTH_MIRROR": process.env.PREFER_MODRINTH_MIRROR === "true"
   } : undefined,
   plugins: [react(), embedded && {
-    name: "javafx-jar-assets",
+    name: "embedded-editor-assets",
     transformIndexHtml(html) {
       return html.replace('type="module" crossorigin', "defer").replace('rel="stylesheet" crossorigin', 'rel="stylesheet"');
     }

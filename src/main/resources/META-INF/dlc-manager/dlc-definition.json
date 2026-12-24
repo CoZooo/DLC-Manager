@@ -1590,6 +1590,14 @@
           "description": "",
           "fields": [
             {
+              "name": "backgroundImage",
+              "type": "string",
+              "required": false,
+              "description": "Background image for the modpack home screen. Enter a path relative to the game directory.",
+              "enumValues": [],
+              "constraints": {}
+            },
+            {
               "name": "isEnableAllButtonShown",
               "type": "boolean",
               "required": false,
@@ -2008,6 +2016,512 @@
                 "official_first",
                 "mirror_first"
               ],
+              "constraints": {}
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "desktop",
+      "description": "DLC Desktop Manager user settings.",
+      "filePatterns": [
+        "**/desktop.dc"
+      ],
+      "categories": [
+        {
+          "path": [
+            "plugins"
+          ],
+          "name": "plugins",
+          "required": false,
+          "description": "Plugin preferences.",
+          "fields": [
+            {
+              "name": "disabled",
+              "type": "string[]",
+              "required": false,
+              "description": "Disabled plugins for individual instances.",
+              "enumValues": [],
+              "constraints": {}
+            }
+          ]
+        },
+        {
+          "path": [
+            "library"
+          ],
+          "name": "library",
+          "required": false,
+          "description": "",
+          "fields": [
+            {
+              "name": "directories",
+              "type": "string[]",
+              "required": false,
+              "description": "Ordered absolute paths of saved game directories.",
+              "enumValues": [],
+              "constraints": {}
+            },
+            {
+              "name": "selected",
+              "type": "string",
+              "required": false,
+              "description": "Selected game directory.",
+              "enumValues": [],
+              "constraints": {}
+            }
+          ]
+        },
+        {
+          "path": [
+            "appearance"
+          ],
+          "name": "appearance",
+          "required": false,
+          "description": "",
+          "fields": [
+            {
+              "name": "layout",
+              "type": "string",
+              "required": false,
+              "description": "Home screen layout.",
+              "enumValues": [
+                "launcher",
+                "original"
+              ],
+              "constraints": {},
+              "defaultValue": "launcher"
+            },
+            {
+              "name": "launcherTheme",
+              "type": "string",
+              "required": false,
+              "description": "Launcher light or dark mode.",
+              "enumValues": [
+                "dark",
+                "light"
+              ],
+              "constraints": {},
+              "defaultValue": "dark"
+            },
+            {
+              "name": "originalTheme",
+              "type": "string",
+              "required": false,
+              "description": "Classic manager light or dark mode.",
+              "enumValues": [
+                "dark",
+                "light"
+              ],
+              "constraints": {},
+              "defaultValue": "light"
+            },
+            {
+              "name": "style",
+              "type": "string",
+              "required": false,
+              "description": "Launcher style.",
+              "enumValues": [
+                "classic",
+                "industrial",
+                "arcade"
+              ],
+              "constraints": {},
+              "defaultValue": "classic"
+            },
+            {
+              "name": "background",
+              "type": "string",
+              "required": false,
+              "description": "Use modpack artwork or a solid background.",
+              "enumValues": [
+                "auto",
+                "none"
+              ],
+              "constraints": {},
+              "defaultValue": "auto"
+            }
+          ]
+        },
+        {
+          "path": [
+            "general"
+          ],
+          "name": "general",
+          "required": false,
+          "description": "",
+          "fields": [
+            {
+              "name": "language",
+              "type": "string",
+              "required": false,
+              "description": "Interface language. Omit to use the system language.",
+              "enumValues": [
+                "zh_cn",
+                "en_us"
+              ],
+              "constraints": {}
+            },
+            {
+              "name": "authorShortcut",
+              "type": "boolean",
+              "required": false,
+              "description": "Open Author Tools with the top-left logo.",
+              "enumValues": [],
+              "constraints": {},
+              "defaultValue": false
+            }
+          ]
+        },
+        {
+          "path": [
+            "downloads"
+          ],
+          "name": "downloads",
+          "required": false,
+          "description": "",
+          "fields": [
+            {
+              "name": "proxyMode",
+              "type": "string",
+              "required": false,
+              "description": "Connect directly, follow the system proxy or use a custom proxy.",
+              "enumValues": [
+                "off",
+                "system",
+                "custom"
+              ],
+              "constraints": {},
+              "defaultValue": "off"
+            },
+            {
+              "name": "proxyEnabled",
+              "type": "boolean",
+              "required": false,
+              "description": "Use the HTTP proxy for supported downloads.",
+              "enumValues": [],
+              "constraints": {},
+              "defaultValue": false
+            },
+            {
+              "name": "proxyAddress",
+              "type": "string",
+              "required": false,
+              "description": "HTTP or SOCKS5 proxy URL with host and port.",
+              "enumValues": [],
+              "constraints": {}
+            }
+          ]
+        },
+        {
+          "path": [
+            "server"
+          ],
+          "name": "server",
+          "required": false,
+          "description": "",
+          "fields": [
+            {
+              "name": "name",
+              "type": "string",
+              "required": false,
+              "description": "Server display name.",
+              "enumValues": [],
+              "constraints": {}
+            },
+            {
+              "name": "host",
+              "type": "string",
+              "required": false,
+              "description": "Server hostname or IP address.",
+              "enumValues": [],
+              "constraints": {}
+            },
+            {
+              "name": "port",
+              "type": "integer",
+              "required": false,
+              "description": "Server port.",
+              "enumValues": [],
+              "constraints": {
+                "min": 1,
+                "max": 65535
+              },
+              "defaultValue": 25565
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "desktop_extension",
+      "description": "Customize the modpack home screen and add interactive pages.",
+      "filePatterns": [
+        "**/dlc_manager/desktop/extension.dc",
+        "**/dlc_manager/desktop/plugins/*/plugin.dc"
+      ],
+      "categories": [
+        {
+          "path": [
+            "plugin"
+          ],
+          "name": "plugin",
+          "required": false,
+          "description": "Plugin details and requested features.",
+          "fields": [
+            {
+              "name": "id",
+              "type": "string",
+              "required": true,
+              "description": "Plugin folder name.",
+              "enumValues": [],
+              "constraints": {}
+            },
+            {
+              "name": "api",
+              "type": "integer",
+              "required": true,
+              "description": "Supported plugin API version.",
+              "enumValues": [],
+              "constraints": {
+                "min": 1,
+                "max": 1
+              }
+            },
+            {
+              "name": "name",
+              "type": "string",
+              "required": true,
+              "description": "Plugin display name.",
+              "enumValues": [],
+              "constraints": {}
+            },
+            {
+              "name": "nameZh",
+              "type": "string",
+              "required": false,
+              "description": "Display name in Chinese.",
+              "enumValues": [],
+              "constraints": {}
+            },
+            {
+              "name": "version",
+              "type": "string",
+              "required": true,
+              "description": "Plugin release version.",
+              "enumValues": [],
+              "constraints": {}
+            },
+            {
+              "name": "priority",
+              "type": "integer",
+              "required": false,
+              "description": "Higher priorities apply later.",
+              "enumValues": [],
+              "constraints": {
+                "min": -100,
+                "max": 100
+              }
+            },
+            {
+              "name": "capabilities",
+              "type": "string[]",
+              "required": false,
+              "description": "Requested features: context, storage, navigate.",
+              "enumValues": [],
+              "constraints": {}
+            }
+          ]
+        },
+        {
+          "path": [
+            "contribute"
+          ],
+          "name": "contribute",
+          "required": false,
+          "description": "Append buttons without replacing existing controls.",
+          "fields": [
+            {
+              "name": "header",
+              "type": "string[]",
+              "required": false,
+              "description": "Buttons next to the modpack title.",
+              "enumValues": [],
+              "constraints": {}
+            },
+            {
+              "name": "actions",
+              "type": "string[]",
+              "required": false,
+              "description": "Main buttons.",
+              "enumValues": [],
+              "constraints": {}
+            },
+            {
+              "name": "shortcuts",
+              "type": "string[]",
+              "required": false,
+              "description": "Additional entries in More actions.",
+              "enumValues": [],
+              "constraints": {}
+            }
+          ]
+        },
+        {
+          "path": [
+            "home"
+          ],
+          "name": "home",
+          "required": false,
+          "description": "Order, replace or hide home screen controls.",
+          "fields": [
+            {
+              "name": "title",
+              "type": "string",
+              "required": false,
+              "description": "Override the displayed modpack title.",
+              "enumValues": [],
+              "constraints": {}
+            },
+            {
+              "name": "showVersion",
+              "type": "boolean",
+              "required": false,
+              "description": "Show the Minecraft version.",
+              "enumValues": [],
+              "constraints": {}
+            },
+            {
+              "name": "showOverview",
+              "type": "boolean",
+              "required": false,
+              "description": "Show the instance overview and news.",
+              "enumValues": [],
+              "constraints": {}
+            },
+            {
+              "name": "showLinks",
+              "type": "boolean",
+              "required": false,
+              "description": "Show the sidebar with manager links.",
+              "enumValues": [],
+              "constraints": {}
+            },
+            {
+              "name": "showDirectory",
+              "type": "boolean",
+              "required": false,
+              "description": "Show the game directory shortcut and path.",
+              "enumValues": [],
+              "constraints": {}
+            },
+            {
+              "name": "header",
+              "type": "string[]",
+              "required": false,
+              "description": "Up to two controls below the title.",
+              "enumValues": [],
+              "constraints": {}
+            },
+            {
+              "name": "actions",
+              "type": "string[]",
+              "required": false,
+              "description": "Up to two primary actions.",
+              "enumValues": [],
+              "constraints": {}
+            },
+            {
+              "name": "shortcuts",
+              "type": "string[]",
+              "required": false,
+              "description": "Ordered controls for the quick actions menu.",
+              "enumValues": [],
+              "constraints": {}
+            }
+          ]
+        },
+        {
+          "path": [
+            "controls",
+            "*"
+          ],
+          "name": "controls.*",
+          "required": false,
+          "description": "A custom button bound to a desktop action or a local page.",
+          "fields": [
+            {
+              "name": "label",
+              "type": "string",
+              "required": false,
+              "description": "Button label.",
+              "enumValues": [],
+              "constraints": {}
+            },
+            {
+              "name": "labelZh",
+              "type": "string",
+              "required": false,
+              "description": "Optional Chinese label.",
+              "enumValues": [],
+              "constraints": {}
+            },
+            {
+              "name": "action",
+              "type": "string",
+              "required": true,
+              "description": "Built-in action to invoke on click.",
+              "enumValues": [
+                "local",
+                "remote",
+                "presets",
+                "packs",
+                "updates",
+                "downloads",
+                "config",
+                "notice",
+                "mods",
+                "folder",
+                "diagnostics",
+                "wiki",
+                "page"
+              ],
+              "constraints": {}
+            },
+            {
+              "name": "entry",
+              "type": "string",
+              "required": false,
+              "description": "HTML file relative to the extension folder. Required for the page action.",
+              "enumValues": [],
+              "constraints": {}
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "desktop_plugin_state",
+      "description": "Saved plugin preferences.",
+      "filePatterns": [
+        "**/plugin-state.dc"
+      ],
+      "categories": [
+        {
+          "path": [
+            "values"
+          ],
+          "name": "values",
+          "required": false,
+          "description": "Values saved by this plugin.",
+          "fields": [
+            {
+              "name": "*",
+              "type": "string",
+              "required": false,
+              "description": "Saved value.",
+              "enumValues": [],
               "constraints": {}
             }
           ]

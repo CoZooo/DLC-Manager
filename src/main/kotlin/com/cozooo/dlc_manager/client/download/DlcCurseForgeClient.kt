@@ -15,11 +15,7 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URLEncoder
-import java.net.http.HttpClient
-import java.net.http.HttpRequest
-import java.net.http.HttpResponse
 import java.nio.charset.StandardCharsets
-import java.time.Duration
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 
@@ -38,9 +34,6 @@ object DlcCurseForgeClient {
     )
     private const val API_KEY_PART2_SEED = 0xA5
     private var API_KEY_CACHE: String? = null
-    private val CLIENT: HttpClient = HttpClient.newBuilder()
-        .connectTimeout(Duration.ofMillis(DlcConfig.getConnectTimeoutMs().toLong()))
-        .build()
     private val CACHE: MutableMap<String, CurseForgeFile> = ConcurrentHashMap()
     private val FILES_CACHE: MutableMap<String, List<CurseForgeFile>> = ConcurrentHashMap()
     private const val FILE_PAGE_SIZE = 50
@@ -417,18 +410,12 @@ object DlcCurseForgeClient {
         var lastError: IOException? = null
         for (attempt in 1..API_MAX_ATTEMPTS) {
             try {
-                val builder = HttpRequest.newBuilder()
-                    .uri(URI.create(endpoint))
-                    .header("User-Agent", "DLC-Manager")
-                    .timeout(Duration.ofMillis(DlcConfig.getTaskTimeoutMs().toLong()))
-                    .GET()
-                if (!apiKey.isNullOrBlank()) builder.header("x-api-key", apiKey)
-                val response = CLIENT.send(builder.build(), HttpResponse.BodyHandlers.ofString())
-                if (response.statusCode() !in 200..299) {
-                    if (isRetryableStatus(response.statusCode()) && attempt < API_MAX_ATTEMPTS) continue
-                    return ApiJsonResult(null, response.statusCode())
+                val response = DlcSharedService.catalogRequest(endpoint, null, apiKey)
+                if (response.statusCode !in 200..299) {
+                    if (isRetryableStatus(response.statusCode) && attempt < API_MAX_ATTEMPTS) continue
+                    return ApiJsonResult(null, response.statusCode)
                 }
-                return ApiJsonResult(response.body().parseJsonObjectOrNull(), response.statusCode())
+                return ApiJsonResult(response.body.parseJsonObjectOrNull(), response.statusCode)
             } catch (ex: IOException) {
                 lastError = ex
             }

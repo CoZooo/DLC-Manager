@@ -10,6 +10,7 @@ import androidx.compose.foundation.LocalScrollbarStyle
 import androidx.compose.foundation.ScrollbarStyle
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -61,8 +62,42 @@ fun applyPalette(theme: String, style: String) {
     DlcColors = DlcPalette(theme == "dark", style)
 }
 
+class DlcShapes internal constructor(style: String) {
+    private val original = style == "original"
+    private val radius = when (style) {
+        "original" -> 6.dp
+        "industrial" -> 2.dp
+        "arcade" -> 12.dp
+        else -> 10.dp
+    }
+    val control = RoundedCornerShape(radius)
+    val focus = RoundedCornerShape(radius + 2.dp)
+    val icon = if (original) RoundedCornerShape(8.dp) else control
+    val action = if (style == "classic") RoundedCornerShape(50) else control
+    val row = RoundedCornerShape(if (original) 5.dp else (radius - 2.dp).coerceAtLeast(2.dp))
+    val inset = if (original) control else row
+    val panel = RoundedCornerShape(if (original || style == "industrial") radius + 2.dp else radius + 4.dp)
+    val dialog = RoundedCornerShape(when (style) {
+        "original" -> 10.dp
+        "industrial" -> 4.dp
+        else -> radius + 6.dp
+    })
+    val compactDialog = if (original) panel else dialog
+    val menu = if (original) dialog else panel
+    val menuItem = if (original) RoundedCornerShape(7.dp) else row
+    val tab = RoundedCornerShape(topStart = radius, topEnd = radius)
+    val pill = if (original || style == "classic") RoundedCornerShape(50) else control
+    val badge = RoundedCornerShape(if (original) 4.dp else (radius / 2).coerceAtLeast(2.dp))
+    val artwork = if (original) RoundedCornerShape(12.dp) else control
+    val material = if (original) Shapes() else Shapes(
+        extraSmall = badge, small = control, medium = panel, large = dialog, extraLarge = dialog,
+    )
+}
+
 data class DlcPalette(val dark: Boolean = false, val style: String = "classic") {
     private fun shade(day: Long, night: Long) = Color(if (dark) night else day)
+    val shapes = DlcShapes(style)
+    val launcher = style != "original"
     val LauncherAccent = when (style) {
         "original" -> Color(0xFF8BB9FF)
         "industrial" -> Color(0xFF70E3C0)
@@ -76,6 +111,8 @@ data class DlcPalette(val dark: Boolean = false, val style: String = "classic") 
     val StatusBg = shade(0xFFEEF2F8, 0xFF17181B)
     val Border = shade(0xFFD8DEE8, 0xFF373A40)
     val BorderStrong = shade(0xFFB9C3D3, 0xFF535861)
+    val BorderHover = if (launcher) shade(0xFF8791A3, 0xFF80858D) else Color(0xFF9FB0C9)
+    val SelectionBorder = if (launcher) BorderHover else Color(0xFFBBD3FF)
     val Text = shade(0xFF172033, 0xFFF3F3F3)
     val TextMuted = shade(0xFF667085, 0xFFB8BDC7)
     val Neutral = shade(0xFF596579, 0xFFCBD0DA)
@@ -108,7 +145,7 @@ data class DlcPalette(val dark: Boolean = false, val style: String = "classic") 
     val PresetDisabledBadgeBg = Color(0x1FD04444)
     val PresetDisabledBadgeBorder = Color(0xFFD04444)
     val PresetDisabledBadgeText = shade(0xFF9F2F2F, 0xFFFF9292)
-    val FocusHalo = shade(0x292563EB, 0x44FFDB56)
+    val FocusHalo = if (launcher) Text.copy(alpha = 0.13f) else shade(0x292563EB, 0x44FFDB56)
     val TrackBg = shade(0xFFE2E8F0, 0xFF3B3D43)
     val Ok = shade(0xFF16825D, 0xFF6DD6AA)
     val OkBg = shade(0xFFE7F7F0, 0xFF1D3932)
@@ -277,6 +314,7 @@ fun DlcTheme(content: @Composable () -> Unit) {
     ) {
         MaterialTheme(
             colorScheme = remember(palette) { materialColors() },
+            shapes = palette.shapes.material,
             typography = remember(styles) { materialTypography(styles) },
             content = content,
         )

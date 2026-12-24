@@ -1056,7 +1056,20 @@ public class DlcConfig {
         }
         DcObject root = new DcObject();
         writeShared(root);
-        writeDc(root, dcPath);
+        DcObject existing = DlcDcFormatUtil.readGeneric(dcPath);
+        if (existing != null) {
+            for (var entry : existing.entrySet()) {
+                var current = DlcDcConfigIO.getIgnoreCase(root, entry.getKey());
+                if (current == null) {
+                    root.put(entry.getKey(), entry.getValue());
+                } else if (current instanceof DcObject section && entry.getValue() instanceof DcObject previous) {
+                    for (var field : previous.entrySet()) {
+                        if (!DlcDcConfigIO.hasIgnoreCase(section, field.getKey())) section.put(field.getKey(), field.getValue());
+                    }
+                }
+            }
+        }
+        DlcDcFormatUtil.writeGeneric(dcPath, root);
     }
 
     private static void saveServerToDisk() {
@@ -1250,7 +1263,6 @@ public class DlcConfig {
         map.put("noticePanelOffsetY", value -> noticePanelOffsetY = Math.max(-MAX_NOTICE_OFFSET, Math.min(MAX_NOTICE_OFFSET, asInt(value, DEFAULT_NOTICE_PANEL_OFFSET_Y))));
         map.put("noticePanelWidth", value -> noticePanelWidth = Math.max(0, Math.min(MAX_NOTICE_PANEL_SIZE, asInt(value, DEFAULT_NOTICE_PANEL_WIDTH))));
         map.put("noticePanelHeight", value -> noticePanelHeight = Math.max(0, Math.min(MAX_NOTICE_PANEL_SIZE, asInt(value, DEFAULT_NOTICE_PANEL_HEIGHT))));
-        map.put("modpackUrl", value -> modpackUrlClient = asString(value, DEFAULT_MODPACK_URL));
         map.put("updateGithubRepo", value -> updateGitRepoClient = asString(value, DEFAULT_UPDATE_GIT_REPO_URL));
         return map;
     }

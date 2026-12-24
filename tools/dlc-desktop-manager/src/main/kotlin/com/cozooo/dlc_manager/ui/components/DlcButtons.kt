@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -15,7 +16,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -29,13 +29,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.cozooo.dlc_manager.theme.DlcColors
 import com.cozooo.dlc_manager.theme.LocalDlcTextStyles
-
-private val ButtonShape = RoundedCornerShape(6.dp)
 
 enum class ButtonVariant {
     DEFAULT,
@@ -59,6 +58,8 @@ fun DlcButton(
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
     val pressed by interactionSource.collectIsPressedAsState()
+    val focused by interactionSource.collectIsFocusedAsState()
+    val shape = DlcColors.shapes.control
 
     val (targetBg, targetBorder, targetFg) = when (variant) {
         ButtonVariant.PRIMARY -> Triple(
@@ -67,7 +68,7 @@ fun DlcButton(
                 pressed || hovered -> DlcColors.AccentDark
                 else -> DlcColors.Accent
             },
-            if (pressed || hovered) DlcColors.AccentDark else DlcColors.Accent,
+            Color.Transparent,
             DlcColors.OnAccent,
         )
         ButtonVariant.DANGER -> Triple(
@@ -97,7 +98,7 @@ fun DlcButton(
                 hovered -> DlcColors.RowHover
                 else -> DlcColors.Panel
             },
-            if (enabled && hovered) Color(0xFF9FB0C9) else DlcColors.BorderStrong,
+            if (enabled && hovered) DlcColors.BorderHover else DlcColors.BorderStrong,
             DlcColors.Neutral,
         )
         ButtonVariant.TOGGLE_PENDING -> Triple(
@@ -107,7 +108,7 @@ fun DlcButton(
                 hovered -> DlcColors.WarnBg
                 else -> DlcColors.TogglePendingBg
             },
-            DlcColors.TogglePendingBorder,
+            if (DlcColors.launcher) DlcColors.BorderStrong else DlcColors.TogglePendingBorder,
             DlcColors.TogglePendingText,
         )
         ButtonVariant.DEFAULT -> Triple(
@@ -117,23 +118,25 @@ fun DlcButton(
                 hovered -> DlcColors.RowHover
                 else -> DlcColors.Panel
             },
-            if (enabled && hovered) Color(0xFF9FB0C9) else DlcColors.BorderStrong,
+            if (enabled && hovered) DlcColors.BorderHover else DlcColors.BorderStrong,
             DlcColors.Text,
         )
     }
 
+    val border = if (enabled && focused && !pressed && !hovered) DlcColors.TextMuted else targetBorder
     Box(
         modifier = modifier
             .defaultMinSize(minHeight = 32.dp)
             .alpha(if (enabled) 1f else 0.52f)
-            .clip(ButtonShape)
-            .background(targetBg, ButtonShape)
-            .then(if (targetBorder.alpha > 0f) Modifier.border(BorderStroke(1.dp, targetBorder), ButtonShape) else Modifier)
+            .clip(shape)
+            .background(targetBg)
+            .then(if (border.alpha > 0f) Modifier.border(BorderStroke(1.dp, border), shape) else Modifier)
             .hoverable(interactionSource, enabled)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
                 enabled = enabled,
+                role = Role.Button,
                 onClick = onClick,
             )
             .then(if (enabled) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)

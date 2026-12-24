@@ -22,7 +22,9 @@ import com.cozooo.dlc_manager.model.ConfigModel
 import com.cozooo.dlc_manager.model.RequiredInstallation
 import com.cozooo.dlc_manager.platform.DesktopPlatformProvider
 import com.cozooo.dlc_manager.platform.LauncherLibrary
+import com.cozooo.dlc_manager.platform.LauncherLibraryFullException
 import com.cozooo.dlc_manager.platform.LauncherSnapshot
+import com.cozooo.dlc_manager.platform.NoGameInstancesException
 import com.cozooo.dlc_manager.platform.PlatformDesktop
 import com.cozooo.dlc_manager.server.ServerConnectionStore
 import com.cozooo.dlc_manager.server.ServerConnectionTab
@@ -39,10 +41,12 @@ import com.cozooo.dlc_manager.ui.overlays.RequiredInstallerController
 import com.cozooo.dlc_manager.platform.DlcPlatformServices
 import dev.nucleusframework.application.NucleusWindow
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.isDirectory
@@ -80,6 +84,7 @@ sealed interface ActiveOverlay {
     data object None : ActiveOverlay
     data object ManagerSettings : ActiveOverlay
     data object Library : ActiveOverlay
+    data class PackPage(val page: PackExtension) : ActiveOverlay
     data class Config(
         val model: ConfigModel,
         val descriptionKey: String,
@@ -105,6 +110,11 @@ class AppController(
     initialLibrary: Result<LauncherSnapshot> = runCatching { library.read() },
 ) {
     var launcher by mutableStateOf(initialLibrary.getOrDefault(LauncherSnapshot()))
+        private set
+    var choosingDirectory by mutableStateOf(false)
+        private set
+    internal class ImportSummary(val directories: Set<Path>, val added: Int)
+    internal var lastImport by mutableStateOf<ImportSummary?>(null)
         private set
     val requiredInstaller = RequiredInstallerController(scope)
 
@@ -241,11 +251,8 @@ class AppController(
             serverStore.disconnect()
             authorTools.shutdown()
         }
-        val cwd = Path.of("").toAbsolutePath().normalize()
         if (initialLibrary.isFailure) {
             libraryError()
-        } else if (launcher.packs.isEmpty() && isGameDirectory(cwd)) {
-            selectPack(cwd)
         }
         refreshStatusForCurrentView()
     }
@@ -262,6 +269,7 @@ class AppController(
 
     fun showHome() {
         if (syncBusy()) return
+        launcher = library.refreshSelected(launcher)
         returnToHome()
     }
 
@@ -303,8 +311,18 @@ class AppController(
 
     fun openLibrary() {
         if (syncBusy()) return
-        runCatching { library.read() }.onSuccess { launcher = it }.onFailure { libraryError() }
+        refreshLibrary()
         activeOverlay = ActiveOverlay.Library
+    }
+
+    private fun refreshLibrary() {
+        runCatching { library.read() }.onSuccess { launcher = it }.onFailure { libraryError() }
+    }
+
+    fun acceptGameLaunch(path: Path) {
+        if (!workspaceNavigationAllowed || !canChangePack() || !isGameDirectory(path)) return
+        launcher = runCatching { library.selectGameInstance(path) }.getOrElse { libraryError(); return }
+        returnToHome()
     }
 
     fun selectPack(path: Path): Boolean {
@@ -317,7 +335,7 @@ class AppController(
             return false
         }
         launcher = runCatching { library.select(path) }.getOrElse { libraryError(); return false }
-        if (activeOverlay == ActiveOverlay.Library) dismissOverlay()
+        finishDirectorySelection(path)
         return true
     }
 
@@ -331,12 +349,46 @@ class AppController(
         }
     }
 
-    fun setWiki(path: Path, url: String): Boolean {
-        launcher = runCatching { library.setWiki(path, url) }.getOrElse {
-            libraryError(if (it is IllegalArgumentException) "bad_url" else "library_error")
-            return false
+    fun openPackPage(page: PackExtension) {
+        if (!workspaceNavigationAllowed || !showingLauncherHome || syncBusy()) return
+        if (pluginKey(page.instance, page.plugin?.id ?: "@home") in launcher.disabledPlugins) return
+        if (launcher.selected?.path == page.instance) activeOverlay = ActiveOverlay.PackPage(page)
+    }
+
+    internal fun setPluginEnabled(key: String, enabled: Boolean) {
+        runCatching { library.setPluginEnabled(key, enabled) }
+            .onSuccess { launcher = launcher.copy(disabledPlugins = it) }
+            .onFailure { libraryError() }
+    }
+
+    internal fun requestPageAction(page: PackExtension, action: PackAction) {
+        val plugin = page.plugin ?: return
+        if ((activeOverlay as? ActiveOverlay.PackPage)?.page !== page ||
+            launcher.selected?.path != page.instance || "navigate" !in plugin.capabilities ||
+            pluginKey(page.instance, plugin.id) in launcher.disabledPlugins) return
+        dismissOverlay()
+        modalController.confirm(
+            I18n.tr("dlc_manager.launcher.plugins"),
+            I18n.tr("dlc_manager.launcher.plugin_request", plugin.name, I18n.tr(action.labelKey())),
+            richText = false,
+        ) {
+            if (launcher.selected?.path == page.instance && showingLauncherHome &&
+                pluginKey(page.instance, plugin.id) !in launcher.disabledPlugins) openDestination(action)
         }
-        return true
+    }
+
+    internal fun openDestination(action: PackAction) {
+        when (action) {
+            PackAction.LOCAL -> openLocal()
+            PackAction.REMOTE -> showRemoteWorkspace()
+            PackAction.PRESETS -> openLocal(LocalTab.PRESET)
+            PackAction.PACKS -> openLocal(LocalTab.PACK)
+            PackAction.UPDATES -> openLocal(LocalTab.UPDATE)
+            PackAction.DOWNLOADS -> openLocal(LocalTab.REMOTE)
+            PackAction.CONFIG -> openLauncherConfig()
+            PackAction.NOTICE -> openLauncherNotice()
+            else -> return
+        }
     }
 
     fun setAppearance(
@@ -357,16 +409,17 @@ class AppController(
             .onFailure { libraryError() }
     }
 
-    fun setAuthorShortcut(enabled: Boolean, showLabel: Boolean) {
-        runCatching { library.setAuthorShortcut(enabled, showLabel) }
+    fun setAuthorShortcut(enabled: Boolean) {
+        runCatching { library.setAuthorShortcut(enabled) }
             .onSuccess {
-                launcher = launcher.copy(authorShortcutEnabled = enabled, authorShortcutShowLabel = showLabel)
+                launcher = launcher.copy(authorShortcutEnabled = enabled)
             }
             .onFailure { libraryError() }
     }
 
     val workspaceNavigationAllowed: Boolean
-        get() = activeOverlay == ActiveOverlay.None && !modalController.isVisibleOrAnimating && !requiredInstaller.isBlocking
+        get() = !choosingDirectory && activeOverlay == ActiveOverlay.None &&
+            !modalController.isVisibleOrAnimating && !requiredInstaller.isBlocking
 
     val canUseAuthorShortcut: Boolean
         get() = showingLauncherHome && launcher.authorShortcutEnabled && workspaceNavigationAllowed
@@ -583,22 +636,61 @@ class AppController(
     }
 
     fun chooseLocalGameDirectory() {
-        if (syncBusy()) return
-        scope.launch {
-            val initial = (launcher.selected?.path ?: provider.gameDir()).takeIf { it.isDirectory() }
-            val picked = PlatformDesktop.pickDirectory(
+        scope.launch { acceptDirectory() }
+    }
+
+    fun importPath(input: String) {
+        val path = runCatching { Path.of(input.trim().removeSurrounding("\"")) }.getOrNull()
+        if (path == null || !path.isAbsolute) {
+            libraryError("invalid_path")
+            return
+        }
+        scope.launch { acceptDirectory(path) }
+    }
+
+    suspend fun acceptDirectory(gameDir: Path? = null) {
+        if (currentView == ViewMode.AUTHOR || choosingDirectory || !canChangePack() || modalController.isShowing ||
+            activeOverlay !in listOf(ActiveOverlay.None, ActiveOverlay.Library)) return
+        choosingDirectory = true
+        try {
+            val path = gameDir ?: PlatformDesktop.pickDirectory(
                 window = windowProvider(),
                 title = I18n.tr("dlc_manager.local.choose_game_dir_title"),
-                initialDirectory = initial,
-            ) ?: return@launch
-            acceptDirectory(picked)
+                initialDirectory = launcher.selected?.path?.takeIf { it.isDirectory() }
+                    ?: provider.gameDir().takeIf { it.isDirectory() },
+                onFailure = { libraryError("picker_error") },
+            ) ?: return
+            val result = withContext(Dispatchers.IO) {
+                runCatching { library.importDirectory(path.toAbsolutePath().normalize()) }
+            }.getOrElse { error ->
+                when (error) {
+                    is NoGameInstancesException -> libraryError("no_instances")
+                    is LauncherLibraryFullException -> modalController.alert(
+                        I18n.tr("dlc_manager.launcher.library"),
+                        I18n.tr("dlc_manager.launcher.library_full", error.limit),
+                    )
+                    else -> libraryError()
+                }
+                return
+            }
+            val previous = launcher.packs.mapTo(hashSetOf()) { it.path }
+            launcher = result.snapshot
+            if (result.isContainer) {
+                val directories = result.instances.toSet()
+                lastImport = ImportSummary(directories, directories.count { it !in previous })
+                activeOverlay = ActiveOverlay.Library
+            } else {
+                finishDirectorySelection(result.instances.single())
+            }
+        } finally {
+            choosingDirectory = false
         }
     }
 
-    fun acceptDirectory(gameDir: Path) {
-        val normalized = gameDir.toAbsolutePath().normalize()
-        if (!selectPack(normalized)) return
-        if (currentView != ViewMode.HOME && (!localGameDirSelected || provider.gameDir() != normalized)) {
+    private fun finishDirectorySelection(normalized: Path) {
+        if (activeOverlay == ActiveOverlay.Library) dismissOverlay()
+        if ((currentView == ViewMode.LOCAL || currentView == ViewMode.REMOTE) &&
+            (!localGameDirSelected || provider.gameDir() != normalized)) {
             loadGameDirectory(normalized, checkRequired = true)
         }
     }
@@ -662,6 +754,7 @@ class AppController(
             onSaved = {
                 setStatus(I18n.tr("dlc_manager.config.saved_local"))
                 onLocalGameDirChanged()
+                launcher = library.refreshSelected(launcher)
                 updateLocalNoticeButton()
                 ensureLocalRequiredResources()
             },
@@ -688,6 +781,7 @@ class AppController(
     }
 
     fun dismissOverlay() {
+        lastImport = null
         activeOverlay = ActiveOverlay.None
     }
 
