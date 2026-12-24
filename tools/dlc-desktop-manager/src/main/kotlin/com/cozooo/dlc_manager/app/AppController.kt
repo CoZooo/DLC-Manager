@@ -21,6 +21,8 @@ import com.cozooo.dlc_manager.local.LocalUpdateTab
 import com.cozooo.dlc_manager.model.ConfigModel
 import com.cozooo.dlc_manager.model.RequiredInstallation
 import com.cozooo.dlc_manager.platform.DesktopPlatformProvider
+import com.cozooo.dlc_manager.platform.LauncherLibrary
+import com.cozooo.dlc_manager.platform.LauncherSnapshot
 import com.cozooo.dlc_manager.platform.PlatformDesktop
 import com.cozooo.dlc_manager.server.ServerConnectionStore
 import com.cozooo.dlc_manager.server.ServerConnectionTab
@@ -31,6 +33,7 @@ import com.cozooo.dlc_manager.server.ServerPackTab
 import com.cozooo.dlc_manager.server.ServerPresetTab
 import com.cozooo.dlc_manager.server.ServerSyncTab
 import com.cozooo.dlc_manager.server.ServerUpdateTab
+import com.cozooo.dlc_manager.theme.applyPalette
 import com.cozooo.dlc_manager.ui.components.ModalController
 import com.cozooo.dlc_manager.ui.overlays.RequiredInstallerController
 import com.cozooo.dlc_manager.platform.DlcPlatformServices
@@ -45,6 +48,10 @@ import java.nio.file.Path
 import kotlin.io.path.isDirectory
 
 enum class ViewMode { HOME, LOCAL, REMOTE, AUTHOR }
+
+internal fun LauncherSnapshot.applyAppearance() {
+    applyPalette(activeTheme, if (originalLayout) "original" else themeStyle)
+}
 
 enum class LocalTab(val labelKey: String) {
     DLC("dlc_manager.tab.dlc"),
@@ -72,6 +79,7 @@ enum class AuthorTab(val labelKey: String) {
 sealed interface ActiveOverlay {
     data object None : ActiveOverlay
     data object ManagerSettings : ActiveOverlay
+    data object Library : ActiveOverlay
     data class Config(
         val model: ConfigModel,
         val descriptionKey: String,
@@ -93,7 +101,11 @@ class AppController(
     val modalController: ModalController = ModalController(),
     var copyToClipboard: (String) -> Unit = {},
     var windowProvider: () -> NucleusWindow? = { null },
+    private val library: LauncherLibrary = LauncherLibrary(),
+    initialLibrary: Result<LauncherSnapshot> = runCatching { library.read() },
 ) {
+    var launcher by mutableStateOf(initialLibrary.getOrDefault(LauncherSnapshot()))
+        private set
     val requiredInstaller = RequiredInstallerController(scope)
 
     init {
@@ -230,8 +242,10 @@ class AppController(
             authorTools.shutdown()
         }
         val cwd = Path.of("").toAbsolutePath().normalize()
-        if (isGameDirectory(cwd)) {
-            setLocalGameDirectory(cwd, checkRequired = false, showInvalidDialog = false)
+        if (initialLibrary.isFailure) {
+            libraryError()
+        } else if (launcher.packs.isEmpty() && isGameDirectory(cwd)) {
+            selectPack(cwd)
         }
         refreshStatusForCurrentView()
     }
@@ -248,12 +262,168 @@ class AppController(
 
     fun showHome() {
         if (syncBusy()) return
+        returnToHome()
+    }
+
+    private fun returnToHome() {
         currentView = ViewMode.HOME
         refreshStatusForCurrentView()
     }
 
-    fun showLocalWorkspace() {
+    val showingLauncherHome: Boolean
+        get() = currentView == ViewMode.HOME && !launcher.originalLayout
+
+    fun switchManagerLayout() {
+        if (!workspaceNavigationAllowed || syncBusy()) return
+        val original = !launcher.originalLayout
+        runCatching { library.setOriginalLayout(original) }
+            .onFailure { libraryError(); return }
+        launcher = launcher.copy(originalLayout = original)
+        launcher.applyAppearance()
+        returnToHome()
+    }
+
+    private fun libraryError(message: String = "library_error") {
+        modalController.alert(I18n.tr("dlc_manager.launcher.library"), I18n.tr("dlc_manager.launcher.$message"))
+    }
+
+    private fun canChangePack(): Boolean {
+        if (syncBusy() || requiredInstaller.isBlocking) return false
+        if (!localGameDirSelected) return true
+        if (localDlcTab.shellState.busy || localRemoteTab.isBusy || localPackTab.busy || localUpdateTab.busy) {
+            libraryError("busy")
+            return false
+        }
+        if (localDlcTab.hasPendingChanges() || localPresetTab.hasPendingChanges() || localPackTab.hasPendingChanges()) {
+            libraryError("pending")
+            return false
+        }
+        return true
+    }
+
+    fun openLibrary() {
         if (syncBusy()) return
+        runCatching { library.read() }.onSuccess { launcher = it }.onFailure { libraryError() }
+        activeOverlay = ActiveOverlay.Library
+    }
+
+    fun selectPack(path: Path): Boolean {
+        if (path != launcher.selected?.path && !canChangePack()) return false
+        if (!isGameDirectory(path)) {
+            modalController.alert(
+                I18n.tr("dlc_manager.local.invalid_game_dir_title"),
+                I18n.tr("dlc_manager.local.invalid_game_dir", path),
+            )
+            return false
+        }
+        launcher = runCatching { library.select(path) }.getOrElse { libraryError(); return false }
+        if (activeOverlay == ActiveOverlay.Library) dismissOverlay()
+        return true
+    }
+
+    fun removePack(path: Path) {
+        if (path == launcher.selected?.path && !canChangePack()) return
+        launcher = runCatching { library.remove(path) }.getOrElse { libraryError(); return }
+        if (localGameDirText == path.toString()) {
+            localGameDirSelected = false
+            localGameDirText = ""
+            onStorageContextChanged()
+        }
+    }
+
+    fun setWiki(path: Path, url: String): Boolean {
+        launcher = runCatching { library.setWiki(path, url) }.getOrElse {
+            libraryError(if (it is IllegalArgumentException) "bad_url" else "library_error")
+            return false
+        }
+        return true
+    }
+
+    fun setAppearance(
+        theme: String = launcher.activeTheme,
+        style: String = launcher.themeStyle,
+        backdrop: String = launcher.backdropMode,
+    ) {
+        runCatching { library.setAppearance(theme, style, backdrop, launcher.originalLayout) }
+            .onSuccess {
+                launcher = launcher.copy(
+                    theme = if (launcher.originalLayout) launcher.theme else theme,
+                    originalTheme = if (launcher.originalLayout) theme else launcher.originalTheme,
+                    themeStyle = style,
+                    backdropMode = backdrop,
+                )
+                launcher.applyAppearance()
+            }
+            .onFailure { libraryError() }
+    }
+
+    fun setAuthorShortcut(enabled: Boolean, showLabel: Boolean) {
+        runCatching { library.setAuthorShortcut(enabled, showLabel) }
+            .onSuccess {
+                launcher = launcher.copy(authorShortcutEnabled = enabled, authorShortcutShowLabel = showLabel)
+            }
+            .onFailure { libraryError() }
+    }
+
+    val workspaceNavigationAllowed: Boolean
+        get() = activeOverlay == ActiveOverlay.None && !modalController.isVisibleOrAnimating && !requiredInstaller.isBlocking
+
+    val canUseAuthorShortcut: Boolean
+        get() = showingLauncherHome && launcher.authorShortcutEnabled && workspaceNavigationAllowed
+
+    fun openAuthorShortcut() {
+        if (canUseAuthorShortcut) showAuthorWorkspace()
+    }
+
+    // Browsing the launcher must not run the manager's config migrations or installers.
+    private fun prepareSelected(): Boolean {
+        if (syncBusy() || requiredInstaller.isBlocking) return false
+        val path = launcher.selected?.path
+        if (path == null || !isGameDirectory(path)) {
+            openLibrary()
+            return false
+        }
+        if (localGameDirSelected && provider.gameDir() == path) return true
+        if (!canChangePack()) return false
+        loadGameDirectory(path, checkRequired = false)
+        return true
+    }
+
+    fun openLauncherNotice() {
+        if (!prepareSelected()) return
+        forceShowLocalNotice()
+        if (activeOverlay == ActiveOverlay.None) {
+            modalController.alert(I18n.tr("dlc_manager.notice"), I18n.tr("dlc_manager.launcher.no_notice"))
+        }
+    }
+
+    fun openLauncherConfig() {
+        if (prepareSelected()) openLocalConfigOverlay()
+    }
+
+    fun openLocal(tab: LocalTab = LocalTab.DLC) {
+        if (!prepareSelected()) return
+        currentView = ViewMode.LOCAL
+        refreshStatusForCurrentView()
+        selectLocalTab(tab)
+        ensureLocalRequiredResources()
+        tryShowManagerNotice()
+    }
+
+    // Original local mode and remote mode can both start without a selected game directory.
+    private fun prepareOptionalDirectory(): Boolean {
+        if (syncBusy() || requiredInstaller.isBlocking) return false
+        if (isGameDirectory(launcher.selected?.path)) return prepareSelected()
+        if (!localGameDirSelected) return true
+        if (!canChangePack()) return false
+        localGameDirSelected = false
+        localGameDirText = ""
+        onStorageContextChanged()
+        return true
+    }
+
+    fun showLocalWorkspace() {
+        if (!prepareOptionalDirectory()) return
         currentView = ViewMode.LOCAL
         refreshStatusForCurrentView()
         notifyLocalTabSelected(localTab)
@@ -262,6 +432,7 @@ class AppController(
     }
 
     fun showRemoteWorkspace() {
+        if (!prepareOptionalDirectory()) return
         currentView = ViewMode.REMOTE
         refreshStatusForCurrentView()
         notifyRemoteTabSelected(remoteTab)
@@ -414,28 +585,25 @@ class AppController(
     fun chooseLocalGameDirectory() {
         if (syncBusy()) return
         scope.launch {
-            val initial = provider.gameDir().takeIf { it.isDirectory() }
+            val initial = (launcher.selected?.path ?: provider.gameDir()).takeIf { it.isDirectory() }
             val picked = PlatformDesktop.pickDirectory(
                 window = windowProvider(),
                 title = I18n.tr("dlc_manager.local.choose_game_dir_title"),
                 initialDirectory = initial,
             ) ?: return@launch
-            setLocalGameDirectory(picked, checkRequired = true, showInvalidDialog = true)
+            acceptDirectory(picked)
         }
     }
 
-    fun setLocalGameDirectory(gameDir: Path, checkRequired: Boolean, showInvalidDialog: Boolean) {
-        if (syncBusy()) return
+    fun acceptDirectory(gameDir: Path) {
         val normalized = gameDir.toAbsolutePath().normalize()
-        if (!isGameDirectory(normalized)) {
-            if (showInvalidDialog) {
-                modalController.alert(
-                    title = I18n.tr("dlc_manager.local.invalid_game_dir_title"),
-                    message = I18n.tr("dlc_manager.local.invalid_game_dir", normalized),
-                )
-            }
-            return
+        if (!selectPack(normalized)) return
+        if (currentView != ViewMode.HOME && (!localGameDirSelected || provider.gameDir() != normalized)) {
+            loadGameDirectory(normalized, checkRequired = true)
         }
+    }
+
+    private fun loadGameDirectory(normalized: Path, checkRequired: Boolean) {
         provider.setGameDir(normalized)
         localGameDirSelected = true
         localGameDirText = normalized.toString()
@@ -672,7 +840,6 @@ class AppController(
     }
 
     companion object {
-        fun isGameDirectory(path: Path?): Boolean =
-            path != null && path.isDirectory() && path.resolve("mods").isDirectory() && path.resolve("config").isDirectory()
+        fun isGameDirectory(path: Path?): Boolean = LauncherLibrary.isGameDirectory(path)
     }
 }

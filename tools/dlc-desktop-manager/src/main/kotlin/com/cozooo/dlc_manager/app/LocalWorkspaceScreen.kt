@@ -80,7 +80,7 @@ fun LocalWorkspaceScreen(controller: AppController) {
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                if (controller.localNoticeVisible) {
+                if (controller.localGameDirSelected && controller.localNoticeVisible) {
                     DlcButton(
                         text = tr("dlc_manager.notice"),
                         onClick = controller::forceShowLocalNotice,
@@ -99,6 +99,19 @@ fun LocalWorkspaceScreen(controller: AppController) {
             }
             HorizontalDivider(color = DlcColors.Border)
         }
+        if (controller.localGameDirSelected) {
+            LocalWorkspaceTabs(controller)
+        } else {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(tr("dlc_manager.status.select_game_dir"), style = LocalDlcTextStyles.current.muted)
+            }
+        }
+    }
+}
+
+@Composable
+private fun LocalWorkspaceTabs(controller: AppController) {
+    Column(Modifier.fillMaxSize()) {
         DlcTabStrip(
             tabs = LocalTab.entries,
             selected = controller.localTab,

@@ -40,16 +40,21 @@ import androidx.compose.ui.draganddrop.DragAndDropEvent
 import androidx.compose.ui.draganddrop.DragAndDropTarget
 import androidx.compose.ui.draganddrop.DragData
 import androidx.compose.ui.draganddrop.dragData
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.rememberWindowState
 import com.cozooo.dlc_manager.i18n.ProvideI18n
 import com.cozooo.dlc_manager.i18n.tr
+import com.cozooo.dlc_manager.platform.DesktopPlatformProvider
+import com.cozooo.dlc_manager.platform.LauncherLibrary
+import com.cozooo.dlc_manager.platform.LauncherSnapshot
+import com.cozooo.dlc_manager.platform.LocalDownloadProxy
+import com.cozooo.dlc_manager.platform.PreferencesStore
+import com.cozooo.dlc_manager.platform.SingleInstance
 import com.cozooo.dlc_manager.theme.DlcColors
 import com.cozooo.dlc_manager.theme.DlcMotion
 import com.cozooo.dlc_manager.theme.DlcTheme
@@ -64,9 +69,7 @@ import com.cozooo.dlc_manager.ui.overlays.RequiredInstallerOverlay
 import dev.nucleusframework.application.DecoratedWindow
 import dev.nucleusframework.application.nucleusApplication
 import dev.nucleusframework.core.runtime.Platform
-import dev.nucleusframework.window.DecoratedWindowDefaults
 import dev.nucleusframework.window.NucleusDecoratedWindowTheme
-import dev.nucleusframework.window.TitleBar
 import dev.nucleusframework.window.WindowAppearance
 import dev.nucleusframework.window.WindowAppearanceMode
 import dev.nucleusframework.window.WindowBackground
@@ -76,29 +79,38 @@ import java.net.URI
 import java.nio.file.Path
 import kotlin.io.path.isDirectory
 
-@OptIn(ExperimentalComposeUiApi::class)
 fun main(args: Array<String>) {
-    nucleusApplication(args = args) {
-        val windowState = rememberWindowState(width = 1100.dp, height = 720.dp)
-        val appIcon = remember { loadResourcePainter("/assets/dlc_manager/textures/gui/icon.png") }
-        val scope = rememberCoroutineScope()
-        val controller = remember { AppController(scope) }
-
-        val dlcWindowStyle = remember {
-            val base = DecoratedWindowDefaults.lightWindowStyle()
-            base.copy(colors = base.colors.copy(background = DlcColors.Bg))
+    val instance = SingleInstance.acquire() ?: return
+    instance.use {
+        val config = args.indexOf("--config")
+        val library = if (config < 0) LauncherLibrary() else {
+            val path = args.getOrNull(config + 1)?.takeIf { it.isNotBlank() }
+            requireNotNull(path) { "--config <launcher.local.json>" }
+            LauncherLibrary(Path.of(path))
         }
-        val dlcTitleBarStyle = remember {
-            val base = DecoratedWindowDefaults.lightTitleBarStyle()
-            base.copy(
-                colors = base.colors.copy(
-                    background = DlcColors.Panel,
-                    inactiveBackground = DlcColors.PanelMuted,
-                    content = DlcColors.Text,
-                    border = DlcColors.Border,
-                ),
-                metrics = base.metrics.copy(height = 36.dp),
-            )
+        val initial = runCatching { library.read() }
+        val snapshot = initial.getOrNull()
+        LocalDownloadProxy.install(snapshot?.proxyEnabled == true, snapshot?.proxyAddress.orEmpty())
+        (snapshot ?: LauncherSnapshot()).applyAppearance()
+        runDesktop(args, library, initial)
+    }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+private fun runDesktop(
+    args: Array<String>,
+    library: LauncherLibrary,
+    initial: Result<LauncherSnapshot>,
+) {
+    nucleusApplication(args = args) {
+        val windowState = rememberWindowState(width = 1280.dp, height = 720.dp)
+        val appIcon = remember { loadResourcePainter(appIconPath, FilterQuality.Medium) }
+        val scope = rememberCoroutineScope()
+        val controller = remember {
+            val provider = DesktopPlatformProvider(readStoredLang = {
+                PreferencesStore.getOrNull(PreferencesStore.KEY_LANGUAGE) ?: initial.getOrNull()?.language
+            })
+            AppController(scope, provider, library = library, initialLibrary = initial)
         }
 
         DisposableEffect(controller) {
@@ -108,22 +120,16 @@ fun main(args: Array<String>) {
         DlcTheme {
             ProvideI18n {
                 val windowTitle = tr("dlc_manager.window_title")
-                NucleusDecoratedWindowTheme(
-                    isDark = false,
-                    windowStyle = dlcWindowStyle,
-                    titleBarStyle = dlcTitleBarStyle,
-                ) {
+                NucleusDecoratedWindowTheme(isDark = DlcColors.dark) {
                     DecoratedWindow(
-                        onCloseRequest = {
-                            controller.shutdown()
-                            exitApplication()
-                        },
+                        onCloseRequest = { exitApplication() },
                         state = windowState,
+                        undecorated = true,
                         title = windowTitle,
                         icon = appIcon,
                         minimumSize = DpSize(840.dp, 520.dp),
                     ) {
-                        WindowAppearance(WindowAppearanceMode.Light)
+                        WindowAppearance(if (DlcColors.dark) WindowAppearanceMode.Dark else WindowAppearanceMode.Light)
                         WindowBackground(DlcColors.Bg)
 
                         val clipboard = LocalClipboard.current
@@ -141,22 +147,14 @@ fun main(args: Array<String>) {
                             nucleusWindow.setMinimumSize(DpSize(840.dp, 520.dp))
                         }
 
-                        TitleBar(style = dlcTitleBarStyle) { _ ->
-                            Text(
-                                text = windowTitle,
-                                style = LocalDlcTextStyles.current.caption.copy(
-                                    color = DlcColors.Text,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                ),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.align(Alignment.CenterHorizontally),
-                            )
-                        }
-
                         CompositionLocalProvider(LocalClipboardWriter provides copyToClipboard) {
-                            AppRoot(controller)
+                            Box(Modifier.fillMaxSize().background(DlcColors.Bg)) {
+                                if (controller.showingLauncherHome) LauncherBackdrop(controller)
+                                Column(Modifier.fillMaxSize()) {
+                                    LauncherTitleBar(controller, nucleusWindow, appIcon) { exitApplication() }
+                                    AppRoot(controller)
+                                }
+                            }
                         }
                     }
                 }
@@ -172,9 +170,10 @@ private fun AppRoot(controller: AppController) {
     val dropTarget = remember(controller) {
         object : DragAndDropTarget {
             override fun onDrop(event: DragAndDropEvent): Boolean {
-                if (controller.requiredInstaller.isBlocking) return false
+                if (controller.requiredInstaller.isBlocking || controller.modalController.isShowing ||
+                    controller.activeOverlay !in listOf(ActiveOverlay.None, ActiveOverlay.Library)) return false
                 val dir = extractFirstDirectory(event) ?: return false
-                controller.setLocalGameDirectory(dir, checkRequired = true, showInvalidDialog = true)
+                controller.acceptDirectory(dir)
                 return true
             }
         }
@@ -191,7 +190,8 @@ private fun AppRoot(controller: AppController) {
         controller.modalController.isVisibleOrAnimating ||
         controller.requiredInstaller.isBlocking
     val overlaySwallow = remember { MutableInteractionSource() }
-    val keepAuthorWarm = remember { Platform.Current == Platform.MacOS }
+    // Keep an opened editor mounted while switching workspaces so the session survives the round trip.
+    val keepAuthorWarm = remember { Platform.Current == Platform.MacOS || Platform.Current == Platform.Windows }
     var authorVisited by remember { mutableStateOf(false) }
     if (controller.currentView == ViewMode.AUTHOR) {
         authorVisited = true
@@ -200,7 +200,6 @@ private fun AppRoot(controller: AppController) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(DlcColors.Bg)
             .dragAndDropTarget(
                 shouldStartDragAndDrop = { !controller.requiredInstaller.isBlocking },
                 target = dropTarget,
@@ -258,20 +257,22 @@ private fun AppRoot(controller: AppController) {
                     }
                 }
             }
-            HorizontalDivider(color = DlcColors.Border)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(DlcColors.StatusBg)
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = statusText,
-                    style = LocalDlcTextStyles.current.caption,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            if (!controller.showingLauncherHome) {
+                HorizontalDivider(color = DlcColors.Border)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(DlcColors.StatusBg)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = statusText,
+                        style = LocalDlcTextStyles.current.caption,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
 
@@ -296,9 +297,15 @@ private fun AppRoot(controller: AppController) {
                 ) {
                     when (val overlay = lastOverlay) {
                         ActiveOverlay.None -> Unit
+                        ActiveOverlay.Library -> PackLibraryOverlay(controller)
                         ActiveOverlay.ManagerSettings -> ManagerSettingsOverlay(
                             provider = controller.provider,
                             onLanguageChanged = controller::notifyLanguageChanged,
+                            launcher = controller.launcher,
+                            onThemeChanged = { controller.setAppearance(theme = it) },
+                            onStyleChanged = { controller.setAppearance(style = it) },
+                            onBackdropChanged = { controller.setAppearance(backdrop = it) },
+                            onAuthorShortcutChanged = controller::setAuthorShortcut,
                             onDismiss = controller::dismissOverlay,
                         )
                         is ActiveOverlay.Config -> ConfigOverlay(

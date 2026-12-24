@@ -68,7 +68,7 @@ fun DlcButton(
                 else -> DlcColors.Accent
             },
             if (pressed || hovered) DlcColors.AccentDark else DlcColors.Accent,
-            Color.White,
+            DlcColors.OnAccent,
         )
         ButtonVariant.DANGER -> Triple(
             if (enabled && (hovered || pressed)) DlcColors.DangerHoverBg else DlcColors.Panel,
@@ -83,8 +83,8 @@ fun DlcButton(
         ButtonVariant.TOGGLE_ON -> Triple(
             when {
                 !enabled -> DlcColors.ToggleOnBg
-                pressed -> Color(0xFFDFF4EA)
-                hovered -> Color(0xFFEAF8F1)
+                pressed -> DlcColors.OkBg
+                hovered -> DlcColors.OkBg
                 else -> DlcColors.ToggleOnBg
             },
             if (enabled && hovered) Color(0xFF6BB595) else DlcColors.ToggleOnBorder,
@@ -94,7 +94,7 @@ fun DlcButton(
             when {
                 !enabled -> DlcColors.Panel
                 pressed -> DlcColors.AccentSoft
-                hovered -> Color(0xFFF8FBFF)
+                hovered -> DlcColors.RowHover
                 else -> DlcColors.Panel
             },
             if (enabled && hovered) Color(0xFF9FB0C9) else DlcColors.BorderStrong,
@@ -103,8 +103,8 @@ fun DlcButton(
         ButtonVariant.TOGGLE_PENDING -> Triple(
             when {
                 !enabled -> DlcColors.TogglePendingBg
-                pressed -> Color(0xFFFDECB9)
-                hovered -> Color(0xFFFFF1CC)
+                pressed -> DlcColors.WarnBg
+                hovered -> DlcColors.WarnBg
                 else -> DlcColors.TogglePendingBg
             },
             DlcColors.TogglePendingBorder,
@@ -114,7 +114,7 @@ fun DlcButton(
             when {
                 !enabled -> DlcColors.Panel
                 pressed -> DlcColors.AccentSoft
-                hovered -> Color(0xFFF8FBFF)
+                hovered -> DlcColors.RowHover
                 else -> DlcColors.Panel
             },
             if (enabled && hovered) Color(0xFF9FB0C9) else DlcColors.BorderStrong,

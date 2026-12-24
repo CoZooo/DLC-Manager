@@ -180,9 +180,9 @@ fun <T> DlcDropdown(
     val shape = if (pill) PillShape else FieldShape
 
     val bg = when {
-        pill && !enabled -> Color(0xFFF7FAFF).copy(alpha = 0f)
-        pill && (hovered || expanded) -> Color(0xFFEEF5FF)
-        pill -> Color(0xFFF7FAFF)
+        pill && !enabled -> DlcColors.PanelMuted.copy(alpha = 0f)
+        pill && (hovered || expanded) -> DlcColors.AccentHover
+        pill -> DlcColors.PanelMuted
         else -> DlcColors.Panel
     }
     val borderColor = when {
@@ -193,7 +193,7 @@ fun <T> DlcDropdown(
         enabled && hovered -> Color(0xFF9FB0C9)
         else -> DlcColors.BorderStrong
     }
-    val fgColor = if (pill) Color(0xFF355F9C) else DlcColors.Text
+    val fgColor = if (pill) DlcColors.Accent else DlcColors.Text
 
     Box(modifier = modifier) {
         Row(
@@ -246,9 +246,9 @@ fun <T> DlcDropdown(
                 val itemInteraction = remember(option) { MutableInteractionSource() }
                 val itemHovered by itemInteraction.collectIsHoveredAsState()
                 val itemBg = when {
-                    isSelected && itemHovered -> Color(0xFFCFE0FF)
-                    isSelected -> Color(0xFFDBEAFE)
-                    itemHovered -> Color(0xFFEEF4FF)
+                    isSelected && itemHovered -> DlcColors.RowSelected
+                    isSelected -> DlcColors.AccentSoft
+                    itemHovered -> DlcColors.RowHover
                     else -> DlcColors.Panel
                 }
                 DropdownMenuItem(
@@ -256,7 +256,7 @@ fun <T> DlcDropdown(
                         Text(
                             text = label(option),
                             style = if (isSelected) {
-                                LocalDlcTextStyles.current.bodyStrong.copy(color = if (pill) Color(0xFF355F9C) else DlcColors.Text)
+                                LocalDlcTextStyles.current.bodyStrong.copy(color = if (pill) DlcColors.Accent else DlcColors.Text)
                             } else {
                                 LocalDlcTextStyles.current.body
                             },
@@ -336,14 +336,14 @@ fun DlcCheckbox(
                     }
                     drawPath(
                         path = path,
-                        color = Color.White,
+                        color = DlcColors.OnAccent,
                         style = Stroke(width = 1.9f.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
                     )
                 }
                 ToggleableState.Indeterminate -> Box(
                     Modifier
                         .size(width = 8.dp, height = 2.dp)
-                        .background(Color.White, IndeterminateBarShape),
+                        .background(DlcColors.OnAccent, IndeterminateBarShape),
                 )
                 ToggleableState.Off -> Unit
             }

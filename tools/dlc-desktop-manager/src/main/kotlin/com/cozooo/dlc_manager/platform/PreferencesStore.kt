@@ -12,12 +12,10 @@ object PreferencesStore {
     fun getOrNull(key: String): String? =
         runCatching { prefs.get(key, null) }.getOrNull()
 
-    fun put(key: String, value: String?) {
-        runCatching {
-            if (value == null) prefs.remove(key) else prefs.put(key, value)
-            prefs.flush()
-        }
-    }
+    fun put(key: String, value: String?): Boolean = runCatching {
+        if (value == null) prefs.remove(key) else prefs.put(key, value)
+        prefs.flush()
+    }.isSuccess
 
     fun remove(key: String) {
         runCatching {
@@ -27,6 +25,7 @@ object PreferencesStore {
     }
 
     const val KEY_LANGUAGE = "language"
+    const val KEY_DOWNLOAD_PROXY = "download.proxy"
     const val KEY_SERVER_NAME = "remote.server.name"
     const val KEY_SERVER_HOST = "remote.server.host"
     const val KEY_SERVER_PORT = "remote.server.port"

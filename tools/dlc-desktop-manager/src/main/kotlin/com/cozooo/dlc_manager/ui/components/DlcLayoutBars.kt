@@ -44,7 +44,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
@@ -70,7 +69,7 @@ fun DlcToolbar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Brush.verticalGradient(listOf(Color.White, Color(0xFFF9FBFF))))
+                .background(DlcColors.Panel)
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -184,7 +183,7 @@ fun DlcSettingsButton(
             .pointerHoverIcon(PointerIcon.Hand),
         contentAlignment = Alignment.Center,
     ) {
-        GearIcon()
+        GearIcon(color = DlcColors.Text)
     }
 }
 
@@ -253,10 +252,10 @@ fun <T> DlcTabStrip(
                         val isSelected = tab == selected
                         val interactionSource = remember(tab) { MutableInteractionSource() }
                         val hovered by interactionSource.collectIsHoveredAsState()
-                        val tabBg = if (isSelected) Color(0xFFF8FBFF) else DlcColors.Panel
+                        val tabBg = if (isSelected) DlcColors.PanelMuted else DlcColors.Panel
                         val tabTextColor = when {
                             isSelected -> DlcColors.Text
-                            hovered -> Color(0xFF344054)
+                            hovered -> DlcColors.Text
                             else -> DlcColors.TextMuted
                         }
                         Box(

@@ -1006,7 +1006,7 @@ class LocalPackTab(
         return entry.metadata.version == installed.version
     }
 
-    private fun hasPendingChanges(): Boolean = pendingModel.hasOperationChanges() || hasOrderChanges()
+    fun hasPendingChanges(): Boolean = pendingModel.hasOperationChanges() || hasOrderChanges()
     private fun hasOrderChanges(): Boolean = currentArchiveOrder != entryArchiveOrder
     private fun orderIndex(key: String): Int = currentArchiveOrder.indexOf(key).takeIf { it >= 0 } ?: Int.MAX_VALUE
     private fun packOrderPath(): Path = DlcPaths.migrateLegacyConfigFile("order.dc")
