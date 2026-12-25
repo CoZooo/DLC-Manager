@@ -5,6 +5,7 @@ interface IndexedEntry {
   entry: ZhModDictEntry;
   enLower: string;
   enCompact: string;
+  abbreviation: ReturnType<typeof englishAbbreviation>;
   slugLower: string;
   hasPlatformRef: boolean;
   zhTerms: Array<{
@@ -25,6 +26,20 @@ function normalizeSpaceLower(value: string): string {
 
 function normalizeCompact(value: string): string {
   return value.trim().toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]+/g, "");
+}
+
+export function englishAbbreviation(title: string) {
+  const words = title.replace(/\s*(?:\[[a-z0-9]+\]|\([a-z0-9]+\))\s*$/i, "").toLowerCase().match(/[a-z0-9]+/g);
+  if (!words || words.length < 2) return undefined;
+  return { words, rest: words.slice(1).map(word => word[0]).join("") };
+}
+
+export function matchesAbbreviation(query: string, parts: string[], name: ReturnType<typeof englishAbbreviation>): boolean {
+  if (!name || query.length < 3 || query.length < name.words.length) return false;
+  if (parts.length === name.words.length) {
+    return parts.every((part, i) => part[0] === name.words[i][0] && isSubsequence(part, name.words[i]));
+  }
+  return query.endsWith(name.rest) && name.words[0].startsWith(query.slice(0, -name.rest.length));
 }
 
 export function extractPinyinForms(text: string): { full: string; initials: string } {
@@ -615,6 +630,7 @@ export class ZhModIndex {
         entry,
         enLower,
         enCompact,
+        abbreviation: englishAbbreviation(entry.en),
         slugLower,
         hasPlatformRef,
         zhTerms
@@ -673,6 +689,7 @@ export class ZhModIndex {
     const qCompact = normalizeCompact(query);
     const qPinyin = extractPinyinForms(query).full;
     const isAsciiOnly = /^[a-z0-9\s._-]+$/i.test(query.trim());
+    const parts = isAsciiOnly ? qRaw.match(/[a-z0-9]+/g) : null;
 
     if (!qRaw && !qCompact) {
       return [];
@@ -714,6 +731,8 @@ export class ZhModIndex {
 
       if (item.enLower === qRaw || item.enCompact === qCompact) {
         record(118, "en");
+      } else if (parts && matchesAbbreviation(qCompact, parts, item.abbreviation)) {
+        record(112, "initials");
       } else if (item.enLower.startsWith(qRaw) || (qCompact && item.enCompact.startsWith(qCompact))) {
         record(94, "en");
       } else if (item.enLower.includes(qRaw) || (qCompact && item.enCompact.includes(qCompact))) {

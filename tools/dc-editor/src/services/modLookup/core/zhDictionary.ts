@@ -16,6 +16,7 @@ export const BUILTIN_ZH_DICTIONARY: ZhModDictEntry[] = [
   { zh: "现代修复", aliases: ["ModernFix"], en: "ModernFix", slug: "modernfix", kind: "mod" },
   { zh: "立刻渲染", aliases: ["ImmediatelyFast"], en: "ImmediatelyFast", slug: "immediatelyfast", kind: "mod" },
   { zh: "实体渲染机制优化", aliases: ["实体剔除"], en: "Entity Culling", slug: "entityculling", kind: "mod" },
+  { zh: "方块实体优化", en: "Optimized Block Entities", slug: "obe", cfId: 1575743, mrId: "AtOSAunf", kind: "mod" },
   { zh: "更多剔除", aliases: ["More Culling"], en: "More Culling", slug: "moreculling", kind: "mod" },
   { zh: "动态FPS", aliases: ["后台降帧"], en: "Dynamic FPS", slug: "dynamic-fps", kind: "mod" },
   { zh: "异步块", aliases: ["C2ME"], en: "Concurrent Chunk Management Engine", slug: "c2me-fabric", kind: "mod" },

@@ -330,12 +330,6 @@ export class ModSearchOrchestrator {
     const dictHits = zhIndex.search(trimmed, kind, 10);
     const hasCjk = /[\u4e00-\u9fff]/.test(trimmed);
     const isAscii = /^[a-z0-9\s._-]+$/i.test(trimmed);
-    const topPinyinOnly =
-      isAscii
-      && dictHits.length > 0
-      && (dictHits[0].matchedBy === "pinyin" || dictHits[0].matchedBy === "initials")
-      && dictHits[0].score >= 88;
-
     const searchQueries: Array<{ q: string; cfSlug?: string; mrSlug?: string }> = [];
     const seenQueryTerms = new Set<string>();
     const addQueryTerm = (q: string, cfSlug?: string, mrSlug?: string) => {
@@ -346,34 +340,29 @@ export class ModSearchOrchestrator {
       }
     };
 
-    // Include expanded terms from top high-confidence dictionary hits
+    const fallbackSlug = extractSlugFromQuery(trimmed);
+    if (isAscii) addQueryTerm(trimmed, fallbackSlug, fallbackSlug);
+
     for (const hit of dictHits.slice(0, 3)) {
       if (hit.score >= 70) {
-        addQueryTerm(hit.entry.en, hit.entry.cfSlug || hit.entry.slug, hit.entry.mrSlug);
+        const { en, cfSlug, mrSlug, slug } = hit.entry;
+        addQueryTerm(en, cfSlug || slug, mrSlug || (en.toLowerCase() === fallbackSlug ? fallbackSlug : undefined));
       }
     }
 
-    if (!topPinyinOnly) {
-      const fallbackSlug = extractSlugFromQuery(trimmed);
-      addQueryTerm(trimmed, fallbackSlug, fallbackSlug);
-    }
-
-    if (searchQueries.length === 0) {
-      const fallbackSlug = extractSlugFromQuery(trimmed);
-      addQueryTerm(trimmed, fallbackSlug, fallbackSlug);
-    }
+    if (!isAscii) addQueryTerm(trimmed, fallbackSlug, fallbackSlug);
 
     // Keep upstream query fan-out tight (<= 2 queries for CF, <= 2 for MR)
     const cfQueries = searchQueries
       .filter((item) => !hasCjk || !/[\u4e00-\u9fff]/.test(item.q) || searchQueries.length === 1)
       .slice(0, 2);
-    const mrQueries = searchQueries.slice(0, 2);
+    const mrQueries = Array.from(new Set(searchQueries.map(item => item.mrSlug || item.q))).slice(0, 2);
 
     const upstreamLimit = Math.min(Math.max(limit, 10), 20);
     const [mrSettled, cfSettled] = await Promise.all([
       Promise.allSettled(
-        mrQueries.map((item) =>
-          this.options.modrinth.search(item.mrSlug || item.q, { kind, limit: upstreamLimit }, signal)
+        mrQueries.map((term) =>
+          this.options.modrinth.search(term, { kind, limit: upstreamLimit }, signal)
         )
       ),
       Promise.allSettled(

@@ -10,7 +10,7 @@ import {
   UnifiedModProject,
   UnifiedModVersion
 } from "./types";
-import { ZhModIndex, extractPinyinForms } from "./zhIndex";
+import { ZhModIndex, englishAbbreviation, extractPinyinForms, matchesAbbreviation } from "./zhIndex";
 
 export const CF_CLASS_ID_BY_KIND: Record<ConcreteResourceKind, number> = {
   mod: 6,
@@ -245,6 +245,7 @@ function computeRelevanceScore(
 ): number {
   const qLower = query.trim().toLowerCase();
   const qCompact = normalizeSlugToken(query);
+  const parts = /^[a-z0-9\s._-]+$/.test(qLower) ? qLower.match(/[a-z0-9]+/g) : null;
   const titleLower = project.title.toLowerCase();
   const titleCompact = normalizeSlugToken(project.title);
   const slugLower = project.slug.toLowerCase();
@@ -253,12 +254,14 @@ function computeRelevanceScore(
   let score = 0;
 
   if (qLower) {
-    if (slugLower === qLower || titleLower === qLower || slugCompact === qCompact || titleCompact === qCompact) {
-      score += 1000;
+    if (slugLower === qLower || titleLower === qLower || (qCompact && (slugCompact === qCompact || titleCompact === qCompact))) {
+      score = 1250;
+    } else if (parts && matchesAbbreviation(qCompact, parts, englishAbbreviation(project.title))) {
+      score = 980;
     } else if (slugLower.startsWith(qLower) || titleLower.startsWith(qLower)) {
-      score += 650;
+      score = 650;
     } else if (titleLower.includes(qLower) || slugLower.includes(qLower)) {
-      score += 360;
+      score = 360;
     }
   }
 
@@ -266,11 +269,11 @@ function computeRelevanceScore(
     const zhLower = project.zhName.toLowerCase();
     const py = extractPinyinForms(project.zhName);
     if (zhLower === qLower || (qCompact && (py.full === qCompact || py.initials === qCompact))) {
-      score += 980;
+      score = Math.max(score, 980);
     } else if (zhLower.startsWith(qLower) || (qCompact && (py.full.startsWith(qCompact) || py.initials.startsWith(qCompact)))) {
-      score += 640;
+      score = Math.max(score, 640);
     } else if (zhLower.includes(qLower)) {
-      score += 420;
+      score = Math.max(score, 420);
     }
   }
 
@@ -278,12 +281,11 @@ function computeRelevanceScore(
     const al = alias.toLowerCase();
     const py = extractPinyinForms(alias);
     if (al === qLower || (qCompact && (py.full === qCompact || py.initials === qCompact))) {
-      score += 900;
+      score = Math.max(score, 950);
       break;
     }
     if (al.startsWith(qLower) || al.includes(qLower)) {
-      score += 450;
-      break;
+      score = Math.max(score, 450);
     }
   }
 
@@ -294,7 +296,7 @@ function computeRelevanceScore(
       (dictSlug && dictSlug === slugLower)
       || (dictEnCompact && dictEnCompact === titleCompact)
     ) {
-      score += hit.score * 6;
+      score = Math.max(score, hit.score * 6);
       break;
     }
   }
