@@ -1,6 +1,5 @@
 package com.cozooo.dlc_manager.client.download
 
-import com.cozooo.dlc_manager.core.DlcConfig
 import com.cozooo.dlc_manager.core.arrOrNull
 import com.cozooo.dlc_manager.core.bool
 import com.cozooo.dlc_manager.core.long
@@ -12,20 +11,11 @@ import com.cozooo.dlc_manager.core.stringOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import java.io.IOException
-import java.net.URI
 import java.net.URLEncoder
-import java.net.http.HttpClient
-import java.net.http.HttpRequest
-import java.net.http.HttpResponse
-import java.nio.charset.StandardCharsets
-import java.time.Duration
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 
 object DlcModrinthClient {
-    private val CLIENT: HttpClient = HttpClient.newBuilder()
-        .connectTimeout(Duration.ofMillis(DlcConfig.getConnectTimeoutMs().toLong()))
-        .build()
     private val CACHE: MutableMap<String, ModrinthVersion> = ConcurrentHashMap()
     private val VERSION_LIST_CACHE: MutableMap<String, List<ModrinthVersion>> = ConcurrentHashMap()
 
@@ -40,13 +30,13 @@ object DlcModrinthClient {
         }
         require(allowed && '#' !in resource) { "Invalid Modrinth catalog resource" }
         val base = if (mirror) "https://mod.mcimirror.top/modrinth/v2" else "https://api.modrinth.com/v2"
-        val response = request(base + resource, body)
-        if (response.statusCode() == 404) return null
-        if (response.statusCode() !in 200..299) throw IOException("Modrinth HTTP ${response.statusCode()}")
+        val response = DlcSharedService.catalogRequest(base + resource, body, null)
+        if (response.statusCode == 404) return null
+        if (response.statusCode !in 200..299) throw IOException("Modrinth HTTP ${response.statusCode}")
         if (path.matches(Regex("/project/[^/]+/version"))) {
-            return parseVersions(response.body(), omitChangelog = true)?.toString()
+            return parseVersions(response.body, omitChangelog = true)?.toString()
         }
-        return response.body()
+        return response.body
     }
 
     private fun parseVersions(body: String, omitChangelog: Boolean = false): JsonArray? {
@@ -55,24 +45,14 @@ object DlcModrinthClient {
         return JsonArray(versions.map { if (it is JsonObject) JsonObject(it - "changelog") else it })
     }
 
-    private fun request(endpoint: String, body: String? = null): HttpResponse<String> {
-        val builder = HttpRequest.newBuilder(URI.create(endpoint))
-            .header("User-Agent", "DLC-Manager")
-            .timeout(Duration.ofMillis(DlcConfig.getTaskTimeoutMs().toLong()))
-        if (body != null) {
-            builder.header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body))
-        }
-        return CLIENT.send(builder.build(), HttpResponse.BodyHandlers.ofString())
-    }
-
     @JvmStatic
     @Throws(IOException::class, InterruptedException::class)
     fun fetchVersion(versionId: String?): ModrinthVersion? {
         if (versionId.isNullOrBlank()) return null
         CACHE[versionId]?.let { return it }
-        val response = request("https://api.modrinth.com/v2/version/$versionId")
-        if (response.statusCode() !in 200..299) return null
-        val obj = response.body().parseJsonObjectOrNull() ?: return null
+        val response = DlcSharedService.catalogRequest("https://api.modrinth.com/v2/version/$versionId", null, null)
+        if (response.statusCode !in 200..299) return null
+        val obj = response.body.parseJsonObjectOrNull() ?: return null
         val version = parseVersion(obj, includeMetadata = false)
         CACHE[versionId] = version
         return version
@@ -149,17 +129,17 @@ object DlcModrinthClient {
     ): JsonArray? {
         val params = buildList {
             if (!normalizedLoader.isNullOrBlank()) {
-                add("loaders=" + URLEncoder.encode("[\"$normalizedLoader\"]", StandardCharsets.UTF_8))
+                add("loaders=" + URLEncoder.encode("[\"$normalizedLoader\"]", Charsets.UTF_8))
             }
             if (!mcVersion.isNullOrBlank()) {
-                add("game_versions=" + URLEncoder.encode("[\"$mcVersion\"]", StandardCharsets.UTF_8))
+                add("game_versions=" + URLEncoder.encode("[\"$mcVersion\"]", Charsets.UTF_8))
             }
         }
         val query = if (params.isEmpty()) "" else "?" + params.joinToString("&")
         val endpoint = "https://api.modrinth.com/v2/project/$projectIdOrSlug/version$query"
-        val response = request(endpoint)
-        if (response.statusCode() !in 200..299) return null
-        return parseVersions(response.body())
+        val response = DlcSharedService.catalogRequest(endpoint, null, null)
+        if (response.statusCode !in 200..299) return null
+        return parseVersions(response.body)
     }
 
     private fun parseVersion(obj: JsonObject, includeMetadata: Boolean): ModrinthVersion {

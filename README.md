@@ -11,7 +11,7 @@ Manage optional Minecraft content in-game or from a separate desktop window. Cho
 - Switch between content combinations using modpack presets.
 - Download optional and required resources, and import and manage expansion packs.
 - Read notices, descriptions, project links, and update notes.
-- Manage configured servers from the game or the external manager.
+- Manage configured servers from the game or DLC Desktop Manager.
 - Edit `.dc` configuration with companion tools, or preview files in macOS Finder.
 
 Available content and controls depend on the modpack configuration. Follow the prompts to restart the game or reload resources after applying changes.
@@ -30,7 +30,7 @@ Choose a download matching both your Minecraft version and loader.
 
 ## Install and get started
 
-1. Download the matching mod from [Releases](https://github.com/CoZooo/DLC-Manager/releases). Install Architectury API, ApricityUI on the client, and Fabric API for Fabric. Default builds also need the appropriate Kotlin support for their loader; check the release notes for the exact dependencies.
+1. Download the matching mod from [Releases](https://github.com/CoZooo/DLC-Manager/releases). Install Architectury API, ApricityUI on the client, and Fabric API for Fabric. Install the Kotlin support package for your loader as listed in the release notes.
 2. Put the mod file in your instance's `mods` folder and start the game.
 3. Open **DLC Manager** from the main menu.
 4. Select the content you want, resolve dependency or conflict prompts, and click **Apply**.
@@ -46,7 +46,7 @@ Modpack authors can add `.dc` files for descriptions, download sources, presets,
 
 ## Companion tools
 
-- [DLC External Manager](tools/dlc-javafx-manager/README.md): manage local instances and servers in a separate window.
+- [DLC Desktop Manager](tools/dlc-desktop-manager/README.md): manage local instances and servers in a separate window.
 - [DC Editor](tools/dc-editor/README.md): edit configurations using forms or text, preview notices, and export files.
 - [VS Code extension](tools/editor/vscode-dc-language/README.md): highlighting, completion, error hints, formatting, and color picking.
 - [JetBrains plugin](tools/editor/jetbrains-dc-plugin/README.md): edit `.dc` files in compatible JetBrains IDEs.
@@ -64,7 +64,7 @@ See each tool's guide for installation. Available downloads are listed in Releas
 
 **A preset, notice, or download control is missing.** These features need corresponding modpack content and may be disabled by its configuration.
 
-**I want to manage content without starting the game.** Open [DLC External Manager](tools/dlc-javafx-manager/README.md) and select the instance directory.
+**I want to manage content without starting the game.** Open [DLC Desktop Manager](tools/dlc-desktop-manager/README.md) and select your instance in the modpack library.
 
 ## Feedback
 

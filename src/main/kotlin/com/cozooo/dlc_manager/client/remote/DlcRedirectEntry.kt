@@ -4,12 +4,11 @@ import com.cozooo.dclanguage.DcArray
 import com.cozooo.dclanguage.DcValue
 import com.cozooo.dlc_manager.core.DlcDcConfigIO
 import java.nio.file.Path
-import java.util.LinkedHashSet
 
 open class DlcRedirectEntry {
     private var configPath: Path? = null
     private var available: String? = null
-    private val availableLangs: MutableSet<String> = LinkedHashSet()
+    private val availableLangs = linkedSetOf<String>()
     private var hidden = false
     private var redirectUrl: String? = null
     private var fallbackName: String? = null
@@ -63,7 +62,7 @@ open class DlcRedirectEntry {
     fun isHidden(): Boolean = hidden
 
     fun isAvailableFor(lang: String?): Boolean {
-        if ((available == null || available!!.isBlank()) && availableLangs.isEmpty()) {
+        if (available.isNullOrBlank() && availableLangs.isEmpty()) {
             return true
         }
         if (isHidden()) {

@@ -12,6 +12,10 @@ require.extensions[".ts"] = (module, filename) => {
 
 const { lookupClientOptions } = require("../src/services/modLookup/desktop.ts");
 const { ModLookupClientService } = require("../src/services/modLookup/clientService.ts");
+const { ModSearchOrchestrator } = require("../src/services/modLookup/core/searchOrchestrator.ts");
+const { mergeSearchProjects } = require("../src/services/modLookup/core/crossPlatformMatcher.ts");
+const { createZhModIndex } = require("../src/services/modLookup/core/zhIndex.ts");
+const { BUILTIN_ZH_DICTIONARY } = require("../src/services/modLookup/core/zhDictionary.ts");
 const { applyModLookupToModel, initialLookupEnvironment } = require("../src/services/modLookup/applyLookupResult.ts");
 const { documentSchemas, requiredBasicDefaults } = require("../src/schemas/documentSchemas.ts");
 const { documentSchemas40 } = require("../src/schemas/documentSchemas40.ts");
@@ -47,7 +51,7 @@ test("lookup defaults to a compatible release without overriding explicit filter
   assert.equal(initialLookupEnvironment(result, "26.4-rc-2").gameVersion, "26.4-rc-2");
 });
 
-test("JavaFX uses the host catalogs, preserves version metadata and cancels pending work", async (t) => {
+test("Embedded editor uses the host catalogs, preserves version metadata and cancels pending work", async (t) => {
   const calls = [];
   const cancelled = [];
   const previous = global.window;
@@ -95,7 +99,66 @@ test("JavaFX uses the host catalogs, preserves version metadata and cancels pend
   assert.deepEqual(cancelled, [calls.at(-1).id]);
 });
 
-test("JavaFX loads the private index and only falls back on failed catalog operations", async (t) => {
+test("OBE, OptiBE and word abbreviations find the project before popular substring matches", async () => {
+  const index = createZhModIndex(BUILTIN_ZH_DICTIONARY);
+  for (const query of ["OBE", "obe", "OptiBE", "Opti BE", "opti-be", "Opti Blk E", "Optimized Block Entities"]) {
+    const calls = [];
+    const service = new ModSearchOrchestrator({
+      getZhIndex: () => index,
+      modrinth: { async search(term) {
+        calls.push(term.toLowerCase());
+        return ["obe", "optimized block entities"].includes(term.toLowerCase())
+          ? [{ id: "AtOSAunf", slug: "obe", title: "Optimized Block Entities [OBE]", projectType: "mod", downloads: 3000000 }]
+          : [];
+      } },
+      curseforgeClients: [{ async search() {
+        return [{ id: "1", slug: "the-one-probe", name: "The One Probe", kind: "mod",
+          downloadCount: 200000000, latestFiles: [], authors: [] }];
+      } }]
+    });
+    const result = await service.search(query, "mod", 1);
+    assert.equal(result.items[0]?.slug, "obe", `${query}: ${calls.join(", ")}`);
+    assert.ok(calls.length <= 2);
+  }
+});
+
+test("raw queries survive dictionary expansion and exact slugs outrank repeated partial matches", async () => {
+  const index = createZhModIndex([
+    { en: "The One Probe", zh: "The One Probe", aliases: ["Probe"], slug: "the-one-probe" },
+    { en: "ProbeJS", zh: "ProbeJS", slug: "probejs" }
+  ]);
+  const exact = { id: "a", title: "Optimized Block Entities [OBE]", slug: "obe", downloads: 10, projectType: "mod" };
+  const partial = { id: "b", title: "The One Probe", slug: "the-one-probe", downloads: 100000000, projectType: "mod" };
+  const calls = [];
+  const service = new ModSearchOrchestrator({
+    getZhIndex: () => index,
+    modrinth: { async search(term) {
+      calls.push(term);
+      return term.toLowerCase() === "obe" ? [partial, exact] : [partial];
+    } },
+    curseforgeClients: [{ async search() { return []; } }]
+  });
+  const result = await service.search("OBE", "mod");
+  assert.deepEqual(result.items.map(item => item.slug), ["obe", "the-one-probe"], calls.join(", "));
+  assert.equal(mergeSearchProjects([], [partial, exact], index, "OBE", index.search("OBE"))[0].slug, "obe");
+  assert.equal(mergeSearchProjects([], [partial, { ...exact, slug: "other", title: "Optimized Block Entities" }], index, "OBE")[0].slug, "other");
+});
+
+test("English abbreviations also work for other indexed names and do not match arbitrary subsequences", () => {
+  const entry = { zh: "测试", en: "Dynamic Block Lighting [DBL]", slug: "dynamic-light", kind: "mod" };
+  const index = createZhModIndex([entry]);
+  for (const term of ["DBL", "DynaBL", "dyna bl", "Dyna Blk L", "dyna-blk-l"]) {
+    const hit = index.search(term, "mod")[0];
+    assert.equal(hit?.entry, entry, term);
+    assert.equal(hit.matchedBy, "initials", term);
+  }
+  for (const term of ["DynaLB", "Dyna Bkl L", "Dyna Lk L", "Dyna Bl Kl"]) {
+    assert.ok(!index.search(term, "mod").some(hit => hit.matchedBy === "initials"), term);
+  }
+  assert.equal(index.search("DynaBL", "shader").length, 0);
+});
+
+test("Embedded editor loads the private index and only falls back on failed catalog operations", async (t) => {
   const previous = global.window;
   t.after(() => { global.window = previous; });
   const calls = [];
@@ -389,6 +452,46 @@ test("versioned schema exposes distinct document lists", () => {
   assert.ok(isEditorTargetVersion("4.0"));
   assert.ok(isEditorTargetVersion("5.0"));
   assert.ok(!isEditorTargetVersion("4.1"));
+});
+
+test("the embedded editor uses host diagnostics for 5.0 and resumes form editing after repair", async (t) => {
+  const { LocalBackend } = require("../src/services/backend/LocalBackend.ts");
+  const previous = global.window;
+  t.after(() => { global.window = previous; });
+  const broken = '[ui]\nbackgroundImage = "art/a.png';
+  const fixed = broken + '"';
+  const syntax = { severity: "error", source: "syntax", line: 2, message: "Unterminated string" };
+  const requests = [];
+  global.window = { dlcEditorHost: {
+    diagnostics: async (profile, text) => {
+      requests.push([profile, text]);
+      return JSON.stringify(text === broken ? [syntax] : []);
+    }
+  } };
+  const backend = new LocalBackend("5.0");
+  const invalid = await backend.parse("config", broken);
+  assert.equal(invalid.model, null);
+  assert.deepEqual(await backend.validate("config", broken, invalid.model, invalid.issues), [syntax]);
+  assert.equal((await backend.parse("config", fixed)).model.ui.backgroundImage, "art/a.png");
+  await new LocalBackend("4.0").parse("config", "[ui]\nShowOnFirstRun = true");
+  assert.deepEqual(requests, [["config", broken], ["config", fixed]]);
+});
+
+test("5.0 desktop artwork edits preserve unknown fields, comments and line endings", () => {
+  const schema = documentSchemas.config;
+  assert.ok(!versionFields("4.0", "config", "ui").some((field) => field.key === "backgroundImage"));
+  const ui = schema.sections.find((section) => section.key === "ui");
+  const field = ui.fields.find((item) => item.key === "backgroundImage");
+  assert.equal(field.kind, "text");
+  assert.equal(ui.fields.some((item) => item.key === "modpackUrl"), false);
+  assert.ok(schema.sections.find((section) => section.key === "modpack").fields.some((item) => item.key === "modpackUrl"));
+  for (const locale of ["zh_cn", "en_us"]) {
+    assert.notEqual(translateStaticText(locale, field.help), field.help);
+  }
+  const raw = '# Keep\r\n[ui]\r\nbackgroundImage  =  "art/a.png"  # Desktop\r\nextraField = 9\r\n[future]\r\nenabled = true\r\n';
+  const model = parseStructuredDocument(raw, schema).model;
+  model.ui.backgroundImage = "art/b.png";
+  assert.equal(serializeStructuredDocumentWithPreservedRaw(raw, model, schema), raw.replace("art/a.png", "art/b.png"));
 });
 
 test("config fields do not leak across versions", () => {

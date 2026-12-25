@@ -19,7 +19,6 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.io.IOException
 import java.nio.file.Path
-import java.util.Locale
 import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -568,7 +567,7 @@ object DlcServerConnection {
             var normalizedRoot = dlcRoot.replace("\\", "/")
             if (!normalizedRoot.endsWith("/")) normalizedRoot += "/"
             var name = source.fileName?.toString() ?: "pack.zip"
-            if (!name.lowercase(Locale.ROOT).endsWith(".zip")) name += ".zip"
+            if (!name.lowercase().endsWith(".zip")) name += ".zip"
             val targetPath = "${normalizedRoot}pack/$name"
             if (!uploadFile(entry, timeoutMs, targetPath, source, playerName, playerUuid)) return@falseOnIo false
             importPackPackagePath(entry, timeoutMs, targetPath, playerName, playerUuid)

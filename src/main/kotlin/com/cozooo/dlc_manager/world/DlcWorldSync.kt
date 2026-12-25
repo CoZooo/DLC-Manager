@@ -197,7 +197,7 @@ object DlcWorldSync {
         return true
     }
 
-    private fun hasOperatorPermission(player: ServerPlayer): Boolean {
+    internal fun hasOperatorPermission(player: ServerPlayer): Boolean {
         //? if >=26.1 {
         /*return player.permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER)
         *///?} else {
@@ -213,7 +213,7 @@ object DlcWorldSync {
         *///?}
     }
 
-    private fun sendPlayerMessage(player: ServerPlayer, message: Component) {
+    internal fun sendPlayerMessage(player: ServerPlayer, message: Component) {
         //? if >=1.19.2 {
         player.sendSystemMessage(message)
         //?} else {

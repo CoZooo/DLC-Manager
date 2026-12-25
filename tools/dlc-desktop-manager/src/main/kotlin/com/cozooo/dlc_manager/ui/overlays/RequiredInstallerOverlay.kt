@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
@@ -102,7 +101,7 @@ class RequiredInstallerController(private val scope: CoroutineScope) {
 fun RequiredInstallerOverlay(controller: RequiredInstallerController) {
     if (!controller.isBlocking) return
     val swallow = remember { MutableInteractionSource() }
-    val shape = RoundedCornerShape(10.dp)
+    val shape = DlcColors.shapes.dialog
 
     Box(
         modifier = Modifier

@@ -11,8 +11,6 @@ import net.minecraft.ChatFormatting
 import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.screens.Screen
 import net.minecraft.network.chat.Component
-import java.util.ArrayDeque
-import java.util.LinkedHashSet
 
 object DlcItemActions {
 
@@ -40,14 +38,11 @@ object DlcItemActions {
         if (item == null) {
             return emptyList()
         }
-        val result = LinkedHashSet<String>()
+        val result = linkedSetOf<String>()
         val queue = ArrayDeque<String>()
         addDependencyNames(item.getDependencies(), result, queue)
-        while (!queue.isEmpty()) {
-            val name = queue.poll()
-            if (name.isNullOrBlank()) {
-                continue
-            }
+        while (queue.isNotEmpty()) {
+            val name = queue.removeFirst()
             val depItem = DlcRuntimeState.getItemByIdentifier(name) ?: continue
             addDependencyNames(depItem.getDependencies(), result, queue)
         }
@@ -63,7 +58,7 @@ object DlcItemActions {
                 continue
             }
             if (result.add(name)) {
-                queue.add(name)
+                queue.addLast(name)
             }
         }
     }
@@ -222,7 +217,7 @@ object DlcItemActions {
         if (result.getLines().isEmpty()) {
             return DependencyCheck(emptyList(), emptyList())
         }
-        val names = LinkedHashSet<String>()
+        val names = linkedSetOf<String>()
         for (line in result.getLines()) {
             names.add(DlcDisplayNameUtil.resolveDisplayName(line.getDependencyName()))
         }
@@ -238,7 +233,7 @@ object DlcItemActions {
             return ConflictCheck(emptyList(), emptyList())
         }
         val rootId = item.getIdentifier()
-        val conflictIds = LinkedHashSet<String>()
+        val conflictIds = linkedSetOf<String>()
         for (line in batch.getLines()) {
             val left = line.getLeftName()
             val right = line.getRightName()
@@ -278,7 +273,7 @@ object DlcItemActions {
         if (items.isNullOrEmpty()) {
             return
         }
-        val toDisable = LinkedHashSet<DlcItem>()
+        val toDisable = linkedSetOf<DlcItem>()
         for (item in items) {
             toDisable.addAll(DlcRuntimeState.collectDependentsRecursive(item))
         }

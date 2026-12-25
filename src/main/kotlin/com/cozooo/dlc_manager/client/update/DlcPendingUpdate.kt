@@ -14,11 +14,11 @@ import com.cozooo.dlc_manager.core.DlcFileMatch
 import com.cozooo.dlc_manager.core.DlcPaths
 import com.cozooo.dlc_manager.core.DlcStateConfig
 import java.io.IOException
-import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.util.UUID
 import java.util.function.Consumer
+import kotlin.io.path.copyTo
 import kotlin.io.path.createDirectories
 import kotlin.io.path.deleteIfExists
 import kotlin.io.path.exists
@@ -47,7 +47,7 @@ object DlcPendingUpdate {
         for ((index, pkg) in packages.withIndex()) {
             val name = "archive-$index.zip"
             val copy = directory.resolve(name)
-            Files.copy(pkg.archivePath, copy, StandardCopyOption.COPY_ATTRIBUTES)
+            pkg.archivePath.copyTo(copy, StandardCopyOption.COPY_ATTRIBUTES)
             val archive = DcObject()
             archive.put("file", name)
             archive.put("hash", DlcFileMatch.hash(copy))

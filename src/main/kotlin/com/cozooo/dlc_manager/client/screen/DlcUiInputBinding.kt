@@ -4,18 +4,26 @@ import java.util.function.BooleanSupplier
 import java.util.function.Consumer
 import java.util.function.Supplier
 
-class DlcUiInputBinding(
-    private val value: Supplier<String?>,
-    private val current: BooleanSupplier,
-    private val change: Consumer<String>
+class DlcUiInputBinding private constructor(
+    private val value: () -> String?,
+    private val current: () -> Boolean,
+    private val change: (String) -> Unit,
 ) : Runnable {
-    private var previous = value.get().orEmpty()
+    constructor(value: Supplier<String?>, current: BooleanSupplier, change: Consumer<String>) :
+        this(value::get, current::getAsBoolean, change::accept)
+
+    companion object {
+        internal fun bind(value: () -> String?, current: () -> Boolean, change: (String) -> Unit) =
+            DlcUiInputBinding(value, current, change)
+    }
+
+    private var previous = value().orEmpty()
 
     override fun run() {
-        if (!current.asBoolean) return
-        val next = value.get().orEmpty()
+        if (!current()) return
+        val next = value().orEmpty()
         if (next == previous) return
         previous = next
-        change.accept(next)
+        change(next)
     }
 }

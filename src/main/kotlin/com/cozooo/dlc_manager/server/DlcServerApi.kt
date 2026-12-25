@@ -40,10 +40,8 @@ import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.URI
 import java.net.URLDecoder
-import java.nio.charset.StandardCharsets
 import java.nio.file.Path
 import java.util.Base64
-import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlin.io.path.copyTo
@@ -148,7 +146,7 @@ object DlcServerApi {
                     return
                 }
                 val path = normalizePath(exchange.requestURI)
-                val method = exchange.requestMethod.uppercase(Locale.ROOT)
+                val method = exchange.requestMethod.uppercase()
                 when {
                     method == "GET" && path == "/api/ping" -> sendResult(exchange, DlcApiService.ping())
                     method == "GET" && path == "/api/version" -> sendResult(exchange, DlcApiService.version())
@@ -469,7 +467,7 @@ object DlcServerApi {
             sendError(exchange, 400, "invalid_path", "Target path is outside the allowed game workspace.")
             return
         }
-        val body = exchange.requestBody.readAllBytes()
+        val body = exchange.requestBody.readBytes()
         target.ensureParentDirectories()
         target.writeBytes(body)
         sendOk(
@@ -666,7 +664,7 @@ object DlcServerApi {
             connection.setRequestProperty("User-Agent", "DLC-Manager-NoticeApi/1.0")
             if (connection.responseCode !in 200..299) return null
             connection.inputStream.use { input ->
-                val text = String(input.readAllBytes(), StandardCharsets.UTF_8).removePrefix("\uFEFF")
+                val text = input.readBytes().decodeToString().removePrefix("\uFEFF")
                 text.takeIf { it.isNotBlank() }
             }
         } catch (_: Exception) {
@@ -687,7 +685,7 @@ object DlcServerApi {
 
     @Throws(IOException::class)
     private fun readJsonBody(exchange: HttpExchange): JsonObject {
-        val body = String(exchange.requestBody.readAllBytes(), StandardCharsets.UTF_8)
+        val body = exchange.requestBody.readBytes().decodeToString()
         return body.takeIf { it.isNotBlank() }?.parseJsonObjectOrNull() ?: JsonObject(emptyMap())
     }
 
@@ -720,7 +718,7 @@ object DlcServerApi {
 
     @Throws(IOException::class)
     private fun sendJson(exchange: HttpExchange, status: Int, body: JsonObject?) {
-        val bytes = body?.toJsonString()?.toByteArray(StandardCharsets.UTF_8) ?: ByteArray(0)
+        val bytes = body?.toJsonString()?.encodeToByteArray() ?: ByteArray(0)
         if (body != null) {
             exchange.responseHeaders["Content-Type"] = "application/json; charset=utf-8"
         }
@@ -760,7 +758,7 @@ object DlcServerApi {
             val rawKey = if (index >= 0) part.substring(0, index) else part
             if (key != rawKey) continue
             val rawValue = if (index >= 0) part.substring(index + 1) else ""
-            return runCatching { URLDecoder.decode(rawValue, StandardCharsets.UTF_8) }.getOrDefault(rawValue)
+            return runCatching { URLDecoder.decode(rawValue, Charsets.UTF_8) }.getOrDefault(rawValue)
         }
         return ""
     }

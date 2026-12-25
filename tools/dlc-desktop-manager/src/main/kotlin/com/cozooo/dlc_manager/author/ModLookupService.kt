@@ -1,17 +1,12 @@
 package com.cozooo.dlc_manager.author
 
 import com.cozooo.dlc_manager.client.download.DlcCurseForgeClient
+import com.cozooo.dlc_manager.client.download.DlcHttpClient
 import com.cozooo.dlc_manager.client.download.DlcModrinthClient
-import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.net.URI
 import java.net.URLEncoder
-import java.net.http.HttpClient
-import java.net.http.HttpRequest
-import java.net.http.HttpResponse
 import java.security.GeneralSecurityException
-import java.time.Duration
-import java.util.Locale
 import java.util.Properties
 import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.Cipher
@@ -31,7 +26,7 @@ class ModLookupService(settings: Properties = loadSettings()) {
     private val backend: String = endpoint(settings.getProperty("MOD_SEARCH_API_BASE", "").trim(), allowQuery = false)
         .trimEnd('/')
     private val apiKey: String = settings.getProperty("MOD_SEARCH_API_KEY", "").trim()
-    private val authMode: String = settings.getProperty("MOD_SEARCH_AUTH_MODE", "").trim().lowercase(Locale.ROOT)
+    private val authMode: String = settings.getProperty("MOD_SEARCH_AUTH_MODE", "").trim().lowercase()
     private val authHeader: String = settings.getProperty("MOD_SEARCH_AUTH_HEADER", "").trim()
     private val authQueryParam: String = settings.getProperty("MOD_SEARCH_AUTH_QUERY_PARAM", "").trim()
 
@@ -72,7 +67,7 @@ class ModLookupService(settings: Properties = loadSettings()) {
             throw IllegalArgumentException("Lookup request too large")
         }
         if (index.isNotEmpty() && index == url && body.isEmpty()) {
-            return send(HttpRequest.newBuilder(URI.create(index)))
+            return send(index)
         }
         if (backend.isNotEmpty() && url.startsWith("$backend/")) {
             val route = url.substring(backend.length).substringBefore('?')
@@ -84,33 +79,20 @@ class ModLookupService(settings: Properties = loadSettings()) {
             if ('#' in url || !allowedRoute) {
                 throw IllegalArgumentException("Invalid search route")
             }
-            val request = HttpRequest.newBuilder(URI.create(url))
-            if (body.isNotEmpty()) {
-                request
-                    .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(body))
-            }
-            if (apiKey.isNotEmpty()) {
-                when (authMode) {
-                    "bearer" -> {
-                        val headerValue = if (apiKey.startsWith("Bearer ", ignoreCase = true)) apiKey else "Bearer $apiKey"
-                        request.header("Authorization", headerValue)
-                    }
-                    "custom-header" -> {
-                        request.header(authHeader.ifEmpty { "X-API-Key" }, apiKey)
-                    }
-                    "query" -> {
-                        val paramName = authQueryParam.ifEmpty { "api_key" }
-                        val separator = if ('?' in url) "&" else "?"
-                        val target = url + separator +
-                            URLEncoder.encode(paramName, Charsets.UTF_8) + "=" +
-                            URLEncoder.encode(apiKey, Charsets.UTF_8)
-                        request.uri(URI.create(target))
-                    }
-                    else -> request.header("X-API-Key", apiKey)
+            val endpoint = URI.create(url).toASCIIString()
+            val json = body.ifEmpty { null }
+            if (apiKey.isEmpty()) return send(endpoint, json)
+            val headers = when (authMode) {
+                "bearer" -> mapOf("Authorization" to if (apiKey.startsWith("Bearer ", true)) apiKey else "Bearer $apiKey")
+                "custom-header" -> mapOf(authHeader.ifEmpty { "X-API-Key" } to apiKey)
+                "query" -> {
+                    val param = URLEncoder.encode(authQueryParam.ifEmpty { "api_key" }, Charsets.UTF_8)
+                    val separator = if ('?' in endpoint) "&" else "?"
+                    return send(endpoint + separator + param + "=" + URLEncoder.encode(apiKey, Charsets.UTF_8), json)
                 }
+                else -> mapOf("X-API-Key" to apiKey)
             }
-            return send(request)
+            return send(endpoint, json, headers)
         }
         if (body.length > 4096) {
             throw IllegalArgumentException("Catalog request too large")
@@ -132,10 +114,6 @@ class ModLookupService(settings: Properties = loadSettings()) {
         private const val MIRROR = "https://mod.mcimirror.top/modrinth/v2"
         private const val CURSEFORGE = "https://api.curseforge.com/v1"
 
-        private val httpClient: HttpClient = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(4))
-            .build()
-
         fun loadSettings(): Properties {
             val settings = Properties()
             try {
@@ -146,7 +124,7 @@ class ModLookupService(settings: Properties = loadSettings()) {
                     GCMParameterSpec(128, ModLookupData.iv),
                 )
                 val decoded = cipher.doFinal(Base64.decode(ModLookupData.data))
-                settings.load(ByteArrayInputStream(decoded))
+                settings.load(decoded.inputStream())
             } catch (_: GeneralSecurityException) {
                 settings.clear()
             } catch (_: IOException) {
@@ -172,14 +150,13 @@ class ModLookupService(settings: Properties = loadSettings()) {
             }
         }
 
-        private fun send(request: HttpRequest.Builder): Reply {
-            val response = httpClient.send(
-                request.timeout(Duration.ofSeconds(10))
-                    .header("User-Agent", "DLC-Manager")
-                    .build(),
-                HttpResponse.BodyHandlers.ofString(Charsets.UTF_8),
+        private fun send(endpoint: String, body: String? = null, headers: Map<String, String> = emptyMap()): Reply {
+            val response = DlcHttpClient.request(
+                endpoint, body, headers,
+                connectTimeoutMs = 4_000,
+                requestTimeoutMs = 10_000,
             )
-            return Reply(response.statusCode(), response.body())
+            return Reply(response.statusCode, response.body)
         }
     }
 }

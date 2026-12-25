@@ -1,19 +1,22 @@
 package com.cozooo.dlc_manager.author
 
+import androidx.compose.ui.input.pointer.PointerIcon
 import com.cozooo.dlc_manager.app.AppController
 import com.cozooo.dlc_manager.i18n.I18n
 import com.cozooo.dlc_manager.platform.DesktopPlatformProvider
 import com.cozooo.dlc_manager.platform.DlcPlatformServices
-import dev.nucleusframework.webview.web.NativeWebView
-import dev.nucleusframework.window.tao.TaoCursorIcon
+import dev.nucleusframework.window.tao.TaoPointerIcons
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.net.URI
@@ -26,8 +29,6 @@ import java.util.Properties
 import kotlin.io.encoding.Base64
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class DcEditorHostServerTest {
@@ -53,6 +54,7 @@ class DcEditorHostServerTest {
             assertTrue(indexRes.body().contains("window.dlcEditorHost"))
             assertTrue(indexRes.body().contains("embedded-editor"))
             assertTrue(indexRes.body().contains("modLookupConfig"))
+            assertTrue(indexRes.body().contains("diagnostics"))
             assertTrue(indexRes.body().contains("/__dlc_host/cursor"))
 
             val notoRes = http.send(
@@ -66,6 +68,36 @@ class DcEditorHostServerTest {
                 HttpResponse.BodyHandlers.ofByteArray(),
             )
             assertEquals(404, monoRes.statusCode())
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun editorReadsLosslesslyAndReportsStandardSyntaxAndSchemaIssues(@TempDir tempDir: Path) {
+        val server = DcEditorHostServer(lookup = ModLookupService(Properties()), dialogs = fakeDialogs(tempDir))
+        try {
+            val port = server.start()
+            val path = tempDir.resolve("config.dc")
+            fun checkSource(source: String) = run {
+                Files.writeString(path, source)
+                val text = DcEditorHostServer.readEditorSource(path)
+                assertEquals(source, text)
+                val payload = buildJsonObject { put("profile", "config"); put("text", text) }
+                val response = postBridge(port, server.token, "diagnostics", payload.toString())
+                assertEquals(200, response.statusCode())
+                Json.parseToJsonElement(response.body()).jsonArray
+            }
+
+            val original = "# Desktop\r\n[ui]\r\nbackgroundImage  =  \"art/sky.png\"  # Keep\r\n"
+            assertTrue(checkSource(original).isEmpty())
+            val invalid = checkSource("[ui]\nbackgroundImage = 17").first().jsonObject
+            assertEquals(JsonPrimitive("schema"), invalid["source"])
+            assertEquals(JsonPrimitive(2), invalid["line"])
+            assertEquals(JsonPrimitive("error"), invalid["severity"])
+            val broken = checkSource("[ui]\nbackgroundImage = \"unterminated").first().jsonObject
+            assertEquals(JsonPrimitive("syntax"), broken["source"])
+            assertEquals(JsonPrimitive(2), broken["line"])
         } finally {
             server.stop()
         }
@@ -167,35 +199,25 @@ class DcEditorHostServerTest {
     }
 
     @Test
-    fun mapsCssCursorsToTaoIcons() {
-        assertEquals(TaoCursorIcon.HAND, mapCssCursorToTaoIcon("pointer"))
-        assertEquals(TaoCursorIcon.HAND, mapCssCursorToTaoIcon("url(custom.cur) 4 4, pointer"))
-        assertEquals(TaoCursorIcon.TEXT, mapCssCursorToTaoIcon("text"))
-        assertEquals(TaoCursorIcon.TEXT, mapCssCursorToTaoIcon("vertical-text"))
-        assertEquals(TaoCursorIcon.CROSSHAIR, mapCssCursorToTaoIcon("crosshair"))
-        assertEquals(TaoCursorIcon.EW_RESIZE, mapCssCursorToTaoIcon("col-resize"))
-        assertEquals(TaoCursorIcon.NS_RESIZE, mapCssCursorToTaoIcon("row-resize"))
-        assertEquals(TaoCursorIcon.NESW_RESIZE, mapCssCursorToTaoIcon("nesw-resize"))
-        assertEquals(TaoCursorIcon.NWSE_RESIZE, mapCssCursorToTaoIcon("nwse-resize"))
-        assertEquals(TaoCursorIcon.MOVE, mapCssCursorToTaoIcon("move"))
-        assertEquals(TaoCursorIcon.GRAB, mapCssCursorToTaoIcon("grab"))
-        assertEquals(TaoCursorIcon.GRABBING, mapCssCursorToTaoIcon("grabbing"))
-        assertEquals(TaoCursorIcon.NOT_ALLOWED, mapCssCursorToTaoIcon("not-allowed"))
-        assertEquals(TaoCursorIcon.WAIT, mapCssCursorToTaoIcon("wait"))
-        assertEquals(TaoCursorIcon.PROGRESS, mapCssCursorToTaoIcon("progress"))
-        assertEquals(TaoCursorIcon.HELP, mapCssCursorToTaoIcon("help"))
-        assertEquals(TaoCursorIcon.DEFAULT, mapCssCursorToTaoIcon("default"))
-        assertEquals(TaoCursorIcon.DEFAULT, mapCssCursorToTaoIcon("auto"))
-        assertEquals(TaoCursorIcon.DEFAULT, mapCssCursorToTaoIcon(""))
-        assertEquals(TaoCursorIcon.DEFAULT, mapCssCursorToTaoIcon(null))
-    }
-
-    @Test
-    fun macOsWebViewBridgeRejectsNonMacWebView() {
-        val plain = NativeWebView()
-        assertFalse(MacOsWebViewBridge.isCreated(plain))
-        assertNull(MacOsWebViewBridge.asPlatformViewOrNull(plain))
-        MacOsWebViewBridge.setCursorIcon(0L, TaoCursorIcon.DEFAULT)
+    fun mapsCssCursorsToPublicPointerIcons() {
+        assertEquals(PointerIcon.Hand, cssPointerIcon("pointer"))
+        assertEquals(PointerIcon.Hand, cssPointerIcon("url(custom.cur) 4 4, pointer"))
+        assertEquals(PointerIcon.Text, cssPointerIcon("text"))
+        assertEquals(PointerIcon.Text, cssPointerIcon("vertical-text"))
+        assertEquals(PointerIcon.Crosshair, cssPointerIcon("crosshair"))
+        assertEquals(TaoPointerIcons.ResizeEastWest, cssPointerIcon("col-resize"))
+        assertEquals(TaoPointerIcons.ResizeNorthSouth, cssPointerIcon("row-resize"))
+        assertEquals(TaoPointerIcons.Move, cssPointerIcon("move"))
+        assertEquals(TaoPointerIcons.Grab, cssPointerIcon("grab"))
+        assertEquals(TaoPointerIcons.Grabbing, cssPointerIcon("grabbing"))
+        assertEquals(TaoPointerIcons.NotAllowed, cssPointerIcon("not-allowed"))
+        assertEquals(TaoPointerIcons.Wait, cssPointerIcon("wait"))
+        assertEquals(TaoPointerIcons.Progress, cssPointerIcon("progress"))
+        assertEquals(TaoPointerIcons.Help, cssPointerIcon("help"))
+        assertEquals(PointerIcon.Default, cssPointerIcon("default"))
+        assertEquals(PointerIcon.Default, cssPointerIcon("auto"))
+        assertEquals(PointerIcon.Default, cssPointerIcon(""))
+        assertEquals(PointerIcon.Default, cssPointerIcon(null))
     }
 
     @Test

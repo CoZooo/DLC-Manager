@@ -41,10 +41,11 @@ fun discoverActiveStoneNode(defaultNode: String): String {
         ?: defaultNode
 }
 
-fun isRootRunTaskRequest(): Boolean =
-    gradle.startParameter.taskNames.any { taskName ->
-        taskName.removePrefix(":") in setOf("runActive", "runActiveServer")
-    }
+fun onlyActiveNodeRequested(): Boolean {
+    val activeTasks = setOf("runActive", "runActiveServer", "compileActiveKotlin", "testActive")
+    val requested = gradle.startParameter.taskNames
+    return requested.isNotEmpty() && requested.all { it.removePrefix(":") in activeTasks }
+}
 
 fun requestedStoneNodes(allVersionNodes: List<String>): List<String> {
     val requestedNodes = gradle.startParameter.taskNames.mapNotNull { taskName ->
@@ -57,11 +58,7 @@ fun requestedStoneNodes(allVersionNodes: List<String>): List<String> {
 
 gradle.beforeProject {
     if (Regex("""\d+\.\d+(?:\.\d+)?-.+""").matches(name)) {
-        val javaOnly = providers.gradleProperty("enable_kotlin")
-            .map { it.toBooleanStrictOrNull() == false }
-            .getOrElse(false)
-        val nodeBuildDir = rootProject.layout.buildDirectory.dir(if (javaOnly) "java-only/$name" else name)
-        layout.buildDirectory.set(nodeBuildDir)
+        layout.buildDirectory.set(rootProject.layout.buildDirectory.dir(name))
     }
 }
 
@@ -86,7 +83,7 @@ stonecutter {
         val requestedNodes = requestedStoneNodes(allVersionNodes)
         val versionNodes = when {
             requestedNodes.isNotEmpty() -> (requestedNodes + activeNode).distinct().filter(allVersionNodes::contains)
-            isRootRunTaskRequest() -> listOf(activeNode).filter(allVersionNodes::contains)
+            onlyActiveNodeRequested() -> listOf(activeNode).filter(allVersionNodes::contains)
             else -> allVersionNodes
         }
 
@@ -100,10 +97,6 @@ stonecutter {
     }
 
     create(rootProject)
-}
-
-includeBuild("tools/dlc-javafx-manager") {
-    name = "dlcJavafxManager"
 }
 
 includeBuild("tools/dlc-desktop-manager") {

@@ -15,7 +15,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import net.minecraft.commands.CommandSourceStack
 import net.minecraft.network.chat.Component
-import java.util.Locale
 
 object DlcServerCommandHandlers {
     private val commandScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -87,7 +86,7 @@ object DlcServerCommandHandlers {
     }
 
     fun handleList(source: CommandSourceStack, filter: String?): Int {
-        val normalized = if (filter.isNullOrBlank()) "all" else filter.trim().lowercase(Locale.ROOT)
+        val normalized = if (filter.isNullOrBlank()) "all" else filter.trim().lowercase()
         val items: List<DlcItemView> = when (normalized) {
             "all" -> DlcControlService.list()
             "enabled" -> DlcControlService.listEnabled()
@@ -227,7 +226,7 @@ object DlcServerCommandHandlers {
                 source,
                 DlcTextCompat.translatable(
                     "dlc_manager.command.preset.entry",
-                    preset.getStatus().uppercase(Locale.ROOT) + blockedTag,
+                    preset.getStatus().uppercase() + blockedTag,
                     preset.getName(),
                     preset.getId(),
                 ),
@@ -252,7 +251,7 @@ object DlcServerCommandHandlers {
                 "dlc_manager.command.preset.info",
                 preset.getName(),
                 preset.getId(),
-                preset.getStatus().uppercase(Locale.ROOT),
+                preset.getStatus().uppercase(),
                 preset.getEnableIdentifiers().joinToString(", "),
                 preset.getDisableIdentifiers().joinToString(", "),
             ),
@@ -276,7 +275,7 @@ object DlcServerCommandHandlers {
                 if (preset.isEnabled()) "dlc_manager.command.preset.check.enabled" else "dlc_manager.command.preset.check.disabled",
                 preset.getName(),
                 preset.getId(),
-                preset.getStatus().uppercase(Locale.ROOT),
+                preset.getStatus().uppercase(),
             ),
         )
         return if (preset.isEnabled()) 1 else 0
@@ -295,7 +294,7 @@ object DlcServerCommandHandlers {
     }
 
     fun handleReload(source: CommandSourceStack, kind: String?): Int {
-        val normalized = if (kind.isNullOrBlank()) "all" else kind.trim().lowercase(Locale.ROOT)
+        val normalized = if (kind.isNullOrBlank()) "all" else kind.trim().lowercase()
         if (normalized != "all" && normalized != "both" &&
             normalized != "resources" && normalized != "resource_pack" && normalized != "resourcepacks" &&
             normalized != "datapacks" && normalized != "data_pack" && normalized != "data"

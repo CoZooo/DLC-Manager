@@ -26,7 +26,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollbarAdapter
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -113,8 +112,8 @@ fun <G> PackShellView(
                 .weight(1f)
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 12.dp)
-                .background(DlcColors.Panel, RoundedCornerShape(8.dp))
-                .border(BorderStroke(1.dp, DlcColors.Border), RoundedCornerShape(8.dp)),
+                .background(DlcColors.Panel, DlcColors.shapes.panel)
+                .border(BorderStroke(1.dp, DlcColors.Border), DlcColors.shapes.panel),
         ) {
             LazyColumn(
                 state = listState,
@@ -194,7 +193,7 @@ fun PackRowCard(
     val interaction = remember(title) { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val rowBg = if (hovered) DlcColors.RowHover else DlcColors.PanelMuted
-    val cardShape = RoundedCornerShape(8.dp)
+    val cardShape = DlcColors.shapes.panel
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -228,12 +227,12 @@ fun PackRowCard(
             )
         }
 
-        val iconShape = RoundedCornerShape(12.dp)
+        val iconShape = DlcColors.shapes.artwork
         Box(
             modifier = Modifier
                 .size(64.dp)
                 .clip(iconShape)
-                .background(Color(0xFFEEF2F7), iconShape)
+                .background(if (DlcColors.launcher) DlcColors.PanelMuted else Color(0xFFEEF2F7), iconShape)
                 .border(BorderStroke(1.dp, DlcColors.Border), iconShape),
             contentAlignment = Alignment.Center,
         ) {
@@ -249,7 +248,7 @@ fun PackRowCard(
                 Text(
                     text = initial.uppercase(Locale.ROOT),
                     style = LocalDlcTextStyles.current.title.copy(
-                        color = Color(0xFF475467),
+                        color = if (DlcColors.launcher) DlcColors.TextMuted else Color(0xFF475467),
                         fontSize = 22.sp,
                         fontWeight = FontWeight.SemiBold,
                     ),
@@ -276,7 +275,7 @@ fun PackRowCard(
                     Text(
                         text = tr("dlc_manager.pack.double_click_homepage"),
                         style = LocalDlcTextStyles.current.caption.copy(
-                            color = Color(0xFF5F7FB4),
+                            color = if (DlcColors.launcher) DlcColors.TextMuted else Color(0xFF5F7FB4),
                             fontSize = 11.sp,
                         ),
                     )
@@ -289,7 +288,9 @@ fun PackRowCard(
             ) {
                 Text(
                     text = tr("dlc_manager.pack.version_prefix"),
-                    style = LocalDlcTextStyles.current.caption.copy(color = Color(0xFF5F7FB4)),
+                    style = LocalDlcTextStyles.current.caption.copy(
+                        color = if (DlcColors.launcher) DlcColors.TextMuted else Color(0xFF5F7FB4),
+                    ),
                 )
                 val fallback = selectedVersion ?: versionOptions.firstOrNull() ?: PackVersionOption("", "", true)
                 DlcDropdown(

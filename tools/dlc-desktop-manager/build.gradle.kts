@@ -2,6 +2,11 @@ import groovy.json.JsonOutput
 import groovy.json.JsonSlurper
 import org.gradle.jvm.toolchain.JavaLanguageVersion
 import org.gradle.jvm.toolchain.JvmVendorSpec
+import org.gradle.jvm.tasks.Jar
+import dev.nucleusframework.desktop.application.dsl.GraalvmChannel
+import dev.nucleusframework.desktop.application.dsl.GraalvmDistribution
+import dev.nucleusframework.desktop.application.dsl.NativeImageMarch
+import dev.nucleusframework.desktop.application.dsl.NativeImageOptimization
 import dev.nucleusframework.desktop.application.dsl.TargetFormat
 import dev.nucleusframework.desktop.application.tasks.AbstractJLinkTask
 import dev.nucleusframework.desktop.application.tasks.AbstractJPackageTask
@@ -21,6 +26,7 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 
 plugins {
+    idea
     kotlin("jvm")
     id("org.jetbrains.kotlin.plugin.compose")
     id("dev.nucleusframework")
@@ -40,6 +46,7 @@ val composeVersion = "1.13.0"
 val nucleusVersion = "3.0.9"
 val coroutinesVersion = "1.11.0"
 val serializationVersion = "1.13.0"
+val ktorVersion = "3.6.3"
 
 val hostOs = System.getProperty("os.name", "").lowercase(Locale.ROOT).let {
     when {
@@ -112,6 +119,7 @@ fun javaMajorVersion(home: File): Int {
 
 val runtimeJavaHome = resolveRuntimeJavaHome()
 val runtimeJavaMajor = javaMajorVersion(runtimeJavaHome)
+val desktopMainClass = "com.cozooo.dlc_manager.app.MainKt"
 
 val appJvmArgs = buildList {
     add("-Dfile.encoding=UTF-8")
@@ -163,7 +171,6 @@ val sharedKotlin = tasks.register<Sync>("syncSharedKotlin") {
 
 val generateModLookup = tasks.register("generateModLookup") {
     val localSettings = layout.projectDirectory.file("mod-lookup.properties").asFile
-    val legacySettings = layout.projectDirectory.file("../dlc-javafx-manager/mod-lookup.properties").asFile
     val keys = listOf(
         "MOD_INDEX_URL",
         "MOD_SEARCH_API_BASE",
@@ -173,7 +180,7 @@ val generateModLookup = tasks.register("generateModLookup") {
         "MOD_SEARCH_AUTH_QUERY_PARAM",
     )
     val outputDir = layout.buildDirectory.dir("generated/sources/modLookup/kotlin")
-    inputs.files(localSettings, legacySettings).optional()
+    inputs.files(localSettings).optional()
     keys.forEach { name ->
         inputs.property(
             name,
@@ -184,14 +191,13 @@ val generateModLookup = tasks.register("generateModLookup") {
     }
     outputs.dir(outputDir)
     doLast {
-        val activeFile = listOf(localSettings, legacySettings).firstOrNull { it.isFile }
         val fileProps = Properties()
-        if (activeFile != null) {
-            activeFile.reader(Charsets.UTF_8).use(fileProps::load)
+        if (localSettings.isFile) {
+            localSettings.reader(Charsets.UTF_8).use(fileProps::load)
         }
         val settings = Properties()
         for (name in keys) {
-            val value = if (activeFile != null) fileProps.getProperty(name) else System.getenv(name)
+            val value = if (localSettings.isFile) fileProps.getProperty(name) else System.getenv(name)
             if (!value.isNullOrBlank()) settings.setProperty(name, value)
         }
         val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
@@ -216,6 +222,15 @@ val generateModLookup = tasks.register("generateModLookup") {
             """.trimIndent() + "\n",
         )
     }
+}
+
+val prepareIdeSources = tasks.register("prepareIdeSources") {
+    group = "ide"
+    dependsOn(sharedKotlin, generateModLookup)
+}
+
+tasks.matching { it.name == "prepareKotlinBuildScriptModel" }.configureEach {
+    dependsOn(prepareIdeSources)
 }
 
 val mergeLanguages = tasks.register("mergeLanguages") {
@@ -274,28 +289,30 @@ val buildDcEditorFrontend = tasks.register<Exec>("buildDcEditorFrontend") {
     )
 }
 
-java {
-    sourceCompatibility = JavaVersion.VERSION_17
-    targetCompatibility = JavaVersion.VERSION_17
-}
-
-tasks.withType<JavaCompile>().configureEach {
-    options.release.set(17)
-}
-
 kotlin {
     jvmToolchain(17)
     compilerOptions {
         jvmTarget.set(JvmTarget.JVM_17)
     }
     sourceSets.main {
+        kotlin.setSrcDirs(listOf(layout.projectDirectory.dir("src/main/kotlin")))
         kotlin.srcDir(sharedKotlin)
         kotlin.srcDir(generateModLookup)
+    }
+    sourceSets.test {
+        kotlin.setSrcDirs(listOf(layout.projectDirectory.dir("src/test/kotlin")))
     }
 }
 
 sourceSets.main {
     resources.exclude("assets/dlc_manager/lang/en_us.json", "assets/dlc_manager/lang/zh_cn.json")
+}
+
+idea.module {
+    sourceDirs = kotlin.sourceSets.main.get().kotlin.srcDirs
+    testSources.setFrom(kotlin.sourceSets.test.get().kotlin.srcDirs)
+    val generated = layout.buildDirectory.dir("generated").get().asFile
+    sourceDirs.filterTo(generatedSourceDirs) { it.startsWith(generated) }
 }
 
 tasks.named<ProcessResources>("processResources") {
@@ -306,8 +323,7 @@ tasks.named<ProcessResources>("processResources") {
     }
     from(dcEditorDist) {
         into("author-tools/dc-editor")
-        // Exclude bundled TTF fonts from the embedded DC Editor copy; WebView falls back to native OS system fonts.
-        exclude("assets/NotoSansSC-*.ttf", "assets/JetbrainsMono-*.ttf")
+        exclude("assets/NotoSansSC-*.ttf", "assets/JetbrainsMono-*.ttf", "favicon.png")
     }
     from(managerDir.file("src/main/resources/META-INF/dlc-manager/dlc-definition.json")) {
         into("META-INF/dlc-manager")
@@ -318,6 +334,7 @@ tasks.named<ProcessResources>("processResources") {
 }
 
 tasks.withType<Jar>().configureEach {
+    includeEmptyDirs = false
     exclude("**/mod-lookup.properties", "rebel.xml")
 }
 
@@ -341,6 +358,7 @@ dependencies {
     implementation("dev.nucleusframework:nucleus.webview:$nucleusVersion")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:$coroutinesVersion")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:$serializationVersion")
+    implementation("io.ktor:ktor-client-okhttp-jvm:$ktorVersion")
     implementation("com.cozooo.dlc_manager:dlc_fileops_helper:$fileOpsHelperVersion")
     implementation("com.cozooo:dclanguage:0.2.0")
     implementation("com.google.code.gson:gson:2.10.1")
@@ -446,8 +464,22 @@ tasks.withType<AbstractJLinkTask>().configureEach {
 nucleus {
     application {
         javaHome = runtimeJavaHome.absolutePath
-        mainClass = "com.cozooo.dlc_manager.app.MainKt"
+        mainClass = desktopMainClass
         jvmArgs(*appJvmArgs.toTypedArray())
+        graalvm {
+            isEnabled.set(true)
+            imageName.set("dlc-manager")
+            march.set(NativeImageMarch.COMPATIBILITY)
+            optimization.set(NativeImageOptimization.SIZE)
+            nativeImageConfigBaseDir.set(layout.projectDirectory.dir("packaging/graalvm"))
+            buildArgs.add("--enable-url-protocols=http,https")
+            toolchain {
+                channel.set(GraalvmChannel.LTS)
+                distribution.set(providers.gradleProperty("desktopGraalvmDistribution")
+                    .map { GraalvmDistribution.valueOf(it.uppercase(Locale.ROOT)) }
+                    .orElse(GraalvmDistribution.COMMUNITY))
+            }
+        }
         nucleusOptimization {
             partialRedraw = true
             idleGc = true
@@ -485,8 +517,6 @@ nucleus {
                 "java.desktop",
                 "java.datatransfer",
                 "java.logging",
-                "java.net.http",
-                "java.prefs",
                 "jdk.httpserver",
                 "jdk.crypto.ec",
                 "jdk.unsupported",
@@ -513,6 +543,11 @@ nucleus {
 }
 
 afterEvaluate {
+    tasks.named<Jar>("packageReleaseUberJarForCurrentOS") {
+        destinationDirectory.set(layout.buildDirectory.dir("portable"))
+        archiveFileName.set("dlc-desktop-manager-$appVersion-$hostOs-$hostArch.jar")
+        exclude("META-INF/native-image/**", "META-INF/proguard/**", "META-INF/*.kotlin_module")
+    }
     tasks.withType<AbstractProguardTask>().configureEach {
         dependsOn(stripNonTargetNatives, tasks.jar)
         inputFiles.setFrom(
@@ -530,3 +565,11 @@ afterEvaluate {
         }
     }
 }
+
+tasks.register("packagePortableJar") {
+    group = "distribution"
+    description = "Build a single JAR for the current OS and CPU, using an installed Java 17+ runtime."
+    dependsOn("packageReleaseUberJarForCurrentOS")
+}
+
+apply(from = "packaging/portable/portable.gradle.kts")

@@ -58,7 +58,7 @@ open class DlcPresetManagerScreen(page: DlcUiPage, parent: Screen?) : DlcPageScr
             preset.id,
             preset.resolveDisplayName(Minecraft.getInstance().options.languageCode),
             enabled,
-            status.name.lowercase(java.util.Locale.ROOT),
+            status.name.lowercase(),
             "ui",
         )
         when (val parent = pageParent) { is DlcManagerScreen -> parent.refreshAfterStateChange(); is DlcServerScreen -> parent.refreshAfterPresetChange() }

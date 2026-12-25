@@ -6,7 +6,6 @@ import com.cozooo.dclanguage.DcString
 import com.cozooo.dclanguage.DcValue
 import java.io.IOException
 import java.nio.file.Path
-import java.util.Locale
 import kotlin.io.path.createDirectories
 import kotlin.io.path.exists
 import kotlin.io.path.isDirectory
@@ -615,7 +614,7 @@ class DlcTooltipLoader {
             if (raw == null) {
                 return null
             }
-            return TYPE_MAP[raw.lowercase(Locale.ROOT)]
+            return TYPE_MAP[raw.lowercase()]
         }
 
         fun toTypeString(type: DlcType?): String {

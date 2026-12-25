@@ -107,6 +107,13 @@ export class LocalBackend implements EditorBackend {
 
   async parse(type: DocumentType, text: string): Promise<ParsedDocumentResult> {
     const schema = getDocumentSchemas(this.targetVersion)[type];
+    const host = embeddedHost();
+    if (this.targetVersion === "5.0" && host?.diagnostics) {
+      const issues = JSON.parse(await host.diagnostics(type, text)) as ValidationIssue[];
+      const model = issues.some((issue) => issue.source === "syntax" && issue.severity === "error")
+        ? null : parseStructuredDocument(text, schema).model;
+      return { type, model, issues };
+    }
     const parsed = parseStructuredDocument(text, schema);
     return {
       type,
@@ -115,9 +122,9 @@ export class LocalBackend implements EditorBackend {
     };
   }
 
-  async validate(type: DocumentType, text: string, model: StructuredModel | null): Promise<ValidationIssue[]> {
+  async validate(type: DocumentType, text: string, model: StructuredModel | null, parsedIssues?: ValidationIssue[]): Promise<ValidationIssue[]> {
     const schema = getDocumentSchemas(this.targetVersion)[type];
-    const parsed = parseStructuredDocument(text, schema);
+    const parsed = parsedIssues ? { model, issues: parsedIssues } : await this.parse(type, text);
     return [...parsed.issues, ...validateStructuredModel(model ?? parsed.model, schema)];
   }
 

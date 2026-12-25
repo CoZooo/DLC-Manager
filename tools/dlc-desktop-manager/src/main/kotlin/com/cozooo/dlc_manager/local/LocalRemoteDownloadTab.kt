@@ -31,7 +31,10 @@ class LocalRemoteDownloadTab(
     private val batchToken = AtomicLong(0L)
     private var gameDirSelected = false
     private var loadedForCurrentGameDir = false
+    private var loading = false
     private var downloading = false
+
+    val isBusy: Boolean get() = shellState.busy
 
     private val actionFlow = ResourceDownloadActionFlow(LocalActions())
 
@@ -46,7 +49,7 @@ class LocalRemoteDownloadTab(
             updateState()
         },
         itemActionFactory = { entry ->
-            val key = entry.getUniqueKey().orEmpty()
+            val key = selectionId(entry)
             when {
                 operationModel.isSingleActive(key) -> { { cancelSingle(key) } }
                 DlcRemoteService.isMissing(entry) && !operationModel.isBatchActive(key) -> { { actionFlow.downloadOne(entry) } }
@@ -83,14 +86,15 @@ class LocalRemoteDownloadTab(
             return
         }
         loadedForCurrentGameDir = true
-        shellState.busy = true
+        loading = true
         shellState.totalProgress = null
         shellState.statusText = I18n.tr("dlc_manager.server.loading_status")
+        updateState()
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching { DlcRemoteLoader.load(DlcConfig.getDlcRoot()) }
             }
-            shellState.busy = false
+            loading = false
             result.onSuccess { loaded ->
                 allEntries.clear()
                 allEntries.addAll(loaded)
@@ -181,9 +185,9 @@ class LocalRemoteDownloadTab(
 
     private fun downloadSingle(entry: DlcRemoteEntry) {
         if (!requireGameDir() || !DlcRemoteService.isMissing(entry)) return
-        val key = entry.getUniqueKey().orEmpty()
+        val key = selectionId(entry)
         operationModel.beginSingle(key)
-        shellState.refreshRows()
+        updateState()
         scope.launch {
             val outcome = withContext(Dispatchers.IO) {
                 runCatching {
@@ -212,7 +216,7 @@ class LocalRemoteDownloadTab(
                     I18n.tr("dlc_manager.status.load_failed", safeMessage(err))
                 }
             }
-            shellState.refreshRows()
+            updateState()
         }
     }
 
@@ -229,7 +233,7 @@ class LocalRemoteDownloadTab(
 
     private fun updateState() {
         shellState.available = gameDirSelected
-        shellState.busy = downloading || shellState.busy
+        shellState.busy = loading || downloading || operationModel.hasAnyActive()
         shellState.cancelVisible = downloading
         shellState.refreshRows()
     }
@@ -301,6 +305,7 @@ class LocalRemoteDownloadTab(
         override fun tooltip(item: DlcRemoteEntry) = TooltipText.resolveLocalized(item.getTips())
         override fun itemActionVisible(item: DlcRemoteEntry) =
             DlcRemoteService.isMissing(item) && !operationModel.isBatchActive(selectionId(item))
+        override fun itemActionDisabled(item: DlcRemoteEntry) = loading
         override fun itemActionDanger(item: DlcRemoteEntry) = operationModel.isSingleActive(selectionId(item))
         override fun itemActionText(item: DlcRemoteEntry) =
             I18n.tr(if (operationModel.isSingleActive(selectionId(item))) "dlc_manager.common.cancel" else "dlc_manager.server.download")

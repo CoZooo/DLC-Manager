@@ -48,4 +48,4 @@ jobs:
       run: npm ci
 
     - name: Run check and test pipeline
-      run: ./gradlew check test --parallel
+      run: ./gradlew check test desktopManagerTest --parallel

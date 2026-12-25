@@ -6,7 +6,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -20,17 +19,7 @@ import com.cozooo.dlc_manager.core.DlcType
 import com.cozooo.dlc_manager.theme.DlcColors
 import com.cozooo.dlc_manager.theme.LocalDlcTextStyles
 
-private val ChipPillShape = RoundedCornerShape(999.dp)
-private val TypeBadgeShape = RoundedCornerShape(5.dp)
-private val InlineBadgeShape = RoundedCornerShape(4.dp)
-
-enum class ChipTone(val bg: Color) {
-    OK(DlcColors.Ok),
-    WARN(DlcColors.Warn),
-    ERROR(DlcColors.Error),
-    INFO(DlcColors.Accent),
-    NEUTRAL(DlcColors.Neutral),
-}
+enum class ChipTone { OK, WARN, ERROR, INFO, NEUTRAL }
 
 @Composable
 fun DlcStatusChip(
@@ -38,17 +27,24 @@ fun DlcStatusChip(
     tone: ChipTone,
     modifier: Modifier = Modifier,
 ) {
+    val background = when (tone) {
+        ChipTone.OK -> DlcColors.Ok
+        ChipTone.WARN -> DlcColors.Warn
+        ChipTone.ERROR -> DlcColors.Error
+        ChipTone.INFO -> DlcColors.Accent
+        ChipTone.NEUTRAL -> DlcColors.Neutral
+    }
     Box(
         modifier = modifier
             .defaultMinSize(minWidth = 54.dp)
-            .background(tone.bg, ChipPillShape)
+            .background(background, DlcColors.shapes.pill)
             .padding(horizontal = 8.dp, vertical = 2.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = text,
             style = LocalDlcTextStyles.current.caption.copy(
-                color = Color.White,
+                color = DlcColors.OnAccent,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
             ),
@@ -102,8 +98,8 @@ fun DlcTypeBadge(
     Box(
         modifier = modifier
             .defaultMinSize(minWidth = 88.dp, minHeight = 28.dp)
-            .background(palette.bg, TypeBadgeShape)
-            .border(BorderStroke(1.dp, palette.border), TypeBadgeShape)
+            .background(palette.bg, DlcColors.shapes.row)
+            .border(BorderStroke(1.dp, palette.border), DlcColors.shapes.row)
             .padding(horizontal = 10.dp, vertical = 4.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -130,8 +126,8 @@ fun DlcInlineBadge(
 ) {
     Box(
         modifier = modifier
-            .background(bg, InlineBadgeShape)
-            .border(BorderStroke(1.dp, border), InlineBadgeShape)
+            .background(bg, DlcColors.shapes.badge)
+            .border(BorderStroke(1.dp, border), DlcColors.shapes.badge)
             .padding(horizontal = 6.dp, vertical = 2.dp),
         contentAlignment = Alignment.Center,
     ) {

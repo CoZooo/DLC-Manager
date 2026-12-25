@@ -231,21 +231,8 @@ object DlcScreenCompat {
         }
         *///?}
         //? if <26.1 {
-        field.setFilter { value -> value.chars().allMatch { codePoint -> Character.isDigit(codePoint) } }
+        field.setFilter { value -> value.all(Char::isDigit) }
         //?}
-    }
-
-    fun setFocused(widget: AbstractWidget, focused: Boolean) {
-        //? if >=1.19.3 {
-        widget.setFocused(focused)
-        //?} else {
-        /*try {
-            val method = AbstractWidget::class.java.getDeclaredMethod("setFocused", Boolean::class.javaPrimitiveType)
-            method.isAccessible = true
-            method.invoke(widget, focused)
-        } catch (_: ReflectiveOperationException) {
-        }
-        *///?}
     }
 
     fun fill(graphics: Any, left: Int, top: Int, right: Int, bottom: Int, color: Int) {

@@ -3,7 +3,6 @@ package com.cozooo.dlc_manager.client.pack
 import com.cozooo.dlc_manager.client.update.DlcUpdateVersion
 import com.cozooo.dlc_manager.platform.DlcPlatformServices
 import java.nio.file.Path
-import java.util.Locale
 import kotlin.io.path.isDirectory
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.name
@@ -20,7 +19,7 @@ object DlcPackUpdateGuard {
         try {
             packRoot.useDirectoryEntries { stream ->
                 stream.filter { it.isDirectory() }
-                    .sortedBy { it.name.lowercase(Locale.ROOT) }
+                    .sortedBy { it.name.lowercase() }
                     .forEach { packDir ->
                         checkPack(dlcRoot, packDir, targetBase, targetDlc)?.let { statuses.add(it) }
                     }

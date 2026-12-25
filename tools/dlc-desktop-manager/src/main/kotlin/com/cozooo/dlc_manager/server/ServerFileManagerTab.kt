@@ -24,7 +24,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollbarAdapter
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
@@ -403,8 +402,8 @@ fun ServerFileManagerTabView(tab: ServerFileManagerTab) {
                 .weight(1f)
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 12.dp)
-                .background(DlcColors.Panel, RoundedCornerShape(8.dp))
-                .border(BorderStroke(1.dp, DlcColors.Border), RoundedCornerShape(8.dp)),
+                .background(DlcColors.Panel, DlcColors.shapes.panel)
+                .border(BorderStroke(1.dp, DlcColors.Border), DlcColors.shapes.panel),
         ) {
             LazyColumn(
                 state = listState,
@@ -425,8 +424,8 @@ fun ServerFileManagerTabView(tab: ServerFileManagerTab) {
                         hovered -> DlcColors.FileRowHover
                         else -> DlcColors.Panel
                     }
-                    val rowBorder = if (selected) Color(0xFFB8C9E8) else Color(0xFFB8C9E8).copy(alpha = 0f)
-                    val rowShape = RoundedCornerShape(5.dp)
+                    val rowBorder = if (selected) DlcColors.SelectionBorder else Color.Transparent
+                    val rowShape = DlcColors.shapes.row
                     var lastToggle by remember(row.name, index) { mutableStateOf(false) }
                     var lastRange by remember(row.name, index) { mutableStateOf(false) }
                     Row(
@@ -469,10 +468,10 @@ fun ServerFileManagerTabView(tab: ServerFileManagerTab) {
                             modifier = Modifier.width(92.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            val pillShape = RoundedCornerShape(999.dp)
-                            val pillBg = if (row.directory) DlcColors.AccentHover else Color(0xFFF2F4F7)
-                            val pillBorder = if (row.directory) Color(0xFFB8C9E8) else Color(0xFFC7CED8)
-                            val pillFg = if (row.directory) Color(0xFF315A9C) else DlcColors.Neutral
+                            val pillShape = DlcColors.shapes.pill
+                            val pillBg = if (row.directory) DlcColors.AccentHover else DlcColors.PanelMuted
+                            val pillBorder = if (row.directory) DlcColors.SelectionBorder else DlcColors.Border
+                            val pillFg = if (row.directory) DlcColors.Accent else DlcColors.Neutral
                             Box(
                                 modifier = Modifier
                                     .background(pillBg, pillShape)

@@ -1,6 +1,5 @@
 package com.cozooo.dlc_manager.core
 
-import java.nio.charset.StandardCharsets
 import java.nio.file.Path
 import java.security.MessageDigest
 import java.util.HexFormat
@@ -53,7 +52,7 @@ object DlcConfigTypeSupport {
     private fun sha1(value: String): String {
         return try {
             val md = MessageDigest.getInstance("SHA-1")
-            val digest = md.digest(value.toByteArray(StandardCharsets.UTF_8))
+            val digest = md.digest(value.encodeToByteArray())
             HexFormat.of().formatHex(digest)
         } catch (_: Exception) {
             value.hashCode().toString(16)

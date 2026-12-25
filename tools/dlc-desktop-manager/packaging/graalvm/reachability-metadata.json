@@ -1,0 +1,7 @@
+{
+  "resources": [
+    { "glob": "author-tools/dc-editor/**" },
+    { "glob": "META-INF/dlc-manager/**" },
+    { "glob": "com/cozooo/dclanguage/language-definition.json" }
+  ]
+}

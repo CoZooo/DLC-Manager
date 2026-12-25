@@ -8,9 +8,7 @@ import com.cozooo.dlc_manager.core.DlcTmpPaths
 import com.google.gson.Gson
 import com.google.gson.GsonBuilder
 import com.google.gson.JsonObject
-import java.nio.charset.StandardCharsets
 import java.nio.file.Path
-import java.util.Locale
 import java.util.zip.ZipFile
 import kotlin.io.path.exists
 
@@ -109,7 +107,7 @@ class DlcUpdatePackage private constructor(
                         val entries = zipFile.entries()
                         while (entries.hasMoreElements()) {
                             val candidate = entries.nextElement() ?: continue
-                            val name = candidate.name.lowercase(Locale.ROOT)
+                            val name = candidate.name.lowercase()
                             if (name.endsWith("update.dc") || name.endsWith("update.json")) {
                                 entry = candidate
                                 break
@@ -130,7 +128,7 @@ class DlcUpdatePackage private constructor(
                     }
                     val obj: DcObject?
                     zipFile.getInputStream(entry).use { input ->
-                        val text = String(input.readAllBytes(), StandardCharsets.UTF_8)
+                        val text = input.readBytes().decodeToString()
                         obj = if (DlcDcFormatUtil.isDcName(entryName)) {
                             DlcUpdateDcParser.parse(text)
                         } else {

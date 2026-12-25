@@ -2,7 +2,6 @@ package com.cozooo.dlc_manager.client.screen
 
 import com.mojang.blaze3d.platform.NativeImage
 import com.sighs.apricityui.init.Element
-import java.io.ByteArrayInputStream
 import java.nio.ByteBuffer
 import java.nio.file.LinkOption
 import java.nio.file.Path
@@ -44,7 +43,7 @@ class DlcUiSaveIcons {
 
     private suspend fun load(root: Path, relative: Path, entry: Entry) {
         val image = try {
-            readIconBytes(root, relative)?.let { NativeImage.read(ByteArrayInputStream(it)) }
+            readIconBytes(root, relative)?.let { NativeImage.read(it.inputStream()) }
         } catch (_: Exception) {
             null
         }

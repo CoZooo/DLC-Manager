@@ -1,9 +1,5 @@
 package com.cozooo.dlc_manager.core.control
 
-import java.util.Collections
-import java.util.LinkedHashMap
-import java.util.Locale
-
 object DlcControlModels {
     class DlcItemView(
         id: String?,
@@ -141,8 +137,7 @@ object DlcControlModels {
         private val hasKubeJsValue: Boolean,
         private val hasTaczValue: Boolean,
     ) {
-        private val countsByTypeValue: Map<String, Int> =
-            if (countsByType == null) emptyMap() else Collections.unmodifiableMap(LinkedHashMap(countsByType))
+        private val countsByTypeValue = immutableMap(countsByType)
 
         fun getTotal(): Int = totalValue
         fun getEnabled(): Int = enabledValue
@@ -295,7 +290,7 @@ object DlcControlModels {
                 if (raw.isNullOrBlank()) {
                     return "auto"
                 }
-                val value = raw.trim().lowercase(Locale.ROOT)
+                val value = raw.trim().lowercase()
                 return when (value) {
                     "reload", "restart", "auto" -> value
                     else -> value
@@ -307,7 +302,7 @@ object DlcControlModels {
                 if (raw.isNullOrBlank()) {
                     return "auto"
                 }
-                val value = raw.trim().lowercase(Locale.ROOT)
+                val value = raw.trim().lowercase()
                 return when (value) {
                     "auto", "toast", "chat", "dialog", "none" -> value
                     else -> value
@@ -324,7 +319,7 @@ object DlcControlModels {
                 if (raw is Boolean) {
                     return raw
                 }
-                val s = raw.toString().trim().lowercase(Locale.ROOT)
+                val s = raw.toString().trim().lowercase()
                 return when (s) {
                     "true", "1", "yes" -> true
                     "false", "0", "no" -> false
@@ -432,6 +427,6 @@ object DlcControlModels {
 
     private fun <T> immutableList(values: List<T>?): List<T> = values?.toList() ?: emptyList()
 
-    private fun immutableMap(values: Map<String, String>?): Map<String, String> =
-        if (values == null) emptyMap() else Collections.unmodifiableMap(LinkedHashMap(values))
+    private fun <T> immutableMap(values: Map<String, T>?): Map<String, T> =
+        if (values.isNullOrEmpty()) emptyMap() else buildMap(values.size) { putAll(values) }
 }

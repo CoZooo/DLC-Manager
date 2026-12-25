@@ -14,6 +14,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -301,8 +302,8 @@ fun <T> DlcManagementShellView(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(DlcColors.Panel, RoundedCornerShape(8.dp))
-                    .border(BorderStroke(1.dp, DlcColors.Border), RoundedCornerShape(8.dp))
+                    .background(DlcColors.Panel, DlcColors.shapes.panel)
+                    .border(BorderStroke(1.dp, DlcColors.Border), DlcColors.shapes.panel)
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -336,8 +337,8 @@ fun <T> DlcManagementShellView(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .background(DlcColors.Panel, RoundedCornerShape(8.dp))
-                    .border(BorderStroke(1.dp, DlcColors.Border), RoundedCornerShape(8.dp)),
+                    .background(DlcColors.Panel, DlcColors.shapes.panel)
+                    .border(BorderStroke(1.dp, DlcColors.Border), DlcColors.shapes.panel),
             ) {
                 LazyColumn(
                     state = listState,
@@ -363,7 +364,7 @@ fun <T> DlcManagementShellView(
                                 Text(
                                     text = title,
                                     style = LocalDlcTextStyles.current.sectionTitle.copy(
-                                        color = Color(0xFF31547F),
+                                        color = if (DlcColors.launcher) DlcColors.Text else Color(0xFF31547F),
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.SemiBold,
                                     ),
@@ -394,7 +395,7 @@ fun <T> DlcManagementShellView(
                                     val rowInteraction = remember(entry) { MutableInteractionSource() }
                                     val hovered by rowInteraction.collectIsHoveredAsState()
                                     val rowBg = if (hovered) DlcColors.RowHover else DlcColors.PanelMuted
-                                    val redirectShape = RoundedCornerShape(6.dp)
+                                    val redirectShape = DlcColors.shapes.inset
                                     Box(modifier = Modifier.padding(bottom = 4.dp)) {
                                         DlcTooltipBox(tooltipProvider = { entry.resolveTip(lang) }) {
                                             Row(
@@ -502,12 +503,10 @@ fun <T> DlcManagementShellView(
     }
 }
 
-private val CollapseBtnShape = RoundedCornerShape(6.dp)
-private val ItemRowShape = RoundedCornerShape(5.dp)
 private val AccentBarShape = RoundedCornerShape(999.dp)
 
 @Composable
-private fun FolderHeaderRow(
+internal fun FolderHeaderRow(
     label: String,
     collapsed: Boolean,
     onToggle: () -> Unit,
@@ -519,8 +518,11 @@ private fun FolderHeaderRow(
     )
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val btnBg = if (hovered) DlcColors.AccentHover else DlcColors.AccentHover.copy(alpha = 0f)
-    val btnBorder = if (hovered) Color(0xFFD5E2F7) else Color(0xFFD5E2F7).copy(alpha = 0f)
+    val focused by interaction.collectIsFocusedAsState()
+    val shape = DlcColors.shapes.control
+    val btnBg = if (hovered || focused) DlcColors.RowHover else Color.Transparent
+    val btnBorder = if (hovered || focused) DlcColors.BorderHover else Color.Transparent
+    val labelColor = if (DlcColors.launcher) DlcColors.TextMuted else Color(0xFF475467)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -534,7 +536,7 @@ private fun FolderHeaderRow(
         Text(
             text = label,
             style = LocalDlcTextStyles.current.caption.copy(
-                color = Color(0xFF475467),
+                color = labelColor,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
             ),
@@ -543,12 +545,12 @@ private fun FolderHeaderRow(
         Box(
             modifier = Modifier
                 .size(width = 28.dp, height = 26.dp)
-                .clip(CollapseBtnShape)
-                .background(btnBg, CollapseBtnShape)
-                .border(BorderStroke(1.dp, btnBorder), CollapseBtnShape),
+                .clip(shape)
+                .background(btnBg, shape)
+                .border(BorderStroke(1.dp, btnBorder), shape),
             contentAlignment = Alignment.Center,
         ) {
-            ChevronIcon(modifier = Modifier.size(14.dp).rotate(rotation), color = Color(0xFF475467))
+            ChevronIcon(modifier = Modifier.size(14.dp).rotate(rotation), color = labelColor)
         }
     }
 }
@@ -576,14 +578,14 @@ private fun <T> DlcItemRow(
         selected -> DlcColors.RowSelectedNeutral
         else -> DlcColors.Panel
     }
-    val rowBorder = if (selected) Color(0xFFBBD3FF) else Color(0xFFBBD3FF).copy(alpha = 0f)
+    val rowBorder = if (selected) DlcColors.SelectionBorder else Color.Transparent
 
     DlcTooltipBox(tooltipProvider = { state.tooltip(item) }) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(rowBg, ItemRowShape)
-                .border(BorderStroke(1.dp, rowBorder), ItemRowShape)
+                .background(rowBg, DlcColors.shapes.row)
+                .border(BorderStroke(1.dp, rowBorder), DlcColors.shapes.row)
                 .hoverable(interaction)
                 .pointerInput(item) {
                     detectTapGestures(onDoubleTap = { state.openItemRedirect(item) })

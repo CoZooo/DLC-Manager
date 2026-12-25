@@ -7,10 +7,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import com.cozooo.dlc_manager.i18n.I18n
 import com.cozooo.dlc_manager.i18n.tr
 import com.cozooo.dlc_manager.server.ServerConnectionState
@@ -30,11 +32,9 @@ import com.cozooo.dlc_manager.ui.components.DlcStatusChip
 import com.cozooo.dlc_manager.ui.components.DlcTabStrip
 
 @Composable
-fun RemoteWorkspaceScreen(controller: AppController) {
+internal fun RemoteStatus(controller: AppController) {
     val connState by controller.serverStore.connectionState.collectAsState()
     val connStatusText by controller.serverStore.statusText.collectAsState()
-    val connected = connState == ServerConnectionState.CONNECTED
-
     val chipTone = when (connState) {
         ServerConnectionState.CONNECTED -> ChipTone.OK
         ServerConnectionState.CONNECTING -> ChipTone.WARN
@@ -42,13 +42,20 @@ fun RemoteWorkspaceScreen(controller: AppController) {
         ServerConnectionState.DISCONNECTED -> ChipTone.NEUTRAL
     }
 
+    DlcStatusChip(text = connStatusText, tone = chipTone, modifier = Modifier.widthIn(max = 220.dp))
+}
+
+@Composable
+fun RemoteWorkspaceScreen(controller: AppController) {
+    val connState by controller.serverStore.connectionState.collectAsState()
+    val connected = connState == ServerConnectionState.CONNECTED
     Column(modifier = Modifier.fillMaxSize().background(DlcColors.Bg)) {
-        WorkspaceHeader(
+        if (controller.launcher.originalLayout) WorkspaceHeader(
             title = tr("dlc_manager.workspace.remote_title"),
             onBack = controller::showHome,
             onOpenSettings = controller::openManagerSettings,
             extraRight = {
-                DlcStatusChip(text = connStatusText, tone = chipTone)
+                RemoteStatus(controller)
             },
         )
         DlcTabStrip(

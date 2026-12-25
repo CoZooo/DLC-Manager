@@ -11,16 +11,14 @@ import com.cozooo.dclanguage.DcString
 import com.cozooo.dclanguage.DcTypes
 import com.cozooo.dclanguage.DcValue
 import java.io.IOException
-import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.DosFileAttributeView
 import java.nio.file.attribute.PosixFileAttributeView
 import java.nio.file.attribute.PosixFilePermission
-import java.util.ArrayDeque
-import java.util.Locale
 import java.util.logging.Level
 import java.util.logging.Logger
 import kotlin.io.path.exists
+import kotlin.io.path.fileAttributesViewOrNull
 import kotlin.io.path.isDirectory
 import kotlin.io.path.isSymbolicLink
 import kotlin.io.path.readText
@@ -34,7 +32,7 @@ object DlcDcFormatUtil {
     )
 
     @JvmStatic
-    fun isDcName(name: String?): Boolean = name != null && name.lowercase(Locale.ROOT).endsWith(DC_EXTENSION)
+    fun isDcName(name: String?): Boolean = name != null && name.lowercase().endsWith(DC_EXTENSION)
 
     @JvmStatic
     fun toDcPath(path: Path?): Path? {
@@ -328,16 +326,14 @@ object DlcDcFormatUtil {
     private fun clearReadOnlyAttribute(target: Path) {
         if (!target.exists()) return
         try {
-            val dosView = Files.getFileAttributeView(target, DosFileAttributeView::class.java)
-            dosView?.setReadOnly(false)
+            target.fileAttributesViewOrNull<DosFileAttributeView>()?.setReadOnly(false)
         } catch (_: IOException) {
         } catch (_: UnsupportedOperationException) {
         } catch (_: SecurityException) {
         }
         try {
-            val posixView = Files.getFileAttributeView(target, PosixFileAttributeView::class.java)
-            if (posixView != null) {
-                val permissions = HashSet(posixView.readAttributes().permissions())
+            target.fileAttributesViewOrNull<PosixFileAttributeView>()?.let { posixView ->
+                val permissions = posixView.readAttributes().permissions().toMutableSet()
                 if (permissions.add(PosixFilePermission.OWNER_WRITE)) {
                     posixView.setPermissions(permissions)
                 }
@@ -369,8 +365,8 @@ object DlcDcFormatUtil {
         var copied = 0
         val rewritten = buildString(text.length) {
             for ((index, header) in headers.withIndex()) {
-                while (!frames.isEmpty() && frames.peek().indentation >= header.indentation()) frames.pop()
-                val parent = frames.peek()
+                while (frames.isNotEmpty() && frames.last().indentation >= header.indentation()) frames.removeLast()
+                val parent = frames.lastOrNull()
                 var node = parent?.node ?: emptyList()
                 val names = header.names()
                 val raw = text.substring(header.start(), header.end())
@@ -406,7 +402,7 @@ object DlcDcFormatUtil {
                 } else if (names[0].equals("dependencies", true) || names[0].equals("conflicts", true)) {
                     relation = names[0]
                 }
-                frames.push(HeaderFrame(header.indentation(), node, relation))
+                frames.addLast(HeaderFrame(header.indentation(), node, relation))
                 if (replacement != null && replacement != raw) {
                     append(text, copied, header.start()).append(replacement)
                     copied = header.end()
@@ -442,7 +438,7 @@ object DlcDcFormatUtil {
         }
     }
 
-    private fun canonicalAliasKey(key: String): String? = when (key.lowercase(Locale.ROOT)) {
+    private fun canonicalAliasKey(key: String): String? = when (key.lowercase()) {
         "file_name", "filename" -> "source"
         "appliedtarget" -> "target"
         "ishidden" -> "hidden"
@@ -521,7 +517,7 @@ object DlcDcFormatUtil {
                     if (current is DcObject && current.isEmpty) continue
                     container = document
                 } else {
-                    val section = if (key.lowercase(Locale.ROOT) in downloadKeys) "download" else "basic"
+                    val section = if (key.lowercase() in downloadKeys) "download" else "basic"
                     container = objectValue(document, section) ?: DcObject().also { document.put(actualKey(document, section), it) }
                 }
             }
@@ -601,7 +597,7 @@ object DlcDcFormatUtil {
         val keys = container.keySet().toList()
         val bestByCanonical = HashMap<String, String>()
         for (key in keys) {
-            val canonical = canonicalAliasKey(key) ?: key.takeIf { it.lowercase(Locale.ROOT) in setOf("source", "target", "hidden") }?.lowercase(Locale.ROOT)
+            val canonical = canonicalAliasKey(key) ?: key.takeIf { it.lowercase() in setOf("source", "target", "hidden") }?.lowercase()
                 ?: continue
             val existing = bestByCanonical[canonical]
             if (existing == null || aliasRank(key) < aliasRank(existing)) {
@@ -617,7 +613,7 @@ object DlcDcFormatUtil {
         }
     }
 
-    private fun aliasRank(key: String): Int = when (key.lowercase(Locale.ROOT)) {
+    private fun aliasRank(key: String): Int = when (key.lowercase()) {
         "source", "target", "hidden" -> 0
         "file_name", "appliedtarget", "ishidden" -> 1
         "filename" -> 2
@@ -627,7 +623,7 @@ object DlcDcFormatUtil {
     private fun actualKey(value: DcObject, key: String): String {
         if (value.has(key)) return key
         value.keySet().firstOrNull { it.equals(key, true) }?.let { return it }
-        val aliases = when (key.lowercase(Locale.ROOT)) {
+        val aliases = when (key.lowercase()) {
             "source", "file_name", "filename" -> listOf("source", "file_name", "filename")
             "target", "appliedtarget" -> listOf("target", "appliedTarget")
             "hidden", "ishidden" -> listOf("hidden", "isHidden")

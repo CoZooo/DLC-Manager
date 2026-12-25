@@ -54,27 +54,23 @@ object DlcDownloadUtil {
 
     @JvmStatic
     fun decodeUrlPathSegment(segment: String?): String? {
-        if (segment.isNullOrBlank()) {
-            return segment
-        }
-        val out = java.io.ByteArrayOutputStream(segment.length)
-        var i = 0
-        while (i < segment.length) {
-            val c = segment[i]
-            if (c == '%' && i + 2 < segment.length) {
-                val hi = hexValue(segment[i + 1])
-                val lo = hexValue(segment[i + 2])
+        if (segment == null || '%' !in segment) return segment
+        val bytes = segment.encodeToByteArray()
+        var read = 0
+        var written = 0
+        while (read < bytes.size) {
+            if (bytes[read] == '%'.code.toByte() && read + 2 < bytes.size) {
+                val hi = hexValue(bytes[read + 1].toInt().toChar())
+                val lo = hexValue(bytes[read + 2].toInt().toChar())
                 if (hi >= 0 && lo >= 0) {
-                    out.write((hi shl 4) + lo)
-                    i += 3
+                    bytes[written++] = ((hi shl 4) + lo).toByte()
+                    read += 3
                     continue
                 }
             }
-            val bytes = c.toString().toByteArray(Charsets.UTF_8)
-            out.write(bytes, 0, bytes.size)
-            i++
+            bytes[written++] = bytes[read++]
         }
-        return out.toByteArray().toString(Charsets.UTF_8)
+        return bytes.decodeToString(endIndex = written)
     }
 
     private fun hexValue(c: Char): Int {

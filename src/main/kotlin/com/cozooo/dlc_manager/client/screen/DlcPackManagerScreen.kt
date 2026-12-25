@@ -785,7 +785,7 @@ class DlcPackManagerScreen(
         if (icon == null) return null
         var image: NativeImage? = null
         return try {
-            java.io.ByteArrayInputStream(icon).use { input ->
+            icon.inputStream().use { input ->
                 image = NativeImage.read(input)
             }
             val loaded = image ?: return null

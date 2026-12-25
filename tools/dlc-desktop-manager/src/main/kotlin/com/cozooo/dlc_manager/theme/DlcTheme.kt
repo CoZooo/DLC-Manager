@@ -10,11 +10,17 @@ import androidx.compose.foundation.LocalScrollbarStyle
 import androidx.compose.foundation.ScrollbarStyle
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.FontHinting
@@ -47,55 +53,117 @@ object DlcMotion {
         tween(ExpandDurationMs, easing = StandardEasing)
 }
 
-object DlcColors {
-    val Bg = Color(0xFFF5F7FB)
-    val Panel = Color(0xFFFFFFFF)
-    val PanelMuted = Color(0xFFF8FAFC)
-    val StatusBg = Color(0xFFEEF2F8)
-    val Border = Color(0xFFD8DEE8)
-    val BorderStrong = Color(0xFFB9C3D3)
-    val Text = Color(0xFF172033)
-    val TextMuted = Color(0xFF667085)
-    val Neutral = Color(0xFF596579)
-    val Accent = Color(0xFF2563EB)
-    val AccentDark = Color(0xFF1D4ED8)
-    val AccentSoft = Color(0xFFE8F0FF)
-    val AccentHover = Color(0xFFEEF4FF)
-    val RowHover = Color(0xFFF1F5FB)
-    val RowSelected = Color(0xFFE7F0FF)
-    val RowSelectedNeutral = Color(0xFFEEF0F3)
-    val FileRowHover = Color(0xFFF4F8FF)
-    val FileRowSelected = Color(0xFFEAF2FF)
+// The desktop application has one window. Canvas and non-composable model code also
+// use this palette, so changes are observable without rebuilding workspace controllers.
+var DlcColors by mutableStateOf(DlcPalette())
+    private set
+
+fun applyPalette(theme: String, style: String) {
+    DlcColors = DlcPalette(theme == "dark", style)
+}
+
+class DlcShapes internal constructor(style: String) {
+    private val original = style == "original"
+    private val radius = when (style) {
+        "original" -> 6.dp
+        "industrial" -> 2.dp
+        "arcade" -> 12.dp
+        else -> 10.dp
+    }
+    val control = RoundedCornerShape(radius)
+    val focus = RoundedCornerShape(radius + 2.dp)
+    val icon = if (original) RoundedCornerShape(8.dp) else control
+    val action = if (style == "classic") RoundedCornerShape(50) else control
+    val row = RoundedCornerShape(if (original) 5.dp else (radius - 2.dp).coerceAtLeast(2.dp))
+    val inset = if (original) control else row
+    val panel = RoundedCornerShape(if (original || style == "industrial") radius + 2.dp else radius + 4.dp)
+    val dialog = RoundedCornerShape(when (style) {
+        "original" -> 10.dp
+        "industrial" -> 4.dp
+        else -> radius + 6.dp
+    })
+    val compactDialog = if (original) panel else dialog
+    val menu = if (original) dialog else panel
+    val menuItem = if (original) RoundedCornerShape(7.dp) else row
+    val tab = RoundedCornerShape(topStart = radius, topEnd = radius)
+    val pill = if (original || style == "classic") RoundedCornerShape(50) else control
+    val badge = RoundedCornerShape(if (original) 4.dp else (radius / 2).coerceAtLeast(2.dp))
+    val artwork = if (original) RoundedCornerShape(12.dp) else control
+    val material = if (original) Shapes() else Shapes(
+        extraSmall = badge, small = control, medium = panel, large = dialog, extraLarge = dialog,
+    )
+}
+
+data class DlcPalette(val dark: Boolean = false, val style: String = "classic") {
+    private fun shade(day: Long, night: Long) = Color(if (dark) night else day)
+    val shapes = DlcShapes(style)
+    val launcher = style != "original"
+    val LauncherAccent = when (style) {
+        "original" -> Color(0xFF8BB9FF)
+        "industrial" -> Color(0xFF70E3C0)
+        "arcade" -> Color(0xFFFF89BD)
+        else -> Color(0xFFFFDD50)
+    }
+    val OnAccent = if (dark) Color(0xFF17181A) else Color.White
+    val Bg = shade(0xFFF5F7FB, 0xFF191A1C)
+    val Panel = shade(0xFFFFFFFF, 0xFF222427)
+    val PanelMuted = shade(0xFFF8FAFC, 0xFF1D1F22)
+    val StatusBg = shade(0xFFEEF2F8, 0xFF17181B)
+    val Border = shade(0xFFD8DEE8, 0xFF373A40)
+    val BorderStrong = shade(0xFFB9C3D3, 0xFF535861)
+    val BorderHover = if (launcher) shade(0xFF8791A3, 0xFF80858D) else Color(0xFF9FB0C9)
+    val SelectionBorder = if (launcher) BorderHover else Color(0xFFBBD3FF)
+    val Text = shade(0xFF172033, 0xFFF3F3F3)
+    val TextMuted = shade(0xFF667085, 0xFFB8BDC7)
+    val Neutral = shade(0xFF596579, 0xFFCBD0DA)
+    val Accent = if (dark) LauncherAccent else when (style) {
+        "original" -> Color(0xFF2563EB)
+        "industrial" -> Color(0xFF007B64)
+        "arcade" -> Color(0xFFBB2867)
+        else -> Color(0xFF946000)
+    }
+    val AccentDark = when {
+        dark -> Accent.copy(alpha = 0.87f)
+        style == "original" -> Color(0xFF1D4ED8)
+        else -> Accent.copy(alpha = 0.9f)
+    }
+    val AccentSoft = androidx.compose.ui.graphics.lerp(Panel, Accent, 0.15f)
+    val AccentHover = androidx.compose.ui.graphics.lerp(Panel, Accent, 0.09f)
+    val RowHover = shade(0xFFF1F5FB, 0xFF303339)
+    val RowSelected = AccentSoft
+    val RowSelectedNeutral = shade(0xFFEEF0F3, 0xFF36393F)
+    val FileRowHover = shade(0xFFF4F8FF, 0xFF30343A)
+    val FileRowSelected = AccentSoft
     val RowAccentEnabled = Color(0xFF4CAF50)
     val RowAccentPending = Color(0xFFFFC24A)
-    val ToggleOnBg = Color(0xFFF4FBF8)
-    val ToggleOnBorder = Color(0xFF8DC7AD)
-    val TogglePendingText = Color(0xFF8A5700)
-    val TogglePendingBg = Color(0xFFFFF8E8)
-    val TogglePendingBorder = Color(0xFFFFC24A)
+    val ToggleOnBg = shade(0xFFF4FBF8, 0xFF1D3932)
+    val ToggleOnBorder = shade(0xFF8DC7AD, 0xFF357561)
+    val TogglePendingText = shade(0xFF8A5700, 0xFFFFD471)
+    val TogglePendingBg = shade(0xFFFFF8E8, 0xFF493619)
+    val TogglePendingBorder = shade(0xFFFFC24A, 0xFFC99F48)
     val PendingBadgeBg = Color(0x2EFFC24A)
     val PresetDisabledBadgeBg = Color(0x1FD04444)
     val PresetDisabledBadgeBorder = Color(0xFFD04444)
-    val PresetDisabledBadgeText = Color(0xFF9F2F2F)
-    val FocusHalo = Color(0x292563EB)
-    val TrackBg = Color(0xFFE2E8F0)
-    val Ok = Color(0xFF16825D)
-    val OkBg = Color(0xFFE7F7F0)
-    val OkBorder = Color(0xFFB7E3D1)
-    val Warn = Color(0xFFB86B00)
-    val WarnBg = Color(0xFFFFF4E5)
-    val WarnBorder = Color(0xFFF2D0A4)
-    val Error = Color(0xFFC03434)
-    val ErrorBg = Color(0xFFFFF0F0)
-    val ErrorBorder = Color(0xFFE8B4B4)
-    val DangerBorder = Color(0xFFE1A6A6)
-    val DangerHoverBg = Color(0xFFFFF5F5)
-    val OverlayScrim = Color(0x6B172033)
+    val PresetDisabledBadgeText = shade(0xFF9F2F2F, 0xFFFF9292)
+    val FocusHalo = if (launcher) Text.copy(alpha = 0.13f) else shade(0x292563EB, 0x44FFDB56)
+    val TrackBg = shade(0xFFE2E8F0, 0xFF3B3D43)
+    val Ok = shade(0xFF16825D, 0xFF6DD6AA)
+    val OkBg = shade(0xFFE7F7F0, 0xFF1D3932)
+    val OkBorder = shade(0xFFB7E3D1, 0xFF305D4F)
+    val Warn = shade(0xFFB86B00, 0xFFFFCA6A)
+    val WarnBg = shade(0xFFFFF4E5, 0xFF473B28)
+    val WarnBorder = shade(0xFFF2D0A4, 0xFF795F37)
+    val Error = shade(0xFFC03434, 0xFFFF8A8B)
+    val ErrorBg = shade(0xFFFFF0F0, 0xFF452426)
+    val ErrorBorder = shade(0xFFE8B4B4, 0xFF783739)
+    val DangerBorder = shade(0xFFE1A6A6, 0xFF91494B)
+    val DangerHoverBg = shade(0xFFFFF5F5, 0xFF452426)
+    val OverlayScrim = shade(0x6B172033, 0x99000000)
     val TooltipBg = Color(0xF5111827)
     val TooltipText = Color(0xFFF8FAFC)
     val TooltipBorder = Color(0x1FFFFFFF)
-    val ScrollThumb = Color(0x42475467)
-    val ScrollThumbHover = Color(0x6B475467)
+    val ScrollThumb = shade(0x42475467, 0x56B1B9C9)
+    val ScrollThumbHover = shade(0x6B475467, 0x99B1B9C9)
 }
 
 object DlcFonts {
@@ -195,9 +263,9 @@ data class DlcTextStyles(
 
 val LocalDlcTextStyles = staticCompositionLocalOf { dlcTextStyles }
 
-private val dlcLightColors = lightColorScheme(
+private fun materialColors() = (if (DlcColors.dark) darkColorScheme() else lightColorScheme()).copy(
     primary = DlcColors.Accent,
-    onPrimary = Color.White,
+    onPrimary = DlcColors.OnAccent,
     primaryContainer = DlcColors.AccentSoft,
     onPrimaryContainer = DlcColors.Text,
     secondary = DlcColors.Neutral,
@@ -215,21 +283,19 @@ private val dlcLightColors = lightColorScheme(
 
 private val dlcTextStyles: DlcTextStyles by lazy { DlcTextStyles() }
 
-private val dlcMaterialTypography by lazy {
-    Typography(
-        headlineMedium = dlcTextStyles.hero,
-        titleLarge = dlcTextStyles.title,
-        titleMedium = dlcTextStyles.modalTitle,
-        titleSmall = dlcTextStyles.sectionTitle,
-        bodyLarge = dlcTextStyles.body,
-        bodyMedium = dlcTextStyles.body,
-        bodySmall = dlcTextStyles.caption,
-        labelLarge = dlcTextStyles.bodyStrong,
-        labelMedium = dlcTextStyles.caption,
-    )
-}
+private fun materialTypography(dlcTextStyles: DlcTextStyles) = Typography(
+    headlineMedium = dlcTextStyles.hero,
+    titleLarge = dlcTextStyles.title,
+    titleMedium = dlcTextStyles.modalTitle,
+    titleSmall = dlcTextStyles.sectionTitle,
+    bodyLarge = dlcTextStyles.body,
+    bodyMedium = dlcTextStyles.body,
+    bodySmall = dlcTextStyles.caption,
+    labelLarge = dlcTextStyles.bodyStrong,
+    labelMedium = dlcTextStyles.caption,
+)
 
-private val dlcScrollbarStyle = ScrollbarStyle(
+private fun scrollbarStyle() = ScrollbarStyle(
     minimalHeight = 24.dp,
     thickness = 8.dp,
     shape = RoundedCornerShape(999.dp),
@@ -240,13 +306,16 @@ private val dlcScrollbarStyle = ScrollbarStyle(
 
 @Composable
 fun DlcTheme(content: @Composable () -> Unit) {
+    val palette = DlcColors
+    val styles = remember(palette) { DlcTextStyles() }
     CompositionLocalProvider(
-        LocalDlcTextStyles provides dlcTextStyles,
-        LocalScrollbarStyle provides dlcScrollbarStyle,
+        LocalDlcTextStyles provides styles,
+        LocalScrollbarStyle provides remember(palette) { scrollbarStyle() },
     ) {
         MaterialTheme(
-            colorScheme = dlcLightColors,
-            typography = dlcMaterialTypography,
+            colorScheme = remember(palette) { materialColors() },
+            shapes = palette.shapes.material,
+            typography = remember(styles) { materialTypography(styles) },
             content = content,
         )
     }

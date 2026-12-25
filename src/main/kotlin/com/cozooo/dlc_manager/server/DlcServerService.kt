@@ -68,14 +68,10 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import net.minecraft.server.MinecraftServer
 import net.minecraft.server.level.ServerPlayer
-import java.io.BufferedReader
 import java.io.BufferedWriter
 import java.io.IOException
 import java.io.InputStream
-import java.io.InputStreamReader
-import java.io.OutputStreamWriter
 import java.net.Socket
-import java.nio.charset.StandardCharsets
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
 import java.util.Base64
@@ -150,8 +146,8 @@ object DlcServerService {
                 }
             }).use { sync ->
                 socket.use { client ->
-                    BufferedReader(InputStreamReader(client.getInputStream(), StandardCharsets.UTF_8)).use { reader ->
-                        BufferedWriter(OutputStreamWriter(client.getOutputStream(), StandardCharsets.UTF_8)).use { writer ->
+                    client.getInputStream().bufferedReader().use { reader ->
+                        client.getOutputStream().bufferedWriter().use { writer ->
                             var authed = false
                             var clientLang: String? = null
                             val overrides = mutableMapOf<String, Boolean>()

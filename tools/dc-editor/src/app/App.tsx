@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import JSZip from "jszip";
 import { ChevronRight, FileCode2, FilePlus2, FolderOpen, PackageOpen } from "lucide-react";
 import { Sidebar } from "../components/Sidebar";
-import { editorParams } from "../runtime/tauri";
+import { editorParams, embeddedHost } from "../runtime/tauri";
 import { NoticePreview } from "../components/NoticePreview";
 import { RawDcEditor } from "../components/RawDcEditor";
 import { StructuredEditor } from "../components/StructuredEditor";
@@ -362,6 +362,7 @@ export function App() {
   const [theme, setTheme] = useState<EditorTheme>(initialThemeRef.current.theme);
   const [targetVersion, setTargetVersion] = useState<EditorTargetVersion>(persisted?.targetVersion ?? "5.0");
   const schemas = useMemo(() => getDocumentSchemas(targetVersion), [targetVersion]);
+  const hostDc = targetVersion === "5.0" && !!embeddedHost()?.diagnostics;
   const configurableTypes = useMemo(() => getConfigurableDocumentTypes(targetVersion), [targetVersion]);
   const backend: EditorBackend = useMemo(() => {
     return new LocalBackend(targetVersion);
@@ -538,14 +539,15 @@ export function App() {
       return;
     }
     let cancelled = false;
-      backend.parse(editingDocument.type, editingDocument.rawText).then((parsed) => {
-        if (cancelled) {
-          return;
-        }
-        const formattedRawText = editingDocument.type === "preset"
-          ? formatPresetListFieldsInRaw(editingDocument.rawText)
-          : editingDocument.rawText;
-        backend.validate(editingDocument.type, formattedRawText, parsed.model).then((issues) => {
+    backend.parse(editingDocument.type, editingDocument.rawText).then((parsed) => {
+      if (cancelled) {
+        return;
+      }
+      const formattedRawText = editingDocument.type === "preset" && !hostDc
+        ? formatPresetListFieldsInRaw(editingDocument.rawText)
+        : editingDocument.rawText;
+      const previousIssues = formattedRawText === editingDocument.rawText ? parsed.issues : undefined;
+      return backend.validate(editingDocument.type, formattedRawText, parsed.model, previousIssues).then((issues) => {
         if (cancelled) {
           return;
         }
@@ -599,7 +601,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [backend, editingDocument?.id, editingDocument?.rawText, editingDocument?.type]);
+  }, [backend, editingDocument?.id, editingDocument?.rawText, editingDocument?.type, hostDc]);
 
   useEffect(() => {
     if (history.docId === (editingDocument?.id ?? null)) {
@@ -830,13 +832,24 @@ export function App() {
     });
   };
 
+  const applyForm = (doc: EditorDocument, model: StructuredModel) => {
+    if (doc.type === "update" || doc.type === "required" || doc.type === "folder_metadata"
+      || (targetVersion === "5.0" && doc.type === "config")) {
+      return serializeStructuredDocumentWithPreservedRaw(doc.rawText, model, schemas[doc.type], { applyImplicitDefaultLocale: true });
+    }
+    return backend.serializeForSave(doc.type, model);
+  };
+
+  const exportText = (doc: EditorDocument) => {
+    if (hostDc || !doc.structuredEnabled || !doc.structuredModel) return doc.rawText;
+    return applyForm(doc, doc.structuredModel);
+  };
+
   const updateStructured = async (model: StructuredModel) => {
     if (!editingDocument) {
       return;
     }
-    const nextRaw = (editingDocument.type === "update" || editingDocument.type === "required" || editingDocument.type === "folder_metadata")
-      ? serializeStructuredDocumentWithPreservedRaw(editingDocument.rawText, model, schemas[editingDocument.type], { applyImplicitDefaultLocale: true })
-      : await backend.serializeForSave(editingDocument.type, model);
+    const nextRaw = await applyForm(editingDocument, model);
     preserveStructuredDraftRef.current = editingDocument.id;
     const naming = deriveDocumentNaming(editingDocument, model, targetVersion);
     commitDocumentEdit({
@@ -868,11 +881,7 @@ export function App() {
       return;
     }
     try {
-      const textToSave = editingDocument.structuredEnabled && editingDocument.structuredModel
-        ? (editingDocument.type === "update" || editingDocument.type === "required" || editingDocument.type === "folder_metadata")
-          ? serializeStructuredDocumentWithPreservedRaw(editingDocument.rawText, editingDocument.structuredModel, schemas[editingDocument.type], { applyImplicitDefaultLocale: true })
-          : await backend.serializeForSave(editingDocument.type, editingDocument.structuredModel)
-        : editingDocument.rawText;
+      const textToSave = await exportText(editingDocument);
       if (editingDocument.structuredEnabled && editingDocument.structuredModel) {
         preserveStructuredDraftRef.current = editingDocument.id;
       }
@@ -927,11 +936,7 @@ export function App() {
     try {
       const zip = new JSZip();
       for (const doc of documents) {
-        const textToSave = doc.structuredEnabled && doc.structuredModel
-          ? (doc.type === "update" || doc.type === "required" || doc.type === "folder_metadata")
-            ? serializeStructuredDocumentWithPreservedRaw(doc.rawText, doc.structuredModel, schemas[doc.type], { applyImplicitDefaultLocale: true })
-            : await backend.serializeForSave(doc.type, doc.structuredModel)
-          : doc.rawText;
+        const textToSave = await exportText(doc);
         zip.file(effectiveDocumentName(doc), textToSave);
       }
       const data = await zip.generateAsync({ type: "uint8array" });

@@ -1,97 +1,50 @@
-# DLC Desktop Manager
-
 [English](README.md)
 
-基于 **Kotlin**、**Compose Desktop** 与 **Nucleus WebView**（系统 WebView2 / WKWebView / WebKit2GTK）构建的独立桌面端 DLC 管理器。原生文件对话框通过操作系统内置子进程实现（macOS 使用 `osascript` AppleScriptObjC、Windows 使用 PowerShell、Linux 使用 `zenity`/`kdialog`），不再依赖 FileKit 或 JNA。该模块将外部管理器从 Java + JavaFX 迁移至地道 Kotlin 写法，通过复用操作系统内置 Web 引擎、移除桌面端反射/JNA 以及移除内置字体（改用系统原生字体）来尽可能减小分发体积。
+# DLC Desktop Manager
 
-## 功能
+在游戏外管理 Minecraft 整合包。选好实例，就能调整可选内容、套用预设、下载缺失资源，也可以连接服务器，管理远程内容。
 
-- **本地工作区**（5 个标签页）：浏览、搜索、分组、启用/禁用本地 DLC，下载缺失的远程内容，应用预设，管理 DLC 整合包，检查/应用/回滚更新，查看公告以及编辑实例配置。支持拖拽目录打开实例。
-- **远程 / 服务端工作区**（8 个标签页）：连接 DLC Manager 服务端，管理远程 DLC、下载、预设、DLC 整合包、更新、远程文件（搜索、多选、上传/下载/删除）以及支持回滚的双向配置/文件同步。支持查看服务端公告与编辑服务端配置。
-- **整合包作者工具**：通过 Nucleus WebView 在系统 WebView 中内嵌 DC Editor，由仅绑定 `127.0.0.1:0` 的回环 HTTP 服务（`DcEditorHostServer`）提供，受随机 256 位 `X-Dlc-Host-Token` 与严格 `Host` 头校验保护。支持原生文件打开/保存/压缩包导出、语言同步以及内置/回退模组查询。
-- **界面语言**：支持简体中文与英文，并与内嵌编辑器及服务端连接同步。
+## 开始使用
 
-## 从源码运行
+1. 下载适合当前系统和处理器的版本。原生版可直接运行。轻量版需要与应用架构匹配的 JRE 17 或更高版本。
+2. 在左侧打开 **整合包库**，点击 **添加实例**。选择游戏目录可添加一个整合包，选择启动器实例文件夹可批量导入。也可以直接拖入文件夹，或粘贴完整路径并点击 **导入**。
+3. 选中整合包，点击 **管理 DLC**。浏览分类、搜索内容或选择预设，检查前置与冲突提示后应用更改。
+4. 需要切换实例时，在左侧选择另一个整合包。从库中移除记录不会删除游戏文件。
 
-环境要求：**JDK 17 LTS**（最低支持版本，因 Nucleus 3.0.9、`dclanguage:0.2.0` 与 `dlc_fileops_helper` 均编译为 Java 17 字节码；打包优先选择标准 OpenJDK，如 Eclipse Temurin 或 Azul Zulu，并自动避开 GraalVM，也可通过 `-PdesktopJavaHome` 或环境变量 `DLC_DESKTOP_JAVA_HOME` 手动指定），**Node.js 22+**（首次构建前需在 `tools/dc-editor` 目录执行 `npm ci`）。
+批量导入后，整合包库会显示识别数和新增数。已在库中的整合包会计入识别数，但不会重复添加。当前实例仍可用时会保持选中，否则会选中本次识别到的第一个实例。
 
-```sh
-./gradlew --project-dir tools/dlc-desktop-manager run
+如果管理器由游戏或启动器打开，可以将当前游戏目录设为工作目录，或传入 `--gameDir "游戏目录"`。管理器会选中该实例，并尝试将同一启动器目录下的其他实例加入库中。
+
+支持识别 XMCL、Prism Launcher、MultiMC、Modrinth App、CurseForge 和 PCL 等启动器的常见实例信息。名称、图标和游戏版本取决于实例中提供的文件。
+
+## 在一个窗口中管理内容
+
+使用启动器样式时，点击工作区左上角的箭头即可返回首页。没有背景图时，首页会放大 **实例概览**。点击各项数字可直接进入 DLC、预设、拓展包或更新页面。
+
+- **本地内容**：启用或停用可选内容、下载资源、管理拓展包，查看公告、检查更新和回滚。
+- **远程管理**：连接已配置的 DLC Manager 服务器，管理文件、下载、预设和更新，按需同步内容。
+- **外观**：用右上角的切换按钮在整合包首页和经典管理器之间切换。两种布局分别记住明暗模式，整合包首页还可调整主题样式和背景。
+- **更多操作**：打开当前实例的配置、模组文件夹、下载、公告或诊断。实际入口可由整合包作者调整。
+- **作者工具**：在经典管理器首页打开 DC 编辑器，或在管理器设置中启用左上角的图标入口。
+- **下载代理**：在管理器设置中选择关闭、系统默认或自定义。自定义支持 HTTP 和 SOCKS5，填写地址和端口后保存。
+- **插件**：在整合包库中点击实例旁的 **插件**，查看整合包提供的功能，并按需启用或停用。
+
+在 macOS 上，直接打开应用即可。使用磁盘映像安装时，将 **DLC Manager** 拖到“应用程序”文件夹。Windows 轻量版可直接运行 EXE 文件。
+
+作者工具和交互页面使用系统网页组件：Windows 使用 WebView2，macOS 使用 WebKit，Linux 使用 WebKitGTK。
+
+## 给整合包作者
+
+在游戏目录的 `config/dlc_manager/config.dc` 中填写整合包主页和可选背景图。图片路径相对于游戏目录。未提供有效的 HTTP 或 HTTPS 链接时，首页隐藏百科按钮。
+
+```dc
+[modpack]
+modpackUrl = "https://example.org/guide"
+
+[ui]
+backgroundImage = "config/dlc_manager/desktop/cover.webp"
 ```
 
-在 macOS 上，构建脚本会自动附加 Nucleus Tao 所需的 `-XstartOnFirstThread` 参数。
-
-项目已提供共享 IntelliJ IDEA 运行配置：`.run/DesktopDev/`（`Desktop Manager Run`、`Desktop Manager Run Release`、`Desktop Manager Build`、`Desktop Manager Test`）与 `.run/DesktopDist/`（`Desktop Manager App Release`、`Desktop Manager Run App Release`、`Desktop Manager Installer Release`）。
-
-## 构建分发包与安装包
-
-生成不打包安装器的本地应用目录（使用 `createReleaseDistributable` 可启用 ProGuard 裁剪与优化，规则位于 `proguard-rules.pro`，默认关闭混淆）：
-
-```sh
-./gradlew --project-dir tools/dlc-desktop-manager createDistributable
-./gradlew --project-dir tools/dlc-desktop-manager createReleaseDistributable
-```
-
-使用 Compose Desktop 的 `jpackage` 集成构建当前系统对应的安装包（使用 `packageRelease*` 任务构建经 ProGuard 裁剪的发布版安装包）：
-
-```sh
-./gradlew --project-dir tools/dlc-desktop-manager packageDmg          # macOS DMG
-./gradlew --project-dir tools/dlc-desktop-manager packageReleaseDmg   # macOS DMG（ProGuard）
-./gradlew --project-dir tools/dlc-desktop-manager packageReleasePkg   # macOS PKG（ProGuard）
-./gradlew --project-dir tools/dlc-desktop-manager packageReleaseExe   # Windows EXE（ProGuard）
-./gradlew --project-dir tools/dlc-desktop-manager packageReleaseMsi   # Windows MSI（ProGuard）
-./gradlew --project-dir tools/dlc-desktop-manager packageReleaseDeb   # Linux DEB（ProGuard）
-./gradlew --project-dir tools/dlc-desktop-manager packageReleaseRpm   # Linux RPM（ProGuard）
-```
-
-产物输出在 `build/dlc-desktop-manager/compose/binaries/main/`（ProGuard 发布版位于 `main-release/`）下。
-
-### 各平台运行时依赖
-
-- **macOS**：使用系统 `WKWebView`（无需额外安装运行时）。注意 Nucleus Tao 需要 `-XstartOnFirstThread` 且不初始化 AWT/Swing UI。
-- **Windows**：使用系统 **Microsoft Edge WebView2 Runtime**（Windows 11 及较新 Windows 10 已预装）。
-- **Linux**：需要宿主系统安装 WebKit2GTK 与 GTK 3（Debian/Ubuntu：`libwebkit2gtk-4.1-0` 或 `libwebkit2gtk-4.0-37`，以及 `libgtk-3-0`）。
-
-### 最小化体积策略
-
-- 编译与打包使用标准 **OpenJDK 17 LTS**（优先选择 Temurin 或 Azul Zulu 而非 GraalVM，避免打入 `libjvmcicompiler`），并启用 `jlink` ZIP 压缩（JDK 17 使用 `--compress=2`，JDK 21+ 使用 `--compress=zip-9`）及 JRE 字体裁剪。
-- 内置 `jlink` 运行时仅包含 `java.base`、`java.desktop`、`java.datatransfer`、`java.logging`、`java.net.http`、`java.prefs`、`jdk.httpserver`、`jdk.crypto.ec` 和 `jdk.unsupported`。
-- 排除了未使用的 Material 2（`org.jetbrains.compose.material:material`）与未使用的 `nucleus.spellcheck`，在非 Windows 平台排除 `nucleus.angle-natives`，在非 macOS 平台排除 `nucleus.menu-macos` / `nucleus.sf-symbols`，彻底移除了 FileKit 与 JNA（改用操作系统子进程原生文件对话框），并在打包时通过 `stripNonTargetNatives` 自动剔除 Nucleus JAR 中非目标系统/架构的原生库。
-- 桌面端代码不再使用 `Gson()` 反射，改用无反射的 `kotlinx.serialization.json` 编解码；发布版打包（`createReleaseDistributable` / `packageRelease*`）通过 [`proguard-rules.pro`](proguard-rules.pro) 开启 ProGuard 字节码裁剪与优化（关闭混淆以保留清晰堆栈），仅保留 Nucleus JNI/ServiceLoader、协程、`kotlinx.serialization` 与共享 `sync` 模型入口。
-- 桌面端资源不再内置 TTF 字体（`NotoSansSC-Regular.ttf`、`NotoSansSC-SemiBold.ttf` 与 `JetbrainsMono-Regular.ttf`），并从内嵌的 `author-tools/dc-editor` 资源副本中排除（减少约 20 MB 原始体积 / 约 12 MB 安装包体积）；Compose Desktop 界面使用 `FontFamily.Default` / `FontFamily.Monospace`，内嵌 DC Editor 通过 CSS 回退至操作系统原生字体。
-
-## 内嵌编辑器模组查询
-
-作者工具的模组查询优先使用共享的 Modrinth 与 CurseForge 客户端。构建时 `generateModLookup` 会读取本目录下被 Git 忽略的 `mod-lookup.properties`（参考 [mod-lookup.properties.example](mod-lookup.properties.example)）；若不存在则回退到 `../dlc-javafx-manager/mod-lookup.properties` 或环境变量。
-
-`MOD_INDEX_URL` 用于配置外部中文词典，`MOD_SEARCH_API_BASE` 用于配置回退搜索接口（仅允许 `HTTPS`，或 `localhost`/`127.0.0.1`/`[::1]` 上的 `HTTP`）。`MOD_SEARCH_AUTH_MODE` 支持 `x-api-key`、`bearer`、`custom-header` 和 `query`。全部六项配置会通过 AES-256-GCM 加密写入生成的 Kotlin 文件（`ModLookupData.kt`），不会以明文形式打包。
-
-## macOS 签名与公证
-
-使用 [`packaging/macos/release.py`](packaging/macos/release.py) 对 JAR 中内嵌的原生动态库（Skiko / Nucleus 的 `.dylib`/`.jnilib`，`--module-path` 为可选参数）进行签名，并对 macOS `.dmg` 或 `.pkg` 执行公证与票据装订：
-
-```sh
-python3 tools/dlc-desktop-manager/packaging/macos/release.py package \
-  --identity "Your Name (TEAMID)" \
-  --work-dir build/dlc-desktop-manager/signing \
-  -- jpackage ... --input <app-dir> --mac-sign
-
-python3 tools/dlc-desktop-manager/packaging/macos/release.py notarize \
-  --profile <notarytool-profile> \
-  --output-dir output/notarized \
-  --log-dir build/dlc-desktop-manager/notarization \
-  <artifact.dmg>
-```
-
-## 验证
-
-```sh
-./gradlew --project-dir tools/dlc-desktop-manager check test --console=plain
-./gradlew desktopManagerTest --console=plain
-```
-
-GUI 渲染、原生文件对话框、拖拽与实时 WebView 交互需要在目标操作系统上进行手动验收测试。
+想让玩家一打开就看到入门手册，或把主按钮改为“选择预设”？将 [示例目录](examples/desktop) 复制到游戏目录的 `config/dlc_manager/`，再修改 [扩展配置](examples/desktop/extension.dc) 和页面资源。参见[首页自定义指南](examples/README.zh.md)。
 
 [返回 DLC Manager](../../README.zh.md)
-
-本软件的使用、修改和再分发受 [PolyForm Shield License 1.0.0](../../LICENSE) 约束。

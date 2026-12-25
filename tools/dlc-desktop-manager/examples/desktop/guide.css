@@ -1,0 +1,8 @@
+body { margin: 0; background: #102823; color: #fff8da; font: 18px/1.6 system-ui, sans-serif; }
+main { max-width: 40rem; padding: clamp(1rem, 7vh, 4rem) 7vw; margin: auto; }
+#chapter { color: #9fdcc6; font-size: .8rem; letter-spacing: .2em; }
+h1 { font: bold clamp(2.2rem, 6vw, 3.6rem)/1.1 Georgia, serif; }
+#tip { min-height: 4.8em; }
+button { border: 0; border-radius: 2rem; padding: .65rem 1.4rem; background: #fff8da; color: #102823; font: inherit; cursor: pointer; }
+button:hover { background: #9fdcc6; }
+button:focus-visible { outline: 3px solid #9fdcc6; outline-offset: 5px; }

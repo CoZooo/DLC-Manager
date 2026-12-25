@@ -16,7 +16,6 @@ import com.mojang.blaze3d.platform.NativeImage
 import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.screens.Screen
 import net.minecraft.network.chat.Component
-import java.io.ByteArrayInputStream
 import java.nio.file.Path
 import java.util.Base64
 
@@ -327,7 +326,7 @@ class DlcServerPackManagerScreen(
         var image: NativeImage? = null
         return try {
             val bytes = Base64.getDecoder().decode(base64)
-            ByteArrayInputStream(bytes).use { input ->
+            bytes.inputStream().use { input ->
                 image = NativeImage.read(input)
             }
             val loaded = image ?: return null

@@ -1,5 +1,6 @@
 package com.cozooo.dlc_manager.client.sync
 
+import com.cozooo.dclanguage.DcDocuments
 import com.cozooo.dclanguage.DcObject
 import com.cozooo.dclanguage.DcString
 import com.cozooo.dlc_manager.sync.DlcSyncFailure
@@ -11,10 +12,10 @@ import com.cozooo.dlc_manager.client.required.*
 import com.cozooo.dlc_manager.client.update.DlcUpdateJournal
 import com.cozooo.dlc_manager.sync.DlcSyncArchive
 import com.google.gson.JsonObject
-import java.nio.file.Files
+import java.nio.file.FileVisitResult.CONTINUE
 import java.nio.file.Path
-import kotlin.io.path.*
 import java.util.function.BooleanSupplier
+import kotlin.io.path.*
 
 class DlcSyncAdapter @JvmOverloads constructor(private val quiesce: Quiesce = Quiesce {}) : Adapter {
     private val configuredRoots = DlcConfig.getDlcRoots().map { it.toAbsolutePath().normalize() }
@@ -99,17 +100,24 @@ class DlcSyncAdapter @JvmOverloads constructor(private val quiesce: Quiesce = Qu
         val name = path.name
         return DlcDcFormatUtil.isDcName(name) && !name.equals("notice.dc", true) && !name.equals("_metadata.dc", true)
     }
+    @OptIn(ExperimentalPathApi::class)
     private fun validateConfigurations(root: Path, category: String, depth: Int) {
         val directory = root.resolve(category)
         if (!directory.exists()) return
         resolve(id(root, directory))
         val redirect = root.resolve("remote/redirect")
-        Files.walk(directory, depth).use { paths ->
-            for (path in paths.iterator()) {
+        directory.visitFileTree(maxDepth = depth) {
+            onPreVisitDirectory { _, _ ->
                 checkComparison()
-                if (path.startsWith(redirect) || !synchronizable(path) || !path.isRegularFile()) continue
-                resolve(id(root, path))
-                com.cozooo.dclanguage.DcDocuments.read(path)
+                CONTINUE
+            }
+            onVisitFile { path, _ ->
+                checkComparison()
+                if (!path.startsWith(redirect) && synchronizable(path) && path.isRegularFile()) {
+                    resolve(id(root, path))
+                    DcDocuments.read(path)
+                }
+                CONTINUE
             }
         }
     }
@@ -262,7 +270,7 @@ class DlcSyncAdapter @JvmOverloads constructor(private val quiesce: Quiesce = Qu
     private fun restore(directory: Path, committed: Boolean) {
         if (!directory.isDirectory()) return
         var restored = false
-        for (path in directory.walk().filter { it.name == "sync.dc" }.sortedDescending().toList()) {
+        for (path in directory.walk().filter { it.name == "sync.dc" }.sortedDescending()) {
             val data = DlcDcConfigIO.read(path, DlcDcConfigIO.Layout.GENERIC) ?: throw DlcSyncFailure("invalid_recovery", "$path")
             val status = DlcDcConfigIO.getStringIgnoreCase(data, "status")
             if (status != "pending" && !(committed && status == "committed")) continue

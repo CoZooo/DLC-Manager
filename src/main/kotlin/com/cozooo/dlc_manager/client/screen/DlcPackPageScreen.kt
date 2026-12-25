@@ -3,7 +3,6 @@ package com.cozooo.dlc_manager.client.screen
 import com.sighs.apricityui.init.Element
 import net.minecraft.client.gui.screens.Screen
 import net.minecraft.network.chat.Component
-import java.util.Locale
 
 abstract class DlcPackPageScreen(page: DlcUiPage, parent: Screen?, title: Component) : DlcPageScreen(page, parent, title) {
     protected constructor(parent: Screen?, title: Component) : this(DlcUiPage.PAGE, parent, title)
@@ -27,7 +26,7 @@ abstract class DlcPackPageScreen(page: DlcUiPage, parent: Screen?, title: Compon
             action(order, "▲") { if (canEditPacks()) adapter.move(index, -1) }.setEnabled(canEditPacks() && index > 0)
             action(order, "▼") { if (canEditPacks()) adapter.move(index, 1) }.setEnabled(canEditPacks() && index + 1 < groups.size)
             pack.icon?.let { node(line, "texture", "pack-icon").setAttribute("src", it) }
-                ?: text(line, pack.name.string.take(1).ifBlank { "P" }.uppercase(Locale.ROOT), "pack-icon pack-icon-placeholder")
+                ?: text(line, pack.name.string.take(1).ifBlank { "P" }.uppercase(), "pack-icon pack-icon-placeholder")
             val copy = node(line, "div", "row-copy")
             rich(node(copy, "div", "row-title"), pack.name)
             text(copy, pack.authors.joinToString(", "), "row-description")

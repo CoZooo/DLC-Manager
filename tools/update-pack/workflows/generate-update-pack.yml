@@ -201,6 +201,12 @@ jobs:
           git lfs install --local
           git lfs fetch origin "$TO_REF" --include="$include_list"
 
+      - name: Set up JDK for the DC reader
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
       - name: Generate update package
         id: generate
         run: |

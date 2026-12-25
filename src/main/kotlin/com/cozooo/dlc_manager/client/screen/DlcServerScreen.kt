@@ -26,8 +26,6 @@ import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.screens.PauseScreen
 import net.minecraft.client.gui.screens.Screen
 import net.minecraft.network.chat.Component
-import java.util.EnumMap
-import java.util.Locale
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
@@ -46,14 +44,14 @@ class DlcServerScreen(
 
     private val rows: MutableList<DlcServerListRow> = ArrayList()
     private val items: MutableList<DlcServerItem> = ArrayList()
-    private val itemsByIdentifier: MutableMap<String, DlcServerItem> = LinkedHashMap()
+    private val itemsByIdentifier = linkedMapOf<String, DlcServerItem>()
     private val baseline: MutableMap<String?, Boolean> = HashMap()
     private var serverBaseVersion = ""
     private var serverDlcVersion = ""
-    private val presetSnapshot: MutableSet<String> = LinkedHashSet()
+    private val presetSnapshot = linkedSetOf<String>()
     private var presetSnapshotCaptured = false
-    private val presetAppliedIdentifiers: MutableSet<String> = LinkedHashSet()
-    private val presetStatusById: MutableMap<String, DlcPresetStatus> = LinkedHashMap()
+    private val presetAppliedIdentifiers = linkedSetOf<String>()
+    private val presetStatusById = linkedMapOf<String, DlcPresetStatus>()
     private var savedScrollOffset = 0.0
     private var savedScrollFilter: DlcType? = null
     private var restoreScrollPending = false
@@ -108,15 +106,9 @@ class DlcServerScreen(
 
     private fun rebuildRows() {
         rows.clear()
-        val grouped: MutableMap<DlcType, MutableList<DlcServerItem>> = EnumMap(DlcType::class.java)
-        for (item in items) {
-            val type = mapType(item.type) ?: DlcType.UNKNOWN
-            if (!isServerTypeVisible(type)) {
-                continue
-            }
-            grouped.computeIfAbsent(type) { ArrayList() }.add(item)
-        }
-        if (activeFilter == null) {
+        val filter = activeFilter
+        val grouped = items.groupBy { mapType(it.type) ?: DlcType.UNKNOWN }
+        if (filter == null) {
             for (type in DlcType.values()) {
                 if (!isServerTypeVisible(type)) {
                     continue
@@ -128,11 +120,8 @@ class DlcServerScreen(
                 rows.add(DlcServerListRow.GroupHeader(type))
                 addGroupedRows(group)
             }
-        } else {
-            val group = grouped[activeFilter]
-            if (!group.isNullOrEmpty()) {
-                addGroupedRows(group)
-            }
+        } else if (isServerTypeVisible(filter)) {
+            grouped[filter]?.let(::addGroupedRows)
         }
     }
 
@@ -428,9 +417,9 @@ class DlcServerScreen(
 
     private fun collectDependencyNamesRecursive(item: DlcServerItem?): List<String> {
         val deps = item?.dependencies ?: return emptyList()
-        val result: LinkedHashSet<String> = LinkedHashSet()
+        val result = linkedSetOf<String>()
         val queue = ArrayDeque(deps)
-        while (!queue.isEmpty()) {
+        while (queue.isNotEmpty()) {
             val id = queue.removeFirst()
             if (id.isNullOrBlank()) {
                 continue
@@ -451,7 +440,7 @@ class DlcServerScreen(
         if (deps.isNullOrEmpty()) {
             return emptySet()
         }
-        val missing: MutableSet<String> = LinkedHashSet()
+        val missing = linkedSetOf<String>()
         for (depId in deps) {
             if (depId.isNullOrBlank()) continue
             if (resolveDependencyItem(depId) == null) {
@@ -466,10 +455,10 @@ class DlcServerScreen(
         if (item?.dependencies == null) {
             return check
         }
-        val visited: MutableSet<String> = LinkedHashSet()
+        val visited = linkedSetOf<String>()
         val queue = ArrayDeque<DlcServerItem>()
-        queue.add(item)
-        while (!queue.isEmpty()) {
+        queue.addLast(item)
+        while (queue.isNotEmpty()) {
             val current = queue.removeFirst()
             val identifier = current.identifier
             if (identifier.isNullOrBlank()) {
@@ -497,7 +486,7 @@ class DlcServerScreen(
                     }
                 }
                 if (dep != null) {
-                    queue.add(dep)
+                    queue.addLast(dep)
                 }
             }
         }
@@ -509,11 +498,11 @@ class DlcServerScreen(
         if (item == null) {
             return check
         }
-        val plannedIds: MutableSet<String> = LinkedHashSet()
-        val visited: MutableSet<String> = LinkedHashSet()
+        val plannedIds = linkedSetOf<String>()
+        val visited = linkedSetOf<String>()
         val queue = ArrayDeque<DlcServerItem>()
-        queue.add(item)
-        while (!queue.isEmpty()) {
+        queue.addLast(item)
+        while (queue.isNotEmpty()) {
             val current = queue.removeFirst()
             val identifier = current.identifier
             if (identifier.isNullOrBlank()) {
@@ -529,7 +518,7 @@ class DlcServerScreen(
                 if (depId.isNullOrBlank()) continue
                 val dep = resolveDependencyItem(depId)
                 if (dep != null) {
-                    queue.add(dep)
+                    queue.addLast(dep)
                 }
             }
         }
@@ -675,14 +664,14 @@ class DlcServerScreen(
                 byId[id] = presetEntry
             }
         }
-        val desiredEnable: MutableSet<String> = LinkedHashSet()
+        val desiredEnable = linkedSetOf<String>()
         val desiredDisable = mutableSetOf<String>()
-        val enableCache: MutableMap<String, Set<String>> = LinkedHashMap()
-        val conflictCache: MutableMap<String, Set<String>> = LinkedHashMap()
+        val enableCache = linkedMapOf<String, Set<String>>()
+        val conflictCache = linkedMapOf<String, Set<String>>()
         for (id in enabledPresets) {
             val preset = byId[id] ?: continue
             val partial = preset.status == DlcPresetStatus.PART
-            for (enable in resolvePresetEnableIdentifiers(preset.id, byId, enableCache, LinkedHashSet())) {
+            for (enable in resolvePresetEnableIdentifiers(preset.id, byId, enableCache, linkedSetOf())) {
                 val key = normalizeIdentifier(enable)
                 if (key.isBlank()) continue
                 if (partial) {
@@ -694,7 +683,7 @@ class DlcServerScreen(
                     desiredEnable.add(key)
                 }
             }
-            for (conflict in resolvePresetConflictIdentifiers(preset.id, byId, enableCache, conflictCache, LinkedHashSet(), LinkedHashSet())) {
+            for (conflict in resolvePresetConflictIdentifiers(preset.id, byId, enableCache, conflictCache, linkedSetOf(), linkedSetOf())) {
                 val key = normalizeIdentifier(conflict)
                 if (key.isNotBlank()) {
                     desiredDisable.add(key)
@@ -704,11 +693,8 @@ class DlcServerScreen(
         desiredDisable.addAll(collectInfoConflicts(desiredEnable))
         desiredDisable += dependencies.expand(desiredDisable.filter { it in itemsByIdentifier })
         desiredEnable.removeAll(desiredDisable)
-        val desiredAll: MutableSet<String> = LinkedHashSet(desiredEnable)
-        desiredAll.addAll(desiredDisable)
-
-        val toDisable: MutableSet<String> = LinkedHashSet(presetAppliedIdentifiers)
-        toDisable.removeAll(desiredAll)
+        val desiredAll = desiredEnable + desiredDisable
+        val toDisable = presetAppliedIdentifiers - desiredAll
         for (identifier in desiredEnable) {
             getItemByIdentifier(identifier)?.enabled = true
         }
@@ -726,7 +712,7 @@ class DlcServerScreen(
     }
 
     private fun collectInfoConflicts(enabledIdentifiers: Set<String>?): MutableSet<String> {
-        val result: MutableSet<String> = LinkedHashSet()
+        val result = linkedSetOf<String>()
         if (enabledIdentifiers.isNullOrEmpty()) {
             return result
         }
@@ -758,7 +744,7 @@ class DlcServerScreen(
             return DlcPresetStatus.OFF
         }
         updatePresetStatusFromItems()
-        return presetStatusById.getOrDefault(presetId, DlcPresetStatus.OFF)
+        return presetStatusById[presetId] ?: DlcPresetStatus.OFF
     }
 
     private fun updatePresetStatusFromItems(): MutableMap<String, DlcPresetStatus> {
@@ -768,20 +754,20 @@ class DlcServerScreen(
         }
         val entries = DlcPresetRuntimeState.getPresets()
         val enabledPresets = DlcPresetRuntimeState.getEnabledPresetIds()
-        val byId: MutableMap<String, DlcPresetEntry> = LinkedHashMap()
+        val byId = linkedMapOf<String, DlcPresetEntry>()
         for (entry in entries) {
             val id = entry.id
             if (!id.isNullOrBlank()) {
                 byId[id] = entry
             }
         }
-        val enableCache: MutableMap<String, Set<String>> = LinkedHashMap()
+        val enableCache = linkedMapOf<String, Set<String>>()
         for (entry in entries) {
             val status = if (!enabledPresets.contains(entry.id)) {
                 DlcPresetStatus.OFF
             } else {
                 var allEnabled = true
-                for (identifier in resolvePresetEnableIdentifiers(entry.id, byId, enableCache, LinkedHashSet())) {
+                for (identifier in resolvePresetEnableIdentifiers(entry.id, byId, enableCache, linkedSetOf())) {
                     if (identifier.isBlank()) continue
                     val item = resolveDependencyItem(identifier)
                     if (item == null || !item.enabled) {
@@ -813,7 +799,7 @@ class DlcServerScreen(
             stack.remove(presetId)
             return emptySet()
         }
-        val result: MutableSet<String> = LinkedHashSet()
+        val result = linkedSetOf<String>()
         for (token in preset.enable) {
             val value = token.trim()
             if (value.isBlank()) continue
@@ -846,7 +832,7 @@ class DlcServerScreen(
             stack.remove(presetId)
             return emptySet()
         }
-        val result: MutableSet<String> = LinkedHashSet()
+        val result = linkedSetOf<String>()
         for (token in preset.conflicts) {
             val value = token.trim()
             if (value.isBlank()) continue
@@ -963,14 +949,8 @@ class DlcServerScreen(
         rememberListScroll()
     }
 
-    private fun groupByRelativeFolder(items: List<DlcServerItem>): Map<String, List<DlcServerItem>> {
-        val grouped: MutableMap<String, MutableList<DlcServerItem>> = java.util.TreeMap()
-        for (item in items) {
-            val label = if (item.path.isNullOrBlank()) "__root__" else item.path
-            grouped.computeIfAbsent(label) { ArrayList() }.add(item)
-        }
-        return grouped
-    }
+    private fun groupByRelativeFolder(items: List<DlcServerItem>): Map<String, List<DlcServerItem>> =
+        items.groupByTo(sortedMapOf<String, MutableList<DlcServerItem>>()) { it.path?.takeIf(String::isNotBlank) ?: "__root__" }
 
     private fun resolvePathLabel(raw: String): String {
         if (raw == "__root__") {
@@ -1004,12 +984,12 @@ class DlcServerScreen(
 
         private fun normalizeIdentifier(identifier: String?): String {
             if (identifier == null) return ""
-            return identifier.trim().lowercase(Locale.ROOT)
+            return identifier.trim().lowercase()
         }
 
         private fun mapType(type: String?): DlcType? {
             if (type == null) return null
-            val lower = type.lowercase(Locale.ROOT)
+            val lower = type.lowercase()
             if (lower.contains("datapack") || lower == "data_pack" || lower == "data") return DlcType.DATA_PACK
             if (lower.contains("resourcepack") || lower == "resource_pack" || lower == "resource") return DlcType.RESOURCE_PACK
             if (lower.contains("tacz")) return DlcType.TACZ_PACK

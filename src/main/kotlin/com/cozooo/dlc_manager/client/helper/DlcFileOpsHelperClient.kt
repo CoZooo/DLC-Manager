@@ -5,7 +5,6 @@ import com.cozooo.dlc_fileops_helper.api.FileOpsHelperApi
 import com.cozooo.dlc_manager.core.DlcPaths
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.nio.file.Path
-import java.util.Locale
 
 object DlcFileOpsHelperClient {
     private data class InitState(
@@ -230,7 +229,7 @@ object DlcFileOpsHelperClient {
     }
 
     private fun isWindows(): Boolean {
-        return System.getProperty("os.name", "").lowercase(Locale.ROOT).contains("win")
+        return System.getProperty("os.name", "").lowercase().contains("win")
     }
 
     private fun safeTrim(value: String?): String {
@@ -241,12 +240,12 @@ object DlcFileOpsHelperClient {
         if (operationsRaw !is Iterable<*>) {
             return false
         }
-        val normalizedType = safeTrim(requiredType).lowercase(Locale.ROOT)
+        val normalizedType = safeTrim(requiredType).lowercase()
         for (entry in operationsRaw) {
             if (entry !is Map<*, *>) {
                 continue
             }
-            val type = safeTrim(asString(entry["type"])).lowercase(Locale.ROOT)
+            val type = safeTrim(asString(entry["type"])).lowercase()
             if (normalizedType.isNotBlank() && normalizedType != type) {
                 continue
             }

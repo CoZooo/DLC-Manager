@@ -1,6 +1,7 @@
 package com.cozooo.dlc_manager.ui.components
 
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.painter.Painter
@@ -20,8 +21,8 @@ fun decodeImageBitmap(bytes: ByteArray?): ImageBitmap? {
     }.getOrNull()
 }
 
-fun loadResourcePainter(resourcePath: String): Painter? {
+fun loadResourcePainter(resourcePath: String, filterQuality: FilterQuality = FilterQuality.Low): Painter? {
     val stream = object {}.javaClass.getResourceAsStream(resourcePath) ?: return null
     val bytes = runCatching { stream.use { it.readBytes() } }.getOrNull() ?: return null
-    return decodeImageBitmap(bytes)?.let(::BitmapPainter)
+    return decodeImageBitmap(bytes)?.let { BitmapPainter(it, filterQuality = filterQuality) }
 }

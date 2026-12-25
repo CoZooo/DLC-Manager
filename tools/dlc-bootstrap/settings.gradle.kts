@@ -22,13 +22,6 @@ rootProject.name = "dlc-bootstrap"
 enableFeaturePreview("ENHANCED_GRAPH_ORDERING")
 
 val managerRoot = file("../..").canonicalFile
-val managerStonecutterFile = managerRoot.resolve("stonecutter.gradle.kts")
-val activeNode = Regex("stonecutter\\s+active\\s+\"([^\"]+)\"")
-    .find(managerStonecutterFile.readText())
-    ?.groupValues
-    ?.get(1)
-    ?: error("The main project does not declare an active StoneCutter node")
-
 val bootstrapNodes = managerRoot.resolve("versions")
     .listFiles { file ->
         file.isDirectory &&
@@ -48,8 +41,7 @@ stonecutter {
     shared {
         bootstrapNodes.forEach { (node, minecraft) -> version(node, minecraft) }
 
-        vcsVersion = activeNode.takeIf { bootstrapNodes.any { node -> node.first == it } }
-            ?: bootstrapNodes.first().first
+        vcsVersion = "1.20.1-forge"
     }
 
     create(rootProject)

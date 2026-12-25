@@ -164,7 +164,7 @@ DcDocuments.write(path, document);
 
 ## 与现有 DLC 配置的关系
 
-库保留 `.dc` 的通用结构：`[basic]`、`[download]` 等分类仍是对象，裸条目映射为名称对应的空对象。它不执行 DLC 专属的平铺、下载或安装逻辑。DLC Manager 的 Java/Kotlin 实现、JavaFX 和 Bootstrap 已接入本库。主项目的 `DlcDcFormatUtil` 保留 DLC 字段展开和关系转换；更新配置通过同一解析器读取，再把 `del` 裸条目转成业务列表。`dc-editor` 仍是独立的 TypeScript 实现。
+库保留 `.dc` 的通用结构：`[basic]`、`[download]` 等分类仍是对象，裸条目映射为名称对应的空对象。它不执行 DLC 专属的平铺、下载或安装逻辑。DLC Manager、桌面管理器和 Bootstrap 已接入本库。主项目的 `DlcDcFormatUtil` 保留 DLC 字段展开和关系转换；更新配置通过同一解析器读取，再把 `del` 裸条目转成业务列表。`dc-editor` 仍是独立的 TypeScript 实现。
 
 需要导入旧方言时，`DcDocuments.categoryHeaders(text)` 可提供分类声明的名称分段、字符范围、缩进和方括号／冒号样式。扫描会跳过多行字符串及其他完整值，不构造业务数据树，也不要求尚待迁移的字段已满足唯一性约束；导入器完成转换后再用 `readText` 严格解析。
 
@@ -186,11 +186,11 @@ DcDocuments.write(path, document);
 
 ## 主项目接入
 
-根项目以及 Bootstrap、JavaFX 从 Maven Central 使用 `com.cozooo:dclanguage` 语言库，不使用本地复合构建替换。
+根项目、Bootstrap 和桌面管理器 从 Maven Central 使用 `com.cozooo:dclanguage` 语言库，不使用本地复合构建替换。
 
 - Fabric、Forge、NeoForge 的模组包内嵌本库，开发环境也能解析相同依赖。
 - Bootstrap 的独立早期加载包重定位本库，避免依赖游戏尚未加载的运行库。
-- JavaFX 使用发行 fat jar 的运行时依赖打包本库。
+- 桌面管理器将语言库随应用一起打包。
 - 本库测试在 `tools/dclanguage` 下通过 `./gradlew test` 单独运行；MPS SDK 验证由单独的 MPS 工程执行。
 - MPS 和 LSP 的库开发构建仍可使用本地复合构建，用于开发和验证语言变更。
 

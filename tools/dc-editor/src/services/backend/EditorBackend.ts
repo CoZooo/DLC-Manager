@@ -23,7 +23,7 @@ export interface EditorBackend {
   createNew(type: DocumentType): Promise<OpenDocumentResult>;
   detectType(path: string | undefined, text: string): Promise<DocumentType>;
   parse(type: DocumentType, text: string): Promise<ParsedDocumentResult>;
-  validate(type: DocumentType, text: string, model: StructuredModel | null): Promise<ValidationIssue[]>;
+  validate(type: DocumentType, text: string, model: StructuredModel | null, parsedIssues?: ValidationIssue[]): Promise<ValidationIssue[]>;
   serialize(type: DocumentType, model: StructuredModel): Promise<string>;
   serializeForSave(type: DocumentType, model: StructuredModel): Promise<string>;
   save(request: SaveDocumentRequest): Promise<SaveDocumentResult>;

@@ -23,7 +23,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollbarAdapter
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
@@ -494,8 +493,8 @@ fun ServerSyncTabView(tab: ServerSyncTab) {
                 modifier = Modifier
                     .width(172.dp)
                     .fillMaxHeight()
-                    .background(DlcColors.Panel, RoundedCornerShape(8.dp))
-                    .border(BorderStroke(1.dp, DlcColors.Border), RoundedCornerShape(8.dp))
+                    .background(DlcColors.Panel, DlcColors.shapes.panel)
+                    .border(BorderStroke(1.dp, DlcColors.Border), DlcColors.shapes.panel)
                     .padding(8.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
@@ -511,7 +510,7 @@ fun ServerSyncTabView(tab: ServerSyncTab) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(catBg, RoundedCornerShape(6.dp))
+                            .background(catBg, DlcColors.shapes.inset)
                             .hoverable(catInteraction, enabled = !tab.busy)
                             .clickable(
                                 interactionSource = catInteraction,
@@ -536,8 +535,8 @@ fun ServerSyncTabView(tab: ServerSyncTab) {
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .background(DlcColors.Panel, RoundedCornerShape(8.dp))
-                    .border(BorderStroke(1.dp, DlcColors.Border), RoundedCornerShape(8.dp))
+                    .background(DlcColors.Panel, DlcColors.shapes.panel)
+                    .border(BorderStroke(1.dp, DlcColors.Border), DlcColors.shapes.panel)
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -577,8 +576,8 @@ fun ServerSyncTabView(tab: ServerSyncTab) {
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .background(rowBg, RoundedCornerShape(6.dp))
-                                                .border(BorderStroke(1.dp, DlcColors.Border), RoundedCornerShape(6.dp))
+                                                .background(rowBg, DlcColors.shapes.inset)
+                                                .border(BorderStroke(1.dp, DlcColors.Border), DlcColors.shapes.inset)
                                                 .hoverable(rowInteraction, enabled = !tab.busy)
                                                 .clickable(
                                                     interactionSource = rowInteraction,

@@ -89,6 +89,33 @@ class DlcConfigTest {
     }
 
     @Test
+    void sharedSaveKeepsDesktopFieldsWithoutTreatingUiAsAModpackLink() throws IOException {
+        Path config = tempDir.resolve("config/dlc_manager/config.dc");
+        Files.writeString(config, """
+            [ui]
+            # Artwork for the desktop home
+            backgroundImage = "art/sky.png"
+            modpackUrl = "https://example.org/ignored"
+            [custom]
+            enabled = true
+            source = "A"
+            filename = "B"
+            """);
+        DlcConfig.loadClient();
+        assertEquals("", DlcConfig.getModpackUrl());
+        DlcConfig.setModpackUrl("https://example.org/pack");
+        DlcConfig.saveClient();
+        DlcConfig.loadClient();
+        assertEquals("https://example.org/pack", DlcConfig.getModpackUrl());
+        var saved = DlcDcFormatUtil.readGeneric(config);
+        assertEquals("art/sky.png", saved.getObject("ui").get("backgroundImage").asString());
+        assertTrue(saved.getObject("custom").get("enabled").asBoolean());
+        assertEquals("A", saved.getObject("custom").getString("source"));
+        assertEquals("B", saved.getObject("custom").getString("filename"));
+        assertTrue(Files.readString(config).contains("# Artwork for the desktop home"));
+    }
+
+    @Test
     void legacyUiKeysMigrateToNewKeys() throws IOException {
         Path config = tempDir.resolve("config/dlc_manager/config.dc");
         Files.writeString(config, "[ui]\nShowOnFirstRun = true\nWaitingTime = 7\n");

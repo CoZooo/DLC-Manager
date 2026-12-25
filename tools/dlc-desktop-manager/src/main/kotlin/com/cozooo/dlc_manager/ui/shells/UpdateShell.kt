@@ -23,7 +23,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.rememberScrollbarAdapter
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -34,7 +33,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.cozooo.dlc_manager.client.update.DlcUpdateRowPlanner
@@ -161,8 +159,8 @@ fun <T> UpdateShellView(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .background(DlcColors.Panel, RoundedCornerShape(8.dp))
-                        .border(BorderStroke(1.dp, DlcColors.Border), RoundedCornerShape(8.dp)),
+                        .background(DlcColors.Panel, DlcColors.shapes.panel)
+                        .border(BorderStroke(1.dp, DlcColors.Border), DlcColors.shapes.panel),
                 ) {
                     LazyColumn(
                         state = listState,
@@ -197,8 +195,8 @@ fun <T> UpdateShellView(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .background(DlcColors.Panel, RoundedCornerShape(8.dp))
-                        .border(BorderStroke(1.dp, DlcColors.Border), RoundedCornerShape(8.dp)),
+                        .background(DlcColors.Panel, DlcColors.shapes.panel)
+                        .border(BorderStroke(1.dp, DlcColors.Border), DlcColors.shapes.panel),
                 ) {
                     Box(
                         modifier = Modifier
@@ -266,13 +264,13 @@ private fun UpdateRowCard(
     }
 
     val rowBg = if (hovered) DlcColors.FileRowHover else DlcColors.Panel
-    val rowShape = RoundedCornerShape(6.dp)
+    val rowShape = DlcColors.shapes.inset
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .hoverable(interaction)
             .background(rowBg, rowShape)
-            .border(BorderStroke(1.dp, if (hovered) Color(0xFFD5E2F7) else DlcColors.Border), rowShape)
+            .border(BorderStroke(1.dp, if (hovered) DlcColors.BorderHover else DlcColors.Border), rowShape)
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),

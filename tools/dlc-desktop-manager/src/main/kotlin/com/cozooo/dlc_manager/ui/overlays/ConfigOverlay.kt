@@ -9,6 +9,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,7 +25,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.rememberScrollbarAdapter
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
@@ -72,7 +72,7 @@ fun ConfigOverlay(
     var currentTab by remember(model) { mutableStateOf(ConfigModel.Tab.PATHS) }
     var revision by remember(model) { mutableIntStateOf(0) }
     val modified = remember(revision, model) { model.modified() }
-    val shape = RoundedCornerShape(10.dp)
+    val shape = DlcColors.shapes.dialog
     val swallow = remember { MutableInteractionSource() }
     val scrollState = rememberScrollState()
 
@@ -81,7 +81,7 @@ fun ConfigOverlay(
             .fillMaxWidth()
             .widthIn(min = 760.dp, max = 1040.dp)
             .heightIn(min = 500.dp, max = 700.dp)
-            .border(BorderStroke(1.dp, Color(0x1A0F172A)), shape)
+            .clip(shape)
             .background(DlcColors.Panel, shape)
             .border(BorderStroke(1.dp, DlcColors.BorderStrong), shape)
             .clickable(interactionSource = swallow, indication = null) {},
@@ -89,10 +89,7 @@ fun ConfigOverlay(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(
-                    Brush.verticalGradient(listOf(DlcColors.Panel, DlcColors.PanelMuted)),
-                    RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp),
-                )
+                .background(Brush.verticalGradient(listOf(DlcColors.Panel, DlcColors.PanelMuted)))
                 .padding(horizontal = 22.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
@@ -114,24 +111,21 @@ fun ConfigOverlay(
                     val selected = tab == currentTab
                     val tabInteraction = remember(tab) { MutableInteractionSource() }
                     val tabHovered by tabInteraction.collectIsHoveredAsState()
-                    val tabShape = RoundedCornerShape(6.dp)
+                    val tabFocused by tabInteraction.collectIsFocusedAsState()
+                    val tabShape = DlcColors.shapes.inset
                     val tabBg = when {
                         selected -> DlcColors.AccentSoft
-                        tabHovered -> Color(0xFFEDF4FF)
+                        tabHovered || tabFocused -> DlcColors.RowHover
                         else -> DlcColors.PanelMuted
                     }
-                    val tabTextColor = when {
-                        selected -> DlcColors.Text
-                        tabHovered -> Color(0xFF344054)
-                        else -> DlcColors.TextMuted
-                    }
+                    val tabTextColor = if (selected || tabHovered || tabFocused) DlcColors.Text else DlcColors.TextMuted
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(tabShape)
                             .background(tabBg, tabShape)
                             .border(
-                                BorderStroke(1.dp, if (selected) Color(0xFFBBD3FF) else Color.Transparent),
+                                BorderStroke(1.dp, if (selected) DlcColors.SelectionBorder else Color.Transparent),
                                 tabShape,
                             )
                             .hoverable(tabInteraction)
@@ -248,8 +242,8 @@ private fun ConfigOptionRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(DlcColors.PanelMuted, RoundedCornerShape(8.dp))
-                .border(BorderStroke(1.dp, DlcColors.Border), RoundedCornerShape(8.dp))
+                .background(DlcColors.PanelMuted, DlcColors.shapes.panel)
+                .border(BorderStroke(1.dp, DlcColors.Border), DlcColors.shapes.panel)
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),

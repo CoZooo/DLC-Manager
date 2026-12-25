@@ -64,7 +64,7 @@ Use N/A or Unknown if needed.
 | --- | --- |
 | Minecraft 版本 / Minecraft version | |
 | 加载器及完整版本 / Loader and full version | <!-- Forge / NeoForge / Fabric --> |
-| Java 版本 / Java version | <!-- 若已知 / If known --> |
+| 运行环境版本 / JVM version | <!-- 若已知 / If known --> |
 | 整合包名称、版本或链接 / Modpack name, version, or link | |
 | 相关依赖及版本 / Relevant dependencies and versions | <!-- 例如：ApricityUI、Architectury API、Kotlin 支持库 / For example: ApricityUI, Architectury API, Kotlin support --> |
 | 浏览器或 IDE 及版本 / Browser or IDE and version | <!-- 仅网页编辑器或编辑器插件问题 / For web editor or IDE plugin issues --> |

@@ -1,10 +1,14 @@
 package com.cozooo.dlc_manager.platform
 
+import org.junit.jupiter.api.io.TempDir
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class PlatformDesktopTest {
@@ -49,6 +53,19 @@ class PlatformDesktopTest {
     }
 
     @Test
+    fun folderResultsPreserveUnicodePathsAndDistinguishCancellationFromFailure(@TempDir temp: Path) {
+        val folder = Files.createDirectories(temp.resolve("游戏目录 1/.minecraft"))
+        assertEquals(folder, PlatformDesktop.parseDirectoryOutput("\uFEFF$folder\r\n"))
+        assertEquals(folder, PlatformDesktop.parseDirectoryOutput("$folder/\n"))
+        assertNull(PlatformDesktop.parseDirectoryOutput("\n"))
+        assertFailsWith<IOException> { PlatformDesktop.parseDirectoryOutput("relative/path") }
+        assertFailsWith<IOException> { PlatformDesktop.parseDirectoryOutput("$folder\n$temp") }
+        assertFailsWith<IOException> { PlatformDesktop.parseDirectoryOutput("$temp/missing") }
+        val regular = Files.createFile(temp.resolve("pack.json"))
+        assertFailsWith<IOException> { PlatformDesktop.parseDirectoryOutput(regular.toString()) }
+    }
+
+    @Test
     fun buildPlatformDialogCommandsAndEnv() {
         val dir = Path.of("/tmp/dlc-test").toAbsolutePath().normalize()
         val mac = PlatformDesktop.buildMacDialogCommand(
@@ -62,6 +79,9 @@ class PlatformDesktopTest {
         assertEquals("-e", mac[1])
         assertEquals("--", mac[3])
         assertEquals(listOf("multi", "Open DC", dir.toString(), "pack.dc", "dc", "zip"), mac.drop(4))
+
+        val macFolder = PlatformDesktop.buildMacDialogCommand("dir", "游戏目录", dir, null, emptyList())
+        assertEquals(listOf("游戏目录", dir.toString()), macFolder.drop(4))
 
         val env = PlatformDesktop.buildWindowsDialogEnv(
             mode = "save",
@@ -120,6 +140,11 @@ class PlatformDesktopTest {
     @Test
     fun macDialogScriptCompilesOnMacOs() {
         if (PlatformDesktop.currentOs != DesktopOs.MACOS) return
+        compileScript(PlatformDesktop.macFolderAppleScript)
+        compileScript(PlatformDesktop.macDialogAppleScript)
+    }
+
+    private fun compileScript(script: String) {
         val temp = Files.createTempFile("dlc-dialog-test-", ".scpt")
         try {
             val process = ProcessBuilder(
@@ -127,7 +152,7 @@ class PlatformDesktopTest {
                 "-o",
                 temp.toAbsolutePath().toString(),
                 "-e",
-                PlatformDesktop.macDialogAppleScript,
+                script,
             ).redirectErrorStream(true).start()
             val output = process.inputStream.bufferedReader().use { it.readText() }
             assertEquals(0, process.waitFor(), "osacompile failed: $output")

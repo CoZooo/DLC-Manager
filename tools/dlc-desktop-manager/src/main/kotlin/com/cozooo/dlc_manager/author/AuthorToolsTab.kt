@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -19,52 +18,44 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.unit.dp
 import com.cozooo.dlc_manager.i18n.I18n
-import com.cozooo.dlc_manager.platform.DlcPlatformServices
 import com.cozooo.dlc_manager.theme.DlcColors
 import com.cozooo.dlc_manager.theme.LocalDlcTextStyles
 import dev.nucleusframework.application.NucleusWindow
 import dev.nucleusframework.core.runtime.Platform
 import dev.nucleusframework.webview.web.LoadingState
-import dev.nucleusframework.webview.web.WebContent
 import dev.nucleusframework.webview.web.WebView
-import dev.nucleusframework.webview.web.WebViewFactoryParam
-import dev.nucleusframework.webview.web.WebViewState
-import dev.nucleusframework.webview.web.defaultWebViewFactory
 import dev.nucleusframework.webview.web.rememberWebViewNavigator
 import dev.nucleusframework.webview.web.rememberWebViewState
-import dev.nucleusframework.window.tao.NativeView
-import dev.nucleusframework.window.tao.TaoCursorIcon
+import dev.nucleusframework.window.tao.TaoPointerIcons
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
 
-internal fun mapCssCursorToTaoIcon(cssCursor: String?): Int {
+internal fun cssPointerIcon(cssCursor: String?): PointerIcon {
     val raw = cssCursor?.trim()?.lowercase(Locale.ROOT).orEmpty()
     val keyword = raw.substringAfterLast(',').trim()
     return when (keyword) {
-        "pointer" -> TaoCursorIcon.HAND
-        "text", "vertical-text" -> TaoCursorIcon.TEXT
-        "crosshair" -> TaoCursorIcon.CROSSHAIR
-        "ew-resize", "col-resize", "e-resize", "w-resize" -> TaoCursorIcon.EW_RESIZE
-        "ns-resize", "row-resize", "n-resize", "s-resize" -> TaoCursorIcon.NS_RESIZE
-        "nesw-resize", "ne-resize", "sw-resize" -> TaoCursorIcon.NESW_RESIZE
-        "nwse-resize", "nw-resize", "se-resize" -> TaoCursorIcon.NWSE_RESIZE
-        "move", "all-scroll" -> TaoCursorIcon.MOVE
-        "grab" -> TaoCursorIcon.GRAB
-        "grabbing" -> TaoCursorIcon.GRABBING
-        "not-allowed", "no-drop" -> TaoCursorIcon.NOT_ALLOWED
-        "wait" -> TaoCursorIcon.WAIT
-        "progress" -> TaoCursorIcon.PROGRESS
-        "help" -> TaoCursorIcon.HELP
-        else -> TaoCursorIcon.DEFAULT
+        "pointer" -> PointerIcon.Hand
+        "text", "vertical-text" -> PointerIcon.Text
+        "crosshair" -> PointerIcon.Crosshair
+        "ew-resize", "col-resize", "e-resize", "w-resize" -> TaoPointerIcons.ResizeEastWest
+        "ns-resize", "row-resize", "n-resize", "s-resize" -> TaoPointerIcons.ResizeNorthSouth
+        "move", "all-scroll" -> TaoPointerIcons.Move
+        "grab" -> TaoPointerIcons.Grab
+        "grabbing" -> TaoPointerIcons.Grabbing
+        "not-allowed", "no-drop" -> TaoPointerIcons.NotAllowed
+        "wait" -> TaoPointerIcons.Wait
+        "progress" -> TaoPointerIcons.Progress
+        "help" -> TaoPointerIcons.Help
+        else -> PointerIcon.Default
     }
 }
 
@@ -80,8 +71,8 @@ class AuthorToolsController(
     @Volatile
     internal var editorVisible: Boolean = false
 
-    @Volatile
-    private var lastAppliedCursorIcon: Int = TaoCursorIcon.DEFAULT
+    internal var webCursor by mutableStateOf(PointerIcon.Default)
+        private set
 
     var editorUrl by mutableStateOf<String?>(null)
         private set
@@ -110,24 +101,13 @@ class AuthorToolsController(
 
     internal fun applyWebViewCursor(cssCursor: String) {
         if (Platform.Current != Platform.MacOS || !editorVisible) return
-        val icon = mapCssCursorToTaoIcon(cssCursor)
-        if (icon == lastAppliedCursorIcon) return
         scope.launch(Dispatchers.Main) {
-            if (!editorVisible || icon == lastAppliedCursorIcon) return@launch
-            val handle = windowProvider()?.unsafe?.taoHandle ?: return@launch
-            lastAppliedCursorIcon = icon
-            MacOsWebViewBridge.setCursorIcon(handle, icon)
+            if (editorVisible) webCursor = cssPointerIcon(cssCursor)
         }
     }
 
     internal fun resetWebViewCursor() {
-        if (Platform.Current != Platform.MacOS || lastAppliedCursorIcon == TaoCursorIcon.DEFAULT) return
-        scope.launch(Dispatchers.Main) {
-            if (lastAppliedCursorIcon == TaoCursorIcon.DEFAULT) return@launch
-            val handle = windowProvider()?.unsafe?.taoHandle ?: return@launch
-            lastAppliedCursorIcon = TaoCursorIcon.DEFAULT
-            MacOsWebViewBridge.setCursorIcon(handle, TaoCursorIcon.DEFAULT)
-        }
+        webCursor = PointerIcon.Default
     }
 
     fun setLocale(locale: String) {
@@ -140,7 +120,7 @@ class AuthorToolsController(
     fun shutdown() {
         editorVisible = false
         evalJs = null
-        lastAppliedCursorIcon = TaoCursorIcon.DEFAULT
+        resetWebViewCursor()
         server?.stop()
         server = null
         editorUrl = null
@@ -186,15 +166,15 @@ fun AuthorToolsView(
         ) {
             Column(
                 modifier = Modifier
-                    .background(DlcColors.Panel, RoundedCornerShape(10.dp))
-                    .border(BorderStroke(1.dp, DlcColors.Border), RoundedCornerShape(10.dp))
+                    .background(DlcColors.Panel, DlcColors.shapes.dialog)
+                    .border(BorderStroke(1.dp, DlcColors.Border), DlcColors.shapes.dialog)
                     .padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text("DC Editor", style = LocalDlcTextStyles.current.title)
                 Text(
-                    "DC Editor frontend is not included in this build.",
+                    I18n.tr("dlc_manager.author.unavailable"),
                     style = LocalDlcTextStyles.current.muted,
                 )
             }
@@ -219,47 +199,10 @@ fun AuthorToolsView(
         }
     }
 
-    val webViewModifier = if (hidden) Modifier.size(0.dp) else Modifier.fillMaxSize()
-    if (Platform.Current == Platform.MacOS) {
-        val macWebView = remember(url) {
-            val webState = WebViewState(WebContent.Url(url)).apply {
-                webSettings.isJavaScriptEnabled = true
-                webSettings.backgroundColor = DlcColors.Bg
-            }
-            defaultWebViewFactory(WebViewFactoryParam(state = webState))
-        }
-        LaunchedEffect(macWebView, url) {
-            macWebView.loadUrl(url)
-        }
-        DisposableEffect(controller, macWebView) {
-            controller.attachJsEvaluator { script -> macWebView.evaluateJavaScript(script) {} }
-            onDispose {
-                controller.attachJsEvaluator(null)
-                macWebView.destroy()
-            }
-        }
-        LaunchedEffect(macWebView, lang, hidden) {
-            if (hidden) {
-                controller.setLocale(lang)
-                return@LaunchedEffect
-            }
-            var waits = 0
-            while (macWebView.isLoading() && waits < 60) {
-                delay(50)
-                waits++
-            }
-            controller.setLocale(lang)
-        }
-        Box(modifier = Modifier.fillMaxSize().background(DlcColors.Bg)) {
-            if (MacOsWebViewBridge.isCreated(macWebView)) {
-                NativeView(
-                    factory = { requireNotNull(MacOsWebViewBridge.asPlatformViewOrNull(macWebView)) },
-                    modifier = webViewModifier,
-                    placedAsOverlay = true,
-                )
-            }
-        }
-        return
+    val webViewModifier = when {
+        hidden -> Modifier.size(0.dp)
+        Platform.Current == Platform.MacOS -> Modifier.fillMaxSize().pointerHoverIcon(controller.webCursor)
+        else -> Modifier.fillMaxSize()
     }
 
     val state = rememberWebViewState(
@@ -282,8 +225,6 @@ fun AuthorToolsView(
         }
     }
 
-    // Keep the native WebView alive in composition when Compose overlays are active
-    // or the author workspace is inactive so unsaved editor state is preserved.
     Box(modifier = Modifier.fillMaxSize().background(DlcColors.Bg)) {
         WebView(
             state = state,

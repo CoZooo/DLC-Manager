@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Journey checklist</title>
+  <link rel="stylesheet" href="journal.css">
+  <script defer src="dlc.js"></script>
+  <script defer src="journal.js"></script>
+</head>
+<body>
+  <main>
+    <p id="pack"></p>
+    <h1></h1>
+    <progress max="3" value="0" aria-labelledby="count"></progress>
+    <p id="count"></p>
+    <fieldset disabled>
+      <label><input type="checkbox" value="notice"><span></span></label>
+      <label><input type="checkbox" value="preset"><span></span></label>
+      <label><input type="checkbox" value="content"><span></span></label>
+    </fieldset>
+    <footer>
+      <button type="button" disabled></button>
+      <output role="status"></output>
+    </footer>
+  </main>
+</body>
+</html>

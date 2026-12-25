@@ -114,7 +114,10 @@ class DlcSyncModel private constructor() {
         }
         @JvmStatic fun compare(local: List<Item>, server: List<Item>, direction: Direction, states: Boolean, mode: Mode): Comparison {
             val rows = plan(local, server, direction, states, mode)
-            return Comparison(java.util.List.copyOf(rows), java.util.Map.copyOf(rows.associate { it.key to status(it, mode) }))
+            return Comparison(
+                buildList(rows.size) { addAll(rows) },
+                buildMap(rows.size) { for (row in rows) put(row.key, status(row, mode)) },
+            )
         }
         @JvmStatic fun same(a: File?, b: File?): Boolean = a != null && b != null && a.size >= 0 && a.size == b.size && a.id == b.id && a.hash != null && a.hash == b.hash
         @JvmStatic fun sameResources(a: List<File>, b: List<File>): Boolean {
@@ -137,7 +140,7 @@ class DlcSyncModel private constructor() {
         @JvmStatic fun tooltip(item: Item, language: String?) = localized(item.tooltips, language)
         private fun localized(values: Map<String, String>?, language: String?): String {
             val names = values.orEmpty()
-            val localized = names[language.orEmpty().lowercase(java.util.Locale.ROOT).replace('-', '_')]
+            val localized = names[language.orEmpty().lowercase().replace('-', '_')]
             if (!localized.isNullOrBlank()) return localized
             val english = names["en_us"]
             if (!english.isNullOrBlank()) return english

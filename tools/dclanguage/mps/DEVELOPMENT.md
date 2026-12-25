@@ -31,7 +31,7 @@ The library's `src/generated` directory contains:
 - `resources/com/cozooo/dclanguage/language-definition.json`: syntax and schema profile metadata.
 - `generation-manifest.json`: SHA-256 hashes of the source model and each generated file.
 
-These files are committed. Normal runtime, Minecraft mod, Bootstrap, and JavaFX builds use them without requiring MPS. Language maintainers regenerate them after changing the definition.
+These files are committed. Normal runtime, Minecraft mod, Bootstrap, and Desktop Manager builds use them without requiring MPS. Language maintainers regenerate them after changing the definition.
 
 ## Generation and verification
 

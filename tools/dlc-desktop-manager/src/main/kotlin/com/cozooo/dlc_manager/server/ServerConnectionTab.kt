@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
@@ -24,22 +23,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.cozooo.dlc_manager.i18n.tr
+import com.cozooo.dlc_manager.platform.DesktopConfig
 import com.cozooo.dlc_manager.theme.DlcColors
 import com.cozooo.dlc_manager.theme.LocalDlcTextStyles
 import com.cozooo.dlc_manager.ui.components.ButtonVariant
 import com.cozooo.dlc_manager.ui.components.DlcButton
 import com.cozooo.dlc_manager.ui.components.DlcTextField
 import com.cozooo.dlc_manager.ui.components.DlcToolbar
-import java.util.prefs.Preferences
 
 @Stable
-class ServerConnectionTab(
+class ServerConnectionTab internal constructor(
     val store: ServerConnectionStore,
+    private val config: DesktopConfig = DesktopConfig(),
 ) {
-    private val prefs: Preferences = Preferences.userNodeForPackage(ServerConnectionTab::class.java)
-    private var loadingState = true
-
-    var name by mutableStateOf("Server")
+    var name by mutableStateOf("")
         private set
     var host by mutableStateOf("127.0.0.1")
         private set
@@ -47,39 +44,43 @@ class ServerConnectionTab(
         private set
     var password by mutableStateOf("")
         private set
+    var saveFailed by mutableStateOf(false)
+        private set
 
     init {
-        name = prefs.get(PREF_NAME, "")
-        host = prefs.get(PREF_HOST, "127.0.0.1")
-        port = prefs.get(PREF_PORT, "25565")
-        password = prefs.get(PREF_PASSWORD, "")
-        loadingState = false
+        runCatching { config.read() }.onSuccess {
+            name = it.getString("server", "name").orEmpty()
+            host = it.getString("server", "host") ?: host
+            port = it.get("server", "port")?.asInt()?.toString() ?: port
+        }.onFailure { saveFailed = true }
     }
 
     fun updateName(value: String) {
         name = value
-        save()
     }
 
     fun updateHost(value: String) {
         host = value
-        save()
     }
 
     fun updatePort(value: String) {
         port = value
-        save()
     }
 
     fun updatePassword(value: String) {
         password = value
-        save()
     }
 
     fun connectCurrent() {
         val trimmedHost = host.trim()
-        val parsedPort = port.trim().toIntOrNull()?.takeIf { it > 0 } ?: 25565
-        save()
+        val parsedPort = port.trim().toIntOrNull()?.takeIf { it in 1..65535 } ?: 25565
+        saveFailed = runCatching {
+            config.update {
+                set("server", "name", name)
+                set("server", "host", trimmedHost)
+                set("server", "port", parsedPort)
+            }
+        }.isFailure
         store.connectAsync(trimmedHost, parsedPort, password, timeoutMs = 10000)
     }
 
@@ -87,23 +88,6 @@ class ServerConnectionTab(
         store.disconnect()
     }
 
-    private fun save() {
-        if (loadingState) return
-        runCatching {
-            prefs.put(PREF_NAME, name)
-            prefs.put(PREF_HOST, host)
-            prefs.put(PREF_PORT, port)
-            prefs.put(PREF_PASSWORD, password)
-            prefs.flush()
-        }
-    }
-
-    companion object {
-        private const val PREF_NAME = "remote.server.name"
-        private const val PREF_HOST = "remote.server.host"
-        private const val PREF_PORT = "remote.server.port"
-        private const val PREF_PASSWORD = "remote.server.password"
-    }
 }
 
 @Composable
@@ -162,12 +146,13 @@ fun ServerConnectionTabView(tab: ServerConnectionTab) {
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(16.dp)
-                .background(DlcColors.Panel, RoundedCornerShape(8.dp))
-                .border(BorderStroke(1.dp, DlcColors.Border), RoundedCornerShape(8.dp))
+                .background(DlcColors.Panel, DlcColors.shapes.panel)
+                .border(BorderStroke(1.dp, DlcColors.Border), DlcColors.shapes.panel)
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(tr("dlc_manager.server.server_info"), style = LocalDlcTextStyles.current.title)
+            if (tab.saveFailed) Text(tr("dlc_manager.launcher.library_error"), color = DlcColors.Error)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = serverInfo.ifBlank { tr("dlc_manager.status.disconnected") },

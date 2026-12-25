@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -220,7 +219,7 @@ class LocalUpdateTab(
         var pct by mutableStateOf(0f)
         modalController.showReplace(
             ModalContent.Custom {
-                val shape = RoundedCornerShape(8.dp)
+                val shape = DlcColors.shapes.compactDialog
                 Column(
                     modifier = Modifier
                         .widthIn(min = 380.dp, max = 500.dp)
@@ -319,7 +318,7 @@ class LocalUpdateTab(
         val warningText = packUpdateWarning(result)
         modalController.show(
             ModalContent.Custom { dismiss ->
-                val shape = RoundedCornerShape(10.dp)
+                val shape = DlcColors.shapes.dialog
                 Column(
                     modifier = Modifier
                         .widthIn(min = 500.dp, max = 640.dp)
@@ -343,8 +342,8 @@ class LocalUpdateTab(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 120.dp, max = 260.dp)
-                            .background(DlcColors.PanelMuted, RoundedCornerShape(6.dp))
-                            .border(BorderStroke(1.dp, DlcColors.Border), RoundedCornerShape(6.dp))
+                            .background(DlcColors.PanelMuted, DlcColors.shapes.inset)
+                            .border(BorderStroke(1.dp, DlcColors.Border), DlcColors.shapes.inset)
                             .verticalScroll(rememberScrollState())
                             .padding(12.dp),
                     ) {
@@ -384,7 +383,7 @@ class LocalUpdateTab(
         var text by mutableStateOf(I18n.tr("dlc_manager.pack_update.downloading"))
         modalController.showReplace(
             ModalContent.Custom {
-                val shape = RoundedCornerShape(8.dp)
+                val shape = DlcColors.shapes.compactDialog
                 Column(
                     modifier = Modifier
                         .widthIn(min = 380.dp, max = 500.dp)

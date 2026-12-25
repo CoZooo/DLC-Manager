@@ -22,7 +22,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.shape.RoundedCornerShape
 import com.cozooo.dlc_manager.client.download.DlcDownloadService
 import com.cozooo.dlc_manager.client.download.DlcDownloadUtil
 import com.cozooo.dlc_manager.client.pack.DlcPackArchive
@@ -756,7 +755,7 @@ class LocalPackTab(
         var dlStatus by mutableStateOf(I18n.tr("dlc_manager.pack.url_downloading"))
         modalController.showReplace(
             ModalContent.Custom {
-                val shape = RoundedCornerShape(8.dp)
+                val shape = DlcColors.shapes.compactDialog
                 Column(
                     modifier = Modifier
                         .widthIn(min = 380.dp, max = 520.dp)
@@ -1006,7 +1005,7 @@ class LocalPackTab(
         return entry.metadata.version == installed.version
     }
 
-    private fun hasPendingChanges(): Boolean = pendingModel.hasOperationChanges() || hasOrderChanges()
+    fun hasPendingChanges(): Boolean = pendingModel.hasOperationChanges() || hasOrderChanges()
     private fun hasOrderChanges(): Boolean = currentArchiveOrder != entryArchiveOrder
     private fun orderIndex(key: String): Int = currentArchiveOrder.indexOf(key).takeIf { it >= 0 } ?: Int.MAX_VALUE
     private fun packOrderPath(): Path = DlcPaths.migrateLegacyConfigFile("order.dc")

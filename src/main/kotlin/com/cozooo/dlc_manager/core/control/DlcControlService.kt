@@ -29,7 +29,6 @@ import com.cozooo.dlc_manager.platform.DlcTextCompat
 import com.cozooo.dlc_manager.server.DlcServerApi
 import com.cozooo.dlc_manager.server.DlcServerService
 import com.cozooo.dlc_manager.world.DlcWorldSync
-import java.util.Locale
 
 object DlcControlService {
     @Volatile
@@ -99,7 +98,7 @@ object DlcControlService {
     @JvmStatic
     fun listByType(rawType: String?): List<DlcItemView> {
         val resolved = parseDlcType(rawType) ?: return emptyList()
-        val typeKey = resolved.name.lowercase(Locale.ROOT)
+        val typeKey = resolved.name.lowercase()
         return list().filter { it.getType() == typeKey }
     }
 
@@ -163,7 +162,7 @@ object DlcControlService {
         var pendingReload = 0
         val counts = LinkedHashMap<String, Int>()
         for (type in DlcType.values()) {
-            counts[type.name.lowercase(Locale.ROOT)] = 0
+            counts[type.name.lowercase()] = 0
         }
         for (item in items) {
             counts[item.getType()] = (counts[item.getType()] ?: 0) + 1
@@ -860,7 +859,7 @@ object DlcControlService {
             entry.id,
             displayName,
             enabled,
-            status.name.lowercase(Locale.ROOT),
+            status.name.lowercase(),
             eventSource,
         )
         DlcClientBridge.refreshOpenScreen()
@@ -896,7 +895,7 @@ object DlcControlService {
     fun reloadResources(kind: String?, source: String?): Boolean {
         ensureInitialized()
         val eventSource = if (source.isNullOrBlank()) "api" else source.trim()
-        val normalized = if (kind.isNullOrBlank()) "all" else kind.trim().lowercase(Locale.ROOT)
+        val normalized = if (kind.isNullOrBlank()) "all" else kind.trim().lowercase()
         var didAny = false
         if (normalized == "all" || normalized == "both" || normalized == "resources" || normalized == "resource_pack" || normalized == "resourcepacks") {
             didAny = didAny or DlcClientBridge.syncResourcePacks(true, eventSource)
@@ -1103,7 +1102,7 @@ object DlcControlService {
             identifier,
             blank(item.getName()),
             resolveDisplayName(item),
-            item.getType()?.name?.lowercase(Locale.ROOT) ?: "unknown",
+            item.getType()?.name?.lowercase() ?: "unknown",
             item.isEnabled(),
             active,
             pending,
@@ -1136,7 +1135,7 @@ object DlcControlService {
         return DlcPresetView(
             id,
             blank(entry.resolveDisplayName(lang)),
-            status.name.lowercase(Locale.ROOT),
+            status.name.lowercase(),
             enabled,
             blocked,
             blockers,
@@ -1217,7 +1216,7 @@ object DlcControlService {
         if (raw.isNullOrBlank()) {
             return null
         }
-        return when (raw.trim().lowercase(Locale.ROOT)) {
+        return when (raw.trim().lowercase()) {
             "mod", "mods" -> DlcType.MOD
             "resource_pack", "resourcepack", "resourcepacks", "resource" -> DlcType.RESOURCE_PACK
             "data_pack", "datapack", "datapacks", "data" -> DlcType.DATA_PACK

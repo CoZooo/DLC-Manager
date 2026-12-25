@@ -18,8 +18,8 @@ import kotlin.io.path.readLines
 
 class DesktopPlatformProvider(
     initialGameDir: Path = Path.of(""),
-    private val readStoredLang: () -> String? = { PreferencesStore.getOrNull(PreferencesStore.KEY_LANGUAGE) },
-    private val writeStoredLang: (String?) -> Unit = { PreferencesStore.put(PreferencesStore.KEY_LANGUAGE, it) },
+    private val readStoredLang: () -> String? = { DesktopConfig().language() },
+    private val writeStoredLang: (String?) -> Unit = { DesktopConfig().setLanguage(it) },
 ) : DlcPlatformServices.Provider {
     @Volatile
     private var currentGameDir: Path = initialGameDir.toAbsolutePath().normalize()
@@ -34,8 +34,8 @@ class DesktopPlatformProvider(
         get() = storedLanguageOverride
         set(value) {
             val normalized = normalizeLanguage(value)
-            storedLanguageOverride = normalized
             writeStoredLang(normalized)
+            storedLanguageOverride = normalized
             I18n.setLanguage(normalized ?: systemLanguageCode())
         }
 

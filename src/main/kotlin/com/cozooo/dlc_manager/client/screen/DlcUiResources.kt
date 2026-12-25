@@ -7,10 +7,7 @@ import com.sighs.apricityui.parser.HTML
 import com.sighs.apricityui.spi.AuiServices
 import org.slf4j.LoggerFactory
 import java.io.IOException
-import java.nio.charset.StandardCharsets
-import java.util.Locale
 import java.util.function.Predicate
-import java.util.regex.Pattern
 
 class DlcUiResources internal constructor(private val page: DlcUiPage, private val resources: Resources) {
     interface Resources {
@@ -66,11 +63,13 @@ class DlcUiResources internal constructor(private val page: DlcUiPage, private v
             resources.warn("DLC UI page ${page.id()} has no document body (template $effectivePath)")
             return false
         }
-        return hasRequiredIds { id -> document.getElementById(id) != null }
+        return validateIds { id -> document.getElementById(id) != null }
     }
 
-    fun hasRequiredIds(containsId: Predicate<String>): Boolean {
-        val missing = (if (page.template() == "manager") MANAGER_IDS else PAGE_IDS).filterNot(containsId::test)
+    fun hasRequiredIds(containsId: Predicate<String>): Boolean = validateIds(containsId::test)
+
+    private fun validateIds(containsId: (String) -> Boolean): Boolean {
+        val missing = (if (page.template() == "manager") MANAGER_IDS else PAGE_IDS).filterNot(containsId)
         if (missing.isEmpty()) return true
         resources.warn("DLC UI page ${page.id()} template ${selected?.path ?: candidatePath} is missing required IDs: ${missing.joinToString(", ")}")
         return false
@@ -119,22 +118,25 @@ class DlcUiResources internal constructor(private val page: DlcUiPage, private v
 
     private fun materializePackStyles(html: String): String {
         if (packStyles.isEmpty()) return html
-        val links = LINKS.matcher(maskNonMarkup(html))
         var copied = 0
         val result = buildString {
-            while (links.find()) {
-                val tag = html.substring(links.start(), links.end())
-                val rel = attribute(tag, "rel") ?: continue
-                val href = attribute(tag, "href") ?: continue
-                if (!rel.lowercase(Locale.ROOT).trim().split(Regex("\\s+")).contains("stylesheet")) continue
-                val css = packStyles[Loader.resolve(effectivePath, href)] ?: continue
-                append(html, copied, links.start())
-                append("<style>").append(Pattern.compile("(?i)</style").matcher(css).replaceAll("<\\\\/style")).append("</style>")
-                copied = links.end()
+            for (link in LINKS.findAll(maskNonMarkup(html))) {
+                val path = stylesheetPath(html.substring(link.range)) ?: continue
+                val css = packStyles[path] ?: continue
+                append(html, copied, link.range.first)
+                append("<style>").append(CLOSE_STYLE.replace(css) { "<\\/style" }).append("</style>")
+                copied = link.range.last + 1
             }
             if (copied > 0) append(html, copied, html.length)
         }
         return if (copied == 0) html else result
+    }
+
+    private fun stylesheetPath(tag: String): String? {
+        val rel = attribute(tag, REL) ?: return null
+        if ("stylesheet" !in rel.lowercase().trim().split(WHITESPACE)) return null
+        val href = attribute(tag, HREF) ?: return null
+        return Loader.resolve(effectivePath, href)
     }
 
     private fun register(html: String): Boolean {
@@ -145,33 +147,24 @@ class DlcUiResources internal constructor(private val page: DlcUiPage, private v
     }
 
     private fun appendStylesheet(html: String, cssPath: String): String {
-        val links = LINKS.matcher(maskNonMarkup(html))
-        val matches = ArrayList<IntArray>()
-        while (links.find()) {
-            val tag = html.substring(links.start(), links.end())
-            val rel = attribute(tag, "rel")
-            val href = attribute(tag, "href")
-            if (rel != null && href != null && rel.lowercase(Locale.ROOT).trim().split(Regex("\\s+")).contains("stylesheet")
-                && cssPath == Loader.resolve(effectivePath, href)) {
-                matches.add(intArrayOf(links.start(), links.end()))
-            }
-        }
+        val markup = maskNonMarkup(html)
+        val matches = LINKS.findAll(markup)
+            .map { it.range }
+            .filter { stylesheetPath(html.substring(it)) == cssPath }
+            .toList()
         if (matches.isNotEmpty() && cssPath == fallbackCss) return html
         val source = if (matches.isEmpty()) html else buildString(html.length) {
             var pos = 0
-            for (match in matches) {
-                append(html, pos, match[0])
-                pos = match[1]
+            for (range in matches) {
+                append(html, pos, range.first)
+                pos = range.last + 1
             }
             append(html, pos, html.length)
         }
         val link = "\n    <link rel=\"stylesheet\" href=\"/$cssPath\">\n"
-        var close = CLOSE_BODY.matcher(maskNonMarkup(source))
-        if (!close.find()) {
-            close = CLOSE_HEAD.matcher(maskNonMarkup(source))
-            if (!close.find()) return source + link
-        }
-        return source.substring(0, close.start()) + link + source.substring(close.start())
+        val masked = if (matches.isEmpty()) markup else maskNonMarkup(source)
+        val close = CLOSE_BODY.find(masked) ?: CLOSE_HEAD.find(masked) ?: return source + link
+        return source.replaceRange(close.range.first, close.range.first, link)
     }
 
     private class AuiResources : Resources {
@@ -199,7 +192,7 @@ class DlcUiResources internal constructor(private val page: DlcUiPage, private v
                     || !path.startsWith(ROOT) || path.substring(ROOT.length).contains('/')) continue
                 try {
                     AuiServices.resources().openResource("apricity/$path").orElse(null).use { stream ->
-                        if (stream != null) styles[path] = String(stream.readAllBytes(), StandardCharsets.UTF_8)
+                        if (stream != null) styles[path] = stream.readBytes().decodeToString()
                     }
                 } catch (exception: IOException) {
                     LOGGER.warn("Unable to read DLC UI resource-pack stylesheet {}", path, exception)
@@ -214,7 +207,7 @@ class DlcUiResources internal constructor(private val page: DlcUiPage, private v
 
         override fun bundledHtml(path: String): String? = try {
             DlcUiResources::class.java.classLoader.getResourceAsStream(CLASSPATH_ROOT + path).use { stream ->
-                stream?.let { String(it.readAllBytes(), StandardCharsets.UTF_8) }
+                stream?.readBytes()?.decodeToString()
             }
         } catch (exception: IOException) {
             LOGGER.warn("Unable to read bundled DLC UI template {}", path, exception)
@@ -233,10 +226,14 @@ class DlcUiResources internal constructor(private val page: DlcUiPage, private v
         private const val ROOT = "dlc_manager/ui/"
         private const val CLASSPATH_ROOT = "assets/apricityui/apricity/"
         private val LOGGER = LoggerFactory.getLogger(DlcUiResources::class.java)
-        private val LINKS = Pattern.compile("(?is)<link\\b[^>]*>")
-        private val NON_MARKUP = Pattern.compile("(?is)<!--.*?-->|<(script|style)\\b[^>]*>.*?</\\1\\s*>")
-        private val CLOSE_HEAD = Pattern.compile("(?i)</head\\s*>")
-        private val CLOSE_BODY = Pattern.compile("(?i)</body\\s*>")
+        private val LINKS = Regex("""(?is)<link\b[^>]*>""")
+        private val NON_MARKUP = Regex("""(?is)<!--.*?-->|<(script|style)\b[^>]*>.*?</\1\s*>""")
+        private val CLOSE_HEAD = Regex("""(?i)</head\s*>""")
+        private val CLOSE_BODY = Regex("""(?i)</body\s*>""")
+        private val CLOSE_STYLE = Regex("(?i)</style")
+        private val WHITESPACE = Regex("""\s+""")
+        private val REL = attributePattern("rel")
+        private val HREF = attributePattern("href")
         private val PAGE_IDS = listOf(
             "page-back", "page-title", "page-toolbar", "page-content",
             "page-leading-actions", "page-status", "page-actions"
@@ -248,26 +245,15 @@ class DlcUiResources internal constructor(private val page: DlcUiPage, private v
             "manager-context", "manager-list", "manager-mode", "pending-status", "manager-actions"
         )
 
-        private fun attribute(tag: String, name: String): String? {
-            val matcher = Pattern.compile("(?is)(?<![\\w-])$name" +
-                "\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"'=<>`]+))").matcher(tag)
-            if (!matcher.find()) return null
-            for (i in 1..3) if (matcher.group(i) != null) return matcher.group(i)
-            return null
+        private fun attributePattern(name: String) =
+            Regex("""(?is)(?<![\w-])$name\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))""")
+
+        private fun attribute(tag: String, pattern: Regex): String? {
+            val groups = pattern.find(tag)?.groups ?: return null
+            return (1..3).firstNotNullOfOrNull { groups[it]?.value }
         }
 
-        private fun maskNonMarkup(html: String): String {
-            val matcher = NON_MARKUP.matcher(html)
-            if (!matcher.find()) return html
-            return buildString(html.length) {
-                var pos = 0
-                do {
-                    append(html, pos, matcher.start())
-                    repeat(matcher.end() - matcher.start()) { append(' ') }
-                    pos = matcher.end()
-                } while (matcher.find())
-                append(html, pos, html.length)
-            }
-        }
+        private fun maskNonMarkup(html: String): String =
+            NON_MARKUP.replace(html) { " ".repeat(it.value.length) }
     }
 }

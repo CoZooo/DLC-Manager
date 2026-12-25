@@ -93,25 +93,14 @@ class DlcBootstrapArtifactTest {
             assertTrue(license.contains("4. Redistribution."));
             assertNotNull(jar.getEntry("META-INF/dlc-manager/licenses/GSON-COPYRIGHT.txt"));
             assertNull(jar.getEntry("com/cozooo/dlc_bootstrap/internal/kotlin/jvm/internal/Intrinsics.class"));
-            String kotlinStdlibJar = System.getProperty("kotlinStdlibJar", "");
-            String kotlinPath = kotlinStdlibJar.isBlank()
-                ? jar.stream().map(java.util.jar.JarEntry::getName)
-                    .filter(name -> name.startsWith("META-INF/jarjar/kotlin-stdlib-") && name.endsWith(".jar"))
-                    .findFirst().orElse("")
-                : "META-INF/jarjar/" + Path.of(kotlinStdlibJar).getFileName();
-            boolean kotlinBundled = !kotlinPath.isBlank() && jar.getEntry(kotlinPath) != null;
-            if (!kotlinBundled && jar.getEntry("META-INF/jarjar/metadata.json") != null) {
-                String metadata = new String(jar.getInputStream(jar.getEntry("META-INF/jarjar/metadata.json")).readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
-                kotlinBundled = metadata.contains("kotlin-stdlib");
-            }
-            if (kotlinBundled) {
-                String metadata = new String(jar.getInputStream(jar.getEntry("META-INF/jarjar/metadata.json")).readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
-                assertTrue(metadata.contains(kotlinPath) || metadata.contains("kotlin-stdlib"));
-                assertTrue(metadata.contains("org.jetbrains.kotlin"));
-            } else if (jar.getEntry("META-INF/jarjar/metadata.json") != null) {
-                String metadata = new String(jar.getInputStream(jar.getEntry("META-INF/jarjar/metadata.json")).readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
-                assertTrue(metadata.contains("org.jetbrains.kotlin"));
-            }
+            String kotlinPath = jar.stream().map(java.util.jar.JarEntry::getName)
+                .filter(name -> name.startsWith("META-INF/jarjar/kotlin-stdlib-") && name.endsWith(".jar"))
+                .findFirst().orElseThrow();
+            var metadataEntry = jar.getEntry("META-INF/jarjar/metadata.json");
+            assertNotNull(metadataEntry);
+            String metadata = new String(jar.getInputStream(metadataEntry).readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            assertTrue(metadata.contains(kotlinPath));
+            assertTrue(metadata.contains("org.jetbrains.kotlin"));
             assertNotNull(jar.getEntry("META-INF/dlc-manager/early.jar"));
             try (var runtimeJar = new java.util.jar.JarInputStream(jar.getInputStream(jar.getEntry("META-INF/dlc-manager/early.jar")))) {
                 java.util.jar.JarEntry entry;
@@ -133,9 +122,9 @@ class DlcBootstrapArtifactTest {
                 assertTrue(installerFound);
                 assertTrue(dcLanguageFound);
             }
-            assertEquals(kotlinBundled, notices.contains("Kotlin JVM Standard Library "));
+            assertTrue(notices.contains("Kotlin JVM Standard Library "));
             for (String name : new String[]{"COPYRIGHT.txt", "ATTRIBUTION.txt", "gwt_license.txt", "guava_license.txt", "threetenbp_license.txt", "boost_LICENSE.txt"}) {
-                assertEquals(kotlinBundled, jar.getEntry("META-INF/dlc-manager/licenses/kotlin/" + name) != null);
+                assertNotNull(jar.getEntry("META-INF/dlc-manager/licenses/kotlin/" + name));
             }
             assertNull(jar.getEntry("kotlin/jvm/internal/Intrinsics.class"));
             assertNull(jar.getEntry("org/jetbrains/annotations/NotNull.class"));
@@ -227,13 +216,11 @@ class DlcBootstrapArtifactTest {
             assertNotNull(catalogType.getMethod("profile", String.class).invoke(applicationCatalog, "update"));
             Class<?> syntaxType = privateRuntime.loadClass("com.cozooo.dlc_bootstrap.internal.dclanguage.generated.DcGeneratedSyntax");
             assertEquals(syntaxType.getField("DEFINITION_SHA256").get(null), catalogType.getMethod("definitionHash").invoke(catalog));
-            if (!System.getProperty("kotlinStdlibJar").isEmpty()) {
-                Class<?> intrinsics = privateRuntime.loadClass("kotlin.jvm.internal.Intrinsics");
-                assertSame(privateRuntime, intrinsics.getClassLoader());
-                Path stdlib = Path.of(intrinsics.getProtectionDomain().getCodeSource().getLocation().toURI());
-                assertTrue(stdlib.startsWith(game.resolve(".dlc-manager/runtime/early")));
-                assertTrue(stdlib.getFileName().toString().startsWith("kotlin-stdlib-"));
-            } else assertThrows(ClassNotFoundException.class, () -> privateRuntime.loadClass("kotlin.jvm.internal.Intrinsics"));
+            Class<?> intrinsics = privateRuntime.loadClass("kotlin.jvm.internal.Intrinsics");
+            assertSame(privateRuntime, intrinsics.getClassLoader());
+            Path stdlib = Path.of(intrinsics.getProtectionDomain().getCodeSource().getLocation().toURI());
+            assertTrue(stdlib.startsWith(game.resolve(".dlc-manager/runtime/early")));
+            assertTrue(stdlib.getFileName().toString().startsWith("kotlin-stdlib-"));
             Path extracted = Path.of(System.getProperty(DlcDistributionPaths.PAYLOAD_PROPERTY));
             assertTrue(extracted.startsWith(game.resolve(".dlc-manager/runtime")));
             assertArrayEquals(Files.readAllBytes(modJar), Files.readAllBytes(extracted));
