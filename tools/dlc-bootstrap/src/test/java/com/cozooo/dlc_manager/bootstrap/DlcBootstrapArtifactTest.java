@@ -234,7 +234,7 @@ class DlcBootstrapArtifactTest {
             InvocationTargetException failure = assertThrows(InvocationTargetException.class,
                 () -> serviceType.getMethod("initialize", environmentType).invoke(service, environment));
             assertTrue(failure.getCause() instanceof IllegalStateException);
-            assertTrue(failure.getCause().getMessage().contains("Required resource installation failed"));
+            assertTrue(failure.getCause().getMessage().startsWith(DlcBootstrapI18n.text("failure.summary")));
             assertNull(System.getProperty(DlcStartupRequirements.READY_PROPERTY));
             Files.delete(game.resolve("mods"));
             verifyNativeDiscovery(artifact, loaderName);

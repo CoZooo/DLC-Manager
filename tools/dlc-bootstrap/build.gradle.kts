@@ -16,7 +16,9 @@ import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.Sync
 import org.gradle.api.tasks.TaskAction
 import org.gradle.process.CommandLineArgumentProvider
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.dsl.KotlinVersion as KotlinApi
+import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 import java.util.Properties
 
 plugins {
@@ -178,8 +180,9 @@ repositories {
     maven("https://maven.neoforged.net/releases/")
 }
 
+val bootstrapJvmTarget = 17
 java { toolchain.languageVersion.set(JavaLanguageVersion.of(21)) }
-tasks.compileTestJava { options.release.set(17) }
+tasks.withType<JavaCompile>().configureEach { options.release.set(bootstrapJvmTarget) }
 
 val sharedClasses = listOf(
     "bootstrap/DlcDistributionPaths",
@@ -344,7 +347,6 @@ if (currentTarget == null) {
     tasks.named<JavaCompile>(launcher.compileJavaTaskName) {
         setSource(launcherSources.dir("java"))
         javaCompiler.set(javaToolchains.compilerFor { languageVersion.set(JavaLanguageVersion.of(targetJava)) })
-        options.release.set(17)
     }
     tasks.matching { it.name == "compileLauncherKotlin" }.configureEach {
         dependsOn(launcherSources)
@@ -358,14 +360,16 @@ if (currentTarget == null) {
     }
 
     apply(plugin = "org.jetbrains.kotlin.jvm")
+    val mainKotlinClasses = tasks.named<KotlinCompile>("compileKotlin").flatMap { it.destinationDirectory }
     sourceSets.main {
+        (output.classesDirs as ConfigurableFileCollection).setFrom(mainKotlinClasses)
         compileClasspath += launcher.output
         runtimeClasspath += launcher.output
         resources.srcDir(isolated.rootProject.projectDirectory.dir("src/kotlinRuntime/resources"))
     }
     extensions.configure<org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension> {
         jvmToolchain(21)
-        compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+        compilerOptions.jvmTarget.set(JvmTarget.fromTarget(bootstrapJvmTarget.toString()))
         val api = KotlinApi.fromVersion(kotlinStdlibVersion.substringBeforeLast('.'))
         if (api < KotlinApi.KOTLIN_2_1) {
             compilerOptions.apiVersion.set(KotlinApi.KOTLIN_2_1)

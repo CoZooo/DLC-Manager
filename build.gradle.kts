@@ -11,6 +11,7 @@ import me.modmuss50.mpp.platforms.curseforge.CurseforgeOptions
 import me.modmuss50.mpp.platforms.modrinth.ModrinthOptions
 import org.gradle.api.Project
 import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.FileCollection
 import org.gradle.api.provider.Provider
 import org.gradle.api.services.BuildService
@@ -809,6 +810,10 @@ if (stoneNodes.contains(project.name)) {
 
     val kotlinSources = extensions.getByType<KotlinJvmProjectExtension>().sourceSets
     val projectSources = extensions.getByType<SourceSetContainer>()
+    val mainKotlinClasses = tasks.named<KotlinCompile>("compileKotlin").flatMap { it.destinationDirectory }
+    projectSources.named("main") {
+        (output.classesDirs as ConfigurableFileCollection).setFrom(mainKotlinClasses)
+    }
     for ((sourceSet, compileTask) in mapOf("main" to "compileKotlin", "test" to "compileTestKotlin")) {
         kotlinSources.named(sourceSet) {
             kotlin.setSrcDirs(listOf(layout.projectDirectory.dir("src/$sourceSet/kotlin")))
