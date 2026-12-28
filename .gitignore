@@ -53,11 +53,12 @@ build/
 **/run/
 **/runs/
 .idea/*
+!**/.idea/easy-i18n.xml
 !.idea/vcs.xml
 !.idea/externalDependencies.xml
 !.idea/scopes/
 .idea/scopes/*
-!.idea/scopes/KotlinSources.xml
+!.idea/scopes/Kotlin_Sources.xml
 output/
 /test/
 tools/editor/dc-quicklook/Derived/

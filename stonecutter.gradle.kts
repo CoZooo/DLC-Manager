@@ -5,6 +5,8 @@ plugins {
 }
 stonecutter active "1.20.1-forge"
 
+apply(from = "gradle/languages.gradle.kts")
+
 idea.module {
     excludeDirs.addAll(listOf(file("legacy"), file("output"), file("run")))
 }

@@ -390,11 +390,9 @@ if (currentTarget == null) {
         dependsOn(syncSharedMainSources)
     }
 
+    val languages = rootProject.tasks.named("mergeLanguages")
     tasks.named<ProcessResources>("processResources") {
-        from(managerRoot.resolve("src/main/resources/assets/dlc_manager/lang")) {
-            include("en_us.json", "zh_cn.json")
-            into("assets/dlc_manager/lang")
-        }
+        from(languages) { into("assets/dlc_manager/lang") }
         from(managerRoot.resolve("src/main/resources/META-INF/dlc-manager/dlc-definition.json")) {
             into("META-INF/dlc-manager")
             rename { "dlc-definition.json" }
@@ -402,10 +400,7 @@ if (currentTarget == null) {
     }
 
     tasks.named<ProcessResources>(launcher.processResourcesTaskName) {
-        from(managerRoot.resolve("src/main/resources/assets/dlc_manager/lang")) {
-            include("en_us.json", "zh_cn.json")
-            into("assets/dlc_manager/lang")
-        }
+        from(languages) { into("assets/dlc_manager/lang") }
     }
 
     val sharedTests = layout.buildDirectory.dir("generated/sources/sharedTest")

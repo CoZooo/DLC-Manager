@@ -1,5 +1,3 @@
-import groovy.json.JsonOutput
-import groovy.json.JsonSlurper
 import org.gradle.jvm.toolchain.JavaLanguageVersion
 import org.gradle.jvm.toolchain.JvmVendorSpec
 import org.gradle.jvm.tasks.Jar
@@ -233,30 +231,7 @@ tasks.matching { it.name == "prepareKotlinBuildScriptModel" }.configureEach {
     dependsOn(prepareIdeSources)
 }
 
-val mergeLanguages = tasks.register("mergeLanguages") {
-    val sharedDir = managerDir.dir("src/main/resources/assets/dlc_manager/lang").asFile
-    val localDir = layout.projectDirectory.dir("src/main/resources/assets/dlc_manager/lang").asFile
-    val languages = listOf("en_us", "zh_cn")
-    val outputDir = layout.buildDirectory.dir("generated/resources/lang")
-    inputs.files(languages.flatMap { listOf(sharedDir.resolve("$it.json"), localDir.resolve("$it.json")) })
-    outputs.dir(outputDir)
-    doLast {
-        val dir = outputDir.get().asFile.apply { mkdirs() }
-        languages.forEach { lang ->
-            @Suppress("UNCHECKED_CAST")
-            val local = JsonSlurper().parse(localDir.resolve("$lang.json")) as Map<String, Any?>
-            @Suppress("UNCHECKED_CAST")
-            val shared = JsonSlurper().parse(sharedDir.resolve("$lang.json")) as Map<String, Any?>
-            val merged = LinkedHashMap<String, Any?>(local)
-            shared.forEach { (k, v) ->
-                if (k.startsWith("dlc_manager.bootstrap.")) {
-                    merged[k] = v
-                }
-            }
-            dir.resolve("$lang.json").writeText(JsonOutput.prettyPrint(JsonOutput.toJson(merged)) + "\n")
-        }
-    }
-}
+apply(from = managerDir.file("gradle/languages.gradle.kts"))
 
 val dcEditorDir = layout.projectDirectory.dir("../dc-editor").asFile
 val dcEditorDist = layout.buildDirectory.dir("dc-editor-frontend")
@@ -304,10 +279,6 @@ kotlin {
     }
 }
 
-sourceSets.main {
-    resources.exclude("assets/dlc_manager/lang/en_us.json", "assets/dlc_manager/lang/zh_cn.json")
-}
-
 idea.module {
     sourceDirs = kotlin.sourceSets.main.get().kotlin.srcDirs
     testSources.setFrom(kotlin.sourceSets.test.get().kotlin.srcDirs)
@@ -316,9 +287,9 @@ idea.module {
 }
 
 tasks.named<ProcessResources>("processResources") {
-    dependsOn(mergeLanguages, buildDcEditorFrontend)
+    dependsOn(buildDcEditorFrontend)
     exclude("**/mod-lookup.properties")
-    from(mergeLanguages) {
+    from(tasks.named("mergeLanguages")) {
         into("assets/dlc_manager/lang")
     }
     from(dcEditorDist) {

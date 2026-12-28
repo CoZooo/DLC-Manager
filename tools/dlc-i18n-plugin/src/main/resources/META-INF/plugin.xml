@@ -1,0 +1,29 @@
+<idea-plugin>
+  <id>com.cozooo.dlc_manager.i18n</id>
+  <name>dlc-i18n-plugin</name>
+  <version>1.0.8</version>
+  <vendor>CoZooo</vendor>
+  <idea-version since-build="263" until-build="263.*" />
+  <description>在 DLC-Manager 的 Java 和 Kotlin 源码中保留语言键，悬停时由 Easy I18n 提供翻译。</description>
+  <depends>com.intellij.modules.platform</depends>
+  <depends>com.intellij.java</depends>
+  <depends>com.intellij.properties</depends>
+  <depends>org.jetbrains.kotlin</depends>
+  <depends>de.marhali.easyi18n</depends>
+  <actions>
+    <action id="DlcI18n.EditTranslation" class="com.cozooo.dlc_manager.i18n.EditTranslationAction"
+        text="编辑翻译…" icon="AllIcons.Nodes.ResourceBundle">
+      <add-to-group group-id="EditorPopupMenu" anchor="first" />
+    </action>
+  </actions>
+  <applicationListeners>
+    <listener class="com.cozooo.dlc_manager.i18n.TranslationEditor"
+        topic="com.intellij.openapi.application.ModalityStateListener" />
+  </applicationListeners>
+  <extensions defaultExtensionNs="com.intellij">
+    <gotoDeclarationHandler implementation="com.cozooo.dlc_manager.i18n.PropertiesNavigation" order="first" />
+    <editorFactoryListener implementation="com.cozooo.dlc_manager.i18n.ShowKeys" />
+    <projectService serviceInterface="com.intellij.lang.documentation.ide.IdeDocumentationTargetProvider"
+        serviceImplementation="com.cozooo.dlc_manager.i18n.TranslationDocumentation" overrides="true" />
+  </extensions>
+</idea-plugin>

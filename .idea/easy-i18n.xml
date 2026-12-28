@@ -1,0 +1,222 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="ProjectConfigService">
+    <option name="keyComment" value="false" />
+    <option name="sorting" value="false" />
+    <option name="previewLocale" value="zh_CN" />
+    <option name="modules">
+      <map>
+        <entry key="DLC Manager">
+          <value>
+            <ProjectConfigModuleState>
+              <option name="id" value="DLC Manager" />
+              <option name="pathTemplate" value="$PROJECT_DIR$/src/main/i18n/messages_{locale}.properties" />
+              <option name="fileCodec" value="PROPERTIES" />
+              <option name="fileTemplate" value="[{fileKey:.}]" />
+              <option name="keyTemplate" value="{fileKey:.}" />
+              <option name="rootDirectory" value="$PROJECT_DIR$/src" />
+              <option name="defaultKeyPrefixes">
+                <set>
+                  <option value="dlc_manager.bootstrap." />
+                </set>
+              </option>
+              <option name="editorFlavorTemplate" value="DlcTextCompat.translatable(&quot;{i18nKey}&quot;)" />
+              <option name="editorRules">
+                <list>
+                  <EditorRuleState>
+                    <option name="id" value="dlc-manager" />
+                    <option name="languages">
+                      <set>
+                        <option value="KOTLIN" />
+                      </set>
+                    </option>
+                    <option name="triggerKind" value="CALL_ARGUMENT" />
+                    <option name="priority" value="10" />
+                    <option name="excludeRule" value="false" />
+                    <option name="constraints">
+                      <list>
+                        <EditorRuleConstraintState>
+                          <option name="type" value="CALLABLE_NAME" />
+                          <option name="value" value="^(tr|translatable|translate|layoutTranslate|serverNotification|footerAction|failed)$" />
+                          <option name="matchMode" value="REGEX" />
+                          <option name="negated" value="false" />
+                        </EditorRuleConstraintState>
+                        <EditorRuleConstraintState>
+                          <option name="type" value="ARGUMENT_INDEX" />
+                          <option name="value" value="0" />
+                          <option name="matchMode" value="EXACT" />
+                          <option name="negated" value="false" />
+                        </EditorRuleConstraintState>
+                      </list>
+                    </option>
+                  </EditorRuleState>
+                  <EditorRuleState>
+                    <option name="id" value="bootstrap-text" />
+                    <option name="languages">
+                      <set>
+                        <option value="KOTLIN" />
+                      </set>
+                    </option>
+                    <option name="triggerKind" value="CALL_ARGUMENT" />
+                    <option name="priority" value="10" />
+                    <option name="excludeRule" value="false" />
+                    <option name="constraints">
+                      <list>
+                        <EditorRuleConstraintState>
+                          <option name="type" value="CALLABLE_NAME" />
+                          <option name="value" value="text" />
+                          <option name="matchMode" value="EXACT" />
+                          <option name="negated" value="false" />
+                        </EditorRuleConstraintState>
+                        <EditorRuleConstraintState>
+                          <option name="type" value="ARGUMENT_INDEX" />
+                          <option name="value" value="0" />
+                          <option name="matchMode" value="EXACT" />
+                          <option name="negated" value="false" />
+                        </EditorRuleConstraintState>
+                        <EditorRuleConstraintState>
+                          <option name="type" value="FILE_PATH" />
+                          <option name="value" value="^.*/dlc_manager/bootstrap/.*" />
+                          <option name="matchMode" value="REGEX" />
+                          <option name="negated" value="false" />
+                        </EditorRuleConstraintState>
+                      </list>
+                    </option>
+                  </EditorRuleState>
+                </list>
+              </option>
+            </ProjectConfigModuleState>
+          </value>
+        </entry>
+        <entry key="Desktop">
+          <value>
+            <ProjectConfigModuleState>
+              <option name="id" value="Desktop" />
+              <option name="pathTemplate" value="$PROJECT_DIR$/tools/dlc-desktop-manager/src/main/i18n/desktop_{locale}.properties" />
+              <option name="fileCodec" value="PROPERTIES" />
+              <option name="fileTemplate" value="[{fileKey:.}]" />
+              <option name="keyTemplate" value="{fileKey:.}" />
+              <option name="rootDirectory" value="$PROJECT_DIR$/tools/dlc-desktop-manager/src" />
+              <option name="defaultKeyPrefixes">
+                <set>
+                  <option value="dlc_manager.author.update." />
+                  <option value="dlc_manager.launcher." />
+                  <option value="dlc_manager.sync." />
+                </set>
+              </option>
+              <option name="editorFlavorTemplate" value="tr(&quot;{i18nKey}&quot;)" />
+              <option name="editorRules">
+                <list>
+                  <EditorRuleState>
+                    <option name="id" value="desktop" />
+                    <option name="languages">
+                      <set>
+                        <option value="KOTLIN" />
+                      </set>
+                    </option>
+                    <option name="triggerKind" value="CALL_ARGUMENT" />
+                    <option name="priority" value="10" />
+                    <option name="excludeRule" value="false" />
+                    <option name="constraints">
+                      <list>
+                        <EditorRuleConstraintState>
+                          <option name="type" value="CALLABLE_NAME" />
+                          <option name="value" value="^(tr|trSync|launcherText|authorText)$" />
+                          <option name="matchMode" value="REGEX" />
+                          <option name="negated" value="false" />
+                        </EditorRuleConstraintState>
+                        <EditorRuleConstraintState>
+                          <option name="type" value="ARGUMENT_INDEX" />
+                          <option name="value" value="0" />
+                          <option name="matchMode" value="EXACT" />
+                          <option name="negated" value="false" />
+                        </EditorRuleConstraintState>
+                      </list>
+                    </option>
+                  </EditorRuleState>
+                  <EditorRuleState>
+                    <option name="id" value="desktop-locale" />
+                    <option name="languages">
+                      <set>
+                        <option value="KOTLIN" />
+                      </set>
+                    </option>
+                    <option name="triggerKind" value="CALL_ARGUMENT" />
+                    <option name="priority" value="10" />
+                    <option name="excludeRule" value="false" />
+                    <option name="constraints">
+                      <list>
+                        <EditorRuleConstraintState>
+                          <option name="type" value="CALLABLE_NAME" />
+                          <option name="value" value="trFor" />
+                          <option name="matchMode" value="EXACT" />
+                          <option name="negated" value="false" />
+                        </EditorRuleConstraintState>
+                        <EditorRuleConstraintState>
+                          <option name="type" value="ARGUMENT_INDEX" />
+                          <option name="value" value="1" />
+                          <option name="matchMode" value="EXACT" />
+                          <option name="negated" value="false" />
+                        </EditorRuleConstraintState>
+                      </list>
+                    </option>
+                  </EditorRuleState>
+                </list>
+              </option>
+            </ProjectConfigModuleState>
+          </value>
+        </entry>
+        <entry key="Bootstrap">
+          <value>
+            <ProjectConfigModuleState>
+              <option name="id" value="Bootstrap" />
+              <option name="pathTemplate" value="$PROJECT_DIR$/src/main/i18n/messages_{locale}.properties" />
+              <option name="fileCodec" value="PROPERTIES" />
+              <option name="fileTemplate" value="[{fileKey:.}]" />
+              <option name="keyTemplate" value="{fileKey:.}" />
+              <option name="rootDirectory" value="$PROJECT_DIR$/tools/dlc-bootstrap/src" />
+              <option name="defaultKeyPrefixes">
+                <set>
+                  <option value="dlc_manager.bootstrap." />
+                </set>
+              </option>
+              <option name="editorFlavorTemplate" value="DlcBootstrapI18n.text(&quot;{i18nKey}&quot;)" />
+              <option name="editorRules">
+                <list>
+                  <EditorRuleState>
+                    <option name="id" value="bootstrap" />
+                    <option name="languages">
+                      <set>
+                        <option value="JAVA" />
+                        <option value="KOTLIN" />
+                      </set>
+                    </option>
+                    <option name="triggerKind" value="CALL_ARGUMENT" />
+                    <option name="priority" value="10" />
+                    <option name="excludeRule" value="false" />
+                    <option name="constraints">
+                      <list>
+                        <EditorRuleConstraintState>
+                          <option name="type" value="CALLABLE_NAME" />
+                          <option name="value" value="^(text|nativeText)$" />
+                          <option name="matchMode" value="REGEX" />
+                          <option name="negated" value="false" />
+                        </EditorRuleConstraintState>
+                        <EditorRuleConstraintState>
+                          <option name="type" value="ARGUMENT_INDEX" />
+                          <option name="value" value="0" />
+                          <option name="matchMode" value="EXACT" />
+                          <option name="negated" value="false" />
+                        </EditorRuleConstraintState>
+                      </list>
+                    </option>
+                  </EditorRuleState>
+                </list>
+              </option>
+            </ProjectConfigModuleState>
+          </value>
+        </entry>
+      </map>
+    </option>
+  </component>
+</project>
