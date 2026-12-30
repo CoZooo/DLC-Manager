@@ -1,28 +1,12 @@
 #import <AppKit/AppKit.h>
 #include <unistd.h>
+#include "java_version.h"
 
 #if defined(__arm64__)
-#define JVM_ARCH @"aarch64"
 #define CPU_NAME @"Apple Silicon"
 #else
-#define JVM_ARCH @"x86_64"
 #define CPU_NAME @"Intel"
 #endif
-
-static BOOL compatible(NSString *home) {
-    NSString *release = [NSString stringWithContentsOfFile:[home stringByAppendingPathComponent:@"release"]
-                                                encoding:NSUTF8StringEncoding error:nil];
-    BOOL version = NO, architecture = NO;
-    for (NSString *line in [release componentsSeparatedByString:@"\n"]) {
-        if ([line hasPrefix:@"JAVA_VERSION=\""]) version = [line substringFromIndex:14].integerValue >= 17;
-        if ([line hasPrefix:@"OS_ARCH=\""]) {
-            NSString *arch = [[line substringFromIndex:9] componentsSeparatedByString:@"\""].firstObject;
-            architecture = [arch isEqual:JVM_ARCH] || ([arch isEqual:@"arm64"] && [JVM_ARCH isEqual:@"aarch64"])
-                || ([arch isEqual:@"amd64"] && [JVM_ARCH isEqual:@"x86_64"]);
-        }
-    }
-    return version && architecture;
-}
 
 static void collectJava(NSMutableOrderedSet<NSString *> *homes) {
     NSDictionary *env = NSProcessInfo.processInfo.environment;
@@ -50,6 +34,11 @@ static void collectJava(NSMutableOrderedSet<NSString *> *homes) {
         NSString *java = [folder stringByAppendingPathComponent:@"java"].stringByResolvingSymlinksInPath;
         [homes addObject:java.stringByDeletingLastPathComponent.stringByDeletingLastPathComponent];
     }
+    NSString *sdkman = env[@"SDKMAN_CANDIDATES_DIR"] ?: [NSHomeDirectory() stringByAppendingPathComponent:@".sdkman/candidates"];
+    NSString *jdks = [sdkman stringByAppendingPathComponent:@"java"];
+    for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:jdks error:nil]) {
+        if (jdks.isAbsolutePath) [homes addObject:[jdks stringByAppendingPathComponent:name]];
+    }
     NSString *runtime = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/minecraft/runtime"];
     for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:runtime error:nil]) {
         for (NSString *platform in @[@"mac-os-arm64", @"mac-os"]) {
@@ -58,16 +47,43 @@ static void collectJava(NSMutableOrderedSet<NSString *> *homes) {
     }
 }
 
+static NSArray<NSString *> *javaCandidates(void) {
+    NSMutableOrderedSet<NSString *> *homes = [NSMutableOrderedSet orderedSet];
+    collectJava(homes);
+    NSMutableDictionary<NSString *, NSValue *> *versions = [NSMutableDictionary dictionary];
+    NSMutableArray<NSString *> *candidates = [NSMutableArray array];
+    for (NSString *home in homes) {
+        NSString *java = [home stringByAppendingPathComponent:@"bin/java"];
+        if (![NSFileManager.defaultManager isExecutableFileAtPath:java]) continue;
+        FILE *release = fopen([home stringByAppendingPathComponent:@"release"].fileSystemRepresentation, "rb");
+        if (!release) continue;
+        JavaVersion version;
+        BOOL valid = readJavaVersion(release, &version);
+        fclose(release);
+        if (!valid) continue;
+        versions[home] = [NSValue valueWithBytes:&version objCType:@encode(JavaVersion)];
+        [candidates addObject:home];
+    }
+    NSString *override = NSProcessInfo.processInfo.environment[@"DLC_DESKTOP_JAVA_HOME"];
+    return [candidates sortedArrayWithOptions:NSSortStable usingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+        if ([a isEqual:b]) return NSOrderedSame;
+        if ([a isEqual:override]) return NSOrderedAscending;
+        if ([b isEqual:override]) return NSOrderedDescending;
+        JavaVersion first, second;
+        [versions[a] getValue:&first size:sizeof(first)];
+        [versions[b] getValue:&second size:sizeof(second)];
+        return compareJavaVersions(&second, &first);
+    }];
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
         NSBundle *bundle = NSBundle.mainBundle;
         NSString *jar = [bundle pathForResource:@"desktop" ofType:@"jar"];
         NSString *icon = [bundle pathForResource:@"icon" ofType:@"icns"];
-        NSMutableOrderedSet<NSString *> *homes = [NSMutableOrderedSet orderedSet];
-        collectJava(homes);
-        for (NSString *home in homes) {
+        for (NSString *home in javaCandidates()) {
+            if (!jar) break;
             NSString *java = [home stringByAppendingPathComponent:@"bin/java"];
-            if (!jar || ![NSFileManager.defaultManager isExecutableFileAtPath:java] || !compatible(home)) continue;
             NSArray *args = @[java, @"-XstartOnFirstThread", @"-Dfile.encoding=UTF-8", @"-Xdock:name=DLC Manager",
                               [@"-Xdock:icon=" stringByAppendingString:icon ?: @""],
                               @"-Dnucleus.optimization.idleGc=true", @"-Dnucleus.tao.partialRedraw=true",

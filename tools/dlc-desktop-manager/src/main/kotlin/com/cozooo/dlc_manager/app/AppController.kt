@@ -12,6 +12,7 @@ import com.cozooo.dlc_manager.core.DlcItem
 import com.cozooo.dlc_manager.core.DlcRuntimeState
 import com.cozooo.dlc_manager.core.DlcStateConfig
 import com.cozooo.dlc_manager.author.AuthorToolsController
+import com.cozooo.dlc_manager.author.update.AuthorUpdateController
 import com.cozooo.dlc_manager.i18n.I18n
 import com.cozooo.dlc_manager.local.LocalDlcManagementTab
 import com.cozooo.dlc_manager.local.LocalPackTab
@@ -78,6 +79,7 @@ enum class RemoteTab(val labelKey: String) {
 
 enum class AuthorTab(val labelKey: String) {
     DC_EDITOR("dlc_manager.author.tab.dc_editor"),
+    UPDATE_PACK("dlc_manager.author.tab.update_pack"),
 }
 
 sealed interface ActiveOverlay {
@@ -240,6 +242,7 @@ class AppController(
     )
 
     val authorTools = AuthorToolsController(scope) { windowProvider() }
+    internal val authorUpdates = AuthorUpdateController(scope)
 
     init {
         syncBusyProvider = { serverSyncTab.isBusy }
@@ -250,6 +253,7 @@ class AppController(
         onCloseCleanup = {
             serverStore.disconnect()
             authorTools.shutdown()
+            authorUpdates.shutdown()
         }
         if (initialLibrary.isFailure) {
             libraryError()
@@ -418,7 +422,7 @@ class AppController(
     }
 
     val workspaceNavigationAllowed: Boolean
-        get() = !choosingDirectory && activeOverlay == ActiveOverlay.None &&
+        get() = !choosingDirectory && !authorUpdates.writing && activeOverlay == ActiveOverlay.None &&
             !modalController.isVisibleOrAnimating && !requiredInstaller.isBlocking
 
     val canUseAuthorShortcut: Boolean
@@ -498,6 +502,7 @@ class AppController(
     }
 
     fun selectAuthorTab(target: AuthorTab) {
+        if (authorUpdates.writing) return
         authorTab = target
     }
 

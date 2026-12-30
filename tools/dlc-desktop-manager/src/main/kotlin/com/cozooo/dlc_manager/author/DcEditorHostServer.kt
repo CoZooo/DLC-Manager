@@ -4,11 +4,14 @@ import com.cozooo.dclanguage.DcDocuments
 import com.cozooo.dclanguage.DcLanguageService
 import com.cozooo.dclanguage.DcParseException
 import com.cozooo.dlc_manager.core.DlcDcDefinition
+import com.cozooo.dlc_manager.core.DlcUserPaths
 import com.cozooo.dlc_manager.platform.PlatformDesktop
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import dev.nucleusframework.application.NucleusWindow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -23,6 +26,7 @@ import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.security.SecureRandom
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
@@ -34,6 +38,7 @@ class DcEditorHostServer(
     private val resourceLoader: (String) -> ByteArray? = ::loadClasspathResource,
     private val onCursorChange: (String) -> Unit = {},
     private val localeProvider: (() -> String)? = null,
+    draftDirectory: Path = DlcUserPaths.stateDir().resolve("dc-editor"),
 ) {
     data class OpenedFile(val name: String, val path: String, val text: String)
     data class PickedFile(val name: String, val path: String)
@@ -48,6 +53,8 @@ class DcEditorHostServer(
 
     internal val token: String = generateToken()
     private val dc by lazy { DcLanguageService(DlcDcDefinition.catalog()) }
+    private val drafts = DcEditorDrafts(draftDirectory)
+    @Volatile private var closeRequest: Pair<String, CompletableDeferred<Boolean>>? = null
     private var server: HttpServer? = null
     private var executor: ExecutorService? = null
 
@@ -77,11 +84,24 @@ class DcEditorHostServer(
 
     @Synchronized
     fun stop() {
+        closeRequest?.second?.complete(false)
         lookup.cancelAll()
         server?.stop(0)
         server = null
         executor?.shutdownNow()
         executor = null
+    }
+
+    internal suspend fun flushDraft(evaluate: (String) -> Unit): Boolean {
+        val id = UUID.randomUUID().toString()
+        val result = CompletableDeferred<Boolean>()
+        closeRequest = id to result
+        return try {
+            evaluate("window.dlcEditorHost?.flushDraft?.('$id')")
+            withTimeoutOrNull(3000) { result.await() } ?: false
+        } finally {
+            if (closeRequest?.first == id) closeRequest = null
+        }
     }
 
     fun indexUrl(locale: String): String {
@@ -151,7 +171,17 @@ class DcEditorHostServer(
             sendText(exchange, 403, "Invalid host token", "text/plain; charset=utf-8")
             return
         }
-        val bodyText = exchange.requestBody.use { String(it.readAllBytes(), Charsets.UTF_8) }
+        val bodyText = exchange.requestBody.use {
+            if (path == "$BRIDGE_PREFIX/save-draft") {
+                val max = DcEditorDrafts.LIMIT + 1024
+                val bytes = it.readNBytes(max + 1)
+                if (bytes.size > max) {
+                    sendText(exchange, 413, "Editor draft too large", "text/plain; charset=utf-8")
+                    return
+                }
+                bytes.decodeToString(throwOnInvalidSequence = true)
+            } else String(it.readAllBytes(), Charsets.UTF_8)
+        }
         val payload = if (bodyText.isBlank()) {
             JsonObject(emptyMap())
         } else {
@@ -163,6 +193,28 @@ class DcEditorHostServer(
         }
 
         when (path) {
+            "$BRIDGE_PREFIX/load-draft" -> {
+                sendText(exchange, 200, drafts.load().toString(), "application/json; charset=utf-8")
+            }
+
+            "$BRIDGE_PREFIX/save-draft" -> {
+                val state = payload["state"] as? JsonObject
+                val revision = payload.strOrNull("revision")
+                val session = payload.strOrNull("session")
+                if (state == null || revision == null || session == null) {
+                    sendText(exchange, 400, "Missing draft data", "text/plain; charset=utf-8")
+                    return
+                }
+                val reply = drafts.save(state, revision, session)
+                sendText(exchange, 200, reply.toString(), "application/json; charset=utf-8")
+            }
+
+            "$BRIDGE_PREFIX/draft-flushed" -> {
+                closeRequest?.takeIf { it.first == payload.str("id") }?.second
+                    ?.complete(payload["saved"] == JsonPrimitive(true))
+                exchange.sendResponseHeaders(204, -1)
+            }
+
             "$BRIDGE_PREFIX/diagnostics" -> {
                 val diagnostics = dc.diagnostics("", payload.str("text"), payload.str("profile"))
                 val issues = buildJsonArray {
@@ -330,6 +382,13 @@ class DcEditorHostServer(
     modLookupConfig: () => MOD_CONFIG,
     openFiles: () => postHost('open-files', {}),
     diagnostics: (profile, text) => postHost('diagnostics', { profile, text }),
+    loadDraft: () => postHost('load-draft', {}),
+    saveDraft: (state, revision, session) => postHost('save-draft', { state, revision, session }),
+    flushDraft: async (id) => {
+      let saved = false;
+      try { saved = await window.__dlcEditorFlushDraft?.() ?? true; }
+      finally { await postHost('draft-flushed', { id, saved }); }
+    },
     pickFile: () => postHost('pick-file', {}),
     saveFile: (suggestedName, text, path) => postHost('save-file', { suggestedName, text, path: path ?? null }),
     saveArchive: (suggestedName, base64) => postHost('save-archive', { suggestedName, base64 }),

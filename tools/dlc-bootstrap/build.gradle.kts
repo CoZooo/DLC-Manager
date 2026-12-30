@@ -255,6 +255,7 @@ val sharedClasses = listOf(
     "core/DlcConfigTypeSupport",
     "core/DlcVersionUtil",
     "core/DlcDcConfigIO",
+    "core/DlcDcEntryStore",
     "core/DlcDcFormatUtil",
     "core/DlcDcDefinition",
     "core/DlcDcJsonBridge",

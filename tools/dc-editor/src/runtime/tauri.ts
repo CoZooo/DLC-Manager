@@ -5,6 +5,8 @@ declare global {
     dlcEditorHost?: {
       openFiles(): string | Promise<string>;
       diagnostics?(profile: string, text: string): string | Promise<string>;
+      loadDraft?(): Promise<string>;
+      saveDraft?(state: unknown, revision: string, session: string): Promise<string>;
       pickFile(): string | Promise<string>;
       saveFile(suggestedName: string, text: string, path?: string): string | Promise<string>;
       saveArchive(suggestedName: string, base64: string): string | Promise<string>;

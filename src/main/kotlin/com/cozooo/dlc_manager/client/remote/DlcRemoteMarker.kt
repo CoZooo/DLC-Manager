@@ -1,25 +1,19 @@
 package com.cozooo.dlc_manager.client.remote
 
-import com.cozooo.dclanguage.DcArray
-import com.cozooo.dclanguage.DcObject
 import com.cozooo.dlc_manager.core.DlcConfig
 import com.cozooo.dlc_manager.core.DlcDcConfigIO
-import com.cozooo.dlc_manager.core.DlcDcFormatUtil
+import com.cozooo.dlc_manager.core.DlcDcEntryStore
 import com.cozooo.dlc_manager.core.DlcPaths
 import com.cozooo.dlc_manager.core.DlcUserPaths
 import java.io.IOException
 import java.nio.file.Path
-import java.util.logging.Level
-import java.util.logging.Logger
-import kotlin.io.path.createDirectories
 import kotlin.io.path.deleteIfExists
 import kotlin.io.path.exists
 import kotlin.io.path.readLines
 
 object DlcRemoteMarker {
-    private val logger: Logger = Logger.getLogger(DlcRemoteMarker::class.java.name)
     private const val STORE_FILE = "remote-skip.dc"
-    private const val SKIPPED_KEY = "skipped"
+    private val skipped = DlcDcEntryStore("skipped")
     private val lock = Any()
 
     const val SKIP_MARKER: String = "SKIP"
@@ -48,7 +42,7 @@ object DlcRemoteMarker {
         synchronized(lock) {
             migrateLegacyMarker(dlcRoot, storePath)
             val entryKey = entryKey(dlcRoot, normalized) ?: return false
-            return readKeys(storePath).contains(entryKey)
+            return skipped.contains(storePath, entryKey)
         }
     }
 
@@ -71,12 +65,7 @@ object DlcRemoteMarker {
         synchronized(lock) {
             migrateLegacyMarker(dlcRoot, storePath)
             val entryKey = entryKey(dlcRoot, normalized) ?: return
-            val readable = !storePath.exists() || DlcDcConfigIO.read(storePath, DlcDcConfigIO.Layout.GENERIC) != null
-            val keys = readKeys(storePath)
-            if (!keys.add(entryKey) && readable && storePath.exists()) {
-                return
-            }
-            writeKeys(storePath, keys)
+            skipped.edit(storePath) { add(entryKey) }
         }
     }
 
@@ -92,24 +81,12 @@ object DlcRemoteMarker {
         }
         synchronized(lock) {
             deleteLegacyMarker(dlcRoot)
-            val readable = !storePath.exists() || DlcDcConfigIO.read(storePath, DlcDcConfigIO.Layout.GENERIC) != null
-            val keys = readKeys(storePath)
-            var changed = false
             val scopePrefix = scopeKeyFor(dlcRoot) + "#"
             val modpack = DlcConfig.getModpack()
             val packPrefix = if (modpack.isNullOrBlank()) null else "pack:" + modpack.trim() + "@"
-            val iterator = keys.iterator()
-            while (iterator.hasNext()) {
-                val existing = iterator.next()
-                if (existing.startsWith(scopePrefix) || (packPrefix != null && existing.startsWith(packPrefix))) {
-                    iterator.remove()
-                    changed = true
-                }
+            skipped.edit(storePath) {
+                removeAll { it.startsWith(scopePrefix) || (packPrefix != null && it.startsWith(packPrefix)) }
             }
-            if (!changed && readable) {
-                return
-            }
-            writeKeys(storePath, keys)
         }
     }
 
@@ -126,14 +103,8 @@ object DlcRemoteMarker {
         val normalized = normalizeKey(key) ?: return
         synchronized(lock) {
             migrateLegacyMarker(dlcRoot, storePath)
-            val readable = !storePath.exists() || DlcDcConfigIO.read(storePath, DlcDcConfigIO.Layout.GENERIC) != null
-            val keys = readKeys(storePath)
-            val entryKey = entryKey(dlcRoot, normalized)
-            val changed = entryKey != null && keys.remove(entryKey)
-            if (!changed && readable) {
-                return
-            }
-            writeKeys(storePath, keys)
+            val entryKey = entryKey(dlcRoot, normalized) ?: return
+            skipped.edit(storePath) { remove(entryKey) }
         }
     }
 
@@ -178,20 +149,8 @@ object DlcRemoteMarker {
             return
         }
         val legacyParts = readLegacyPartKeys(marker)
-        if (legacyParts.isNotEmpty()) {
-            val existing = readKeys(storePath)
-            var changed = false
-            for (part in legacyParts) {
-                val key = entryKey(dlcRoot, part)
-                if (key != null && existing.add(key)) {
-                    changed = true
-                }
-            }
-            if (changed || !storePath.exists()) {
-                writeKeys(storePath, existing)
-            }
-        }
-        deleteLegacyMarker(dlcRoot)
+        val keys = legacyParts.mapNotNull { entryKey(dlcRoot, it) }
+        if (keys.isEmpty() || skipped.edit(storePath) { addAll(keys) }) deleteLegacyMarker(dlcRoot)
     }
 
     private fun deleteLegacyMarker(dlcRoot: Path) {
@@ -226,47 +185,6 @@ object DlcRemoteMarker {
             keys
         } catch (_: IOException) {
             LinkedHashSet()
-        }
-    }
-
-    private fun readKeys(storePath: Path): LinkedHashSet<String> {
-        val keys = LinkedHashSet<String>()
-        val objectValue = DlcDcConfigIO.read(storePath, DlcDcConfigIO.Layout.GENERIC)
-        val skipped = DlcDcConfigIO.getArrayIgnoreCase(objectValue, SKIPPED_KEY) ?: return keys
-        for (element in skipped) {
-            if (element != null && element.isScalar) {
-                val value = element.asString()
-                if (value != null && value.isNotBlank()) {
-                    keys.add(value)
-                }
-            }
-        }
-        return keys
-    }
-
-    private fun writeKeys(storePath: Path, keys: Set<String>): Boolean {
-        val objectValue = DcObject()
-        val skipped = DcArray()
-        for (existing in keys) {
-            skipped.add(existing)
-        }
-        objectValue.put(SKIPPED_KEY, skipped)
-        return try {
-            storePath.parent?.createDirectories()
-            if (DlcDcConfigIO.write(storePath, objectValue, DlcDcConfigIO.Layout.GENERIC)) {
-                return true
-            }
-            if (storePath.exists() &&
-                DlcDcConfigIO.read(storePath, DlcDcConfigIO.Layout.GENERIC) == null &&
-                DlcDcFormatUtil.writeGenericFresh(storePath, objectValue)
-            ) {
-                return true
-            }
-            logger.log(Level.WARNING, "Failed to persist remote skip state to {0}", storePath)
-            false
-        } catch (e: IOException) {
-            logger.log(Level.WARNING, "Failed to persist remote skip state to $storePath: ${e.message}", e)
-            false
         }
     }
 }

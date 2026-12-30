@@ -23,6 +23,7 @@ import androidx.compose.foundation.text.BasicSecureTextField
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldDecorator
 import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
@@ -81,33 +82,7 @@ fun DlcTextField(
     }
     val haloColor = if (focused) DlcColors.FocusHalo else DlcColors.FocusHalo.copy(alpha = 0f)
 
-    val state = rememberTextFieldState(initialText = value)
-    val currentOnValueChange by rememberUpdatedState(onValueChange)
-    val currentValue by rememberUpdatedState(value)
-    val pendingEchoes = remember { ArrayDeque<String>() }
-
-    LaunchedEffect(state) {
-        var previous = state.text.toString()
-        snapshotFlow { state.text.toString() }.collect { current ->
-            if (current != previous) {
-                previous = current
-                if (current != currentValue) {
-                    if (pendingEchoes.size >= 16) pendingEchoes.removeFirst()
-                    pendingEchoes.addLast(current)
-                    currentOnValueChange(current)
-                }
-            }
-        }
-    }
-    LaunchedEffect(value) {
-        val echoIndex = pendingEchoes.indexOf(value)
-        if (echoIndex >= 0) {
-            repeat(echoIndex + 1) { pendingEchoes.removeFirst() }
-        } else if (state.text.toString() != value) {
-            pendingEchoes.clear()
-            state.setTextAndPlaceCursorAtEnd(value)
-        }
-    }
+    val state = rememberDlcTextFieldState(value, onValueChange)
 
     val fieldModifier = modifier
         .defaultMinSize(minHeight = 32.dp)
@@ -157,6 +132,38 @@ fun DlcTextField(
             decorator = decorator,
         )
     }
+}
+
+@Composable
+internal fun rememberDlcTextFieldState(value: String, onValueChange: (String) -> Unit): TextFieldState {
+    val state = rememberTextFieldState(initialText = value)
+    val currentOnValueChange by rememberUpdatedState(onValueChange)
+    val currentValue by rememberUpdatedState(value)
+    val pendingEchoes = remember { ArrayDeque<String>() }
+
+    LaunchedEffect(state) {
+        var previous = state.text.toString()
+        snapshotFlow { state.text.toString() }.collect { current ->
+            if (current != previous) {
+                previous = current
+                if (current != currentValue) {
+                    if (pendingEchoes.size >= 16) pendingEchoes.removeFirst()
+                    pendingEchoes.addLast(current)
+                    currentOnValueChange(current)
+                }
+            }
+        }
+    }
+    LaunchedEffect(value) {
+        val echoIndex = pendingEchoes.indexOf(value)
+        if (echoIndex >= 0) {
+            repeat(echoIndex + 1) { pendingEchoes.removeFirst() }
+        } else if (state.text.toString() != value) {
+            pendingEchoes.clear()
+            state.setTextAndPlaceCursorAtEnd(value)
+        }
+    }
+    return state
 }
 
 @Composable

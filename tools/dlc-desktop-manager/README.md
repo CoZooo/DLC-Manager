@@ -6,7 +6,7 @@ Manage Minecraft modpacks outside the game. Pick an instance, change optional co
 
 ## Get started
 
-1. Choose the build for your operating system and processor. The native edition runs directly. The lightweight edition requires a matching JRE 17 or newer.
+1. Choose the build for your operating system and processor. The native edition runs directly. The lightweight edition requires Java 17 or newer for the same architecture and prefers the highest installed long-term support (LTS) version. To choose a specific runtime, set `DLC_DESKTOP_JAVA_HOME` to its installation directory.
 2. Open the **Modpack library** on the left and click **Add instance**. Select a game folder to add one modpack or your launcher’s instance folder to import several. You can also drop a folder onto the window or paste its full path and click **Import**.
 3. Select a modpack and open **Manage DLC**. Browse categories, search for content or choose a preset. Review dependencies and conflicts before applying changes.
 4. Select another modpack on the left to switch instances. Removing an entry from the library leaves its game files in place.
@@ -25,13 +25,27 @@ In the launcher layout, use the arrow at the top left to return home from a work
 - **Remote management:** Connect to a configured DLC Manager server to manage files, downloads, presets and updates, or sync content.
 - **Appearance:** Switch between the modpack home screen and the original manager using the top-right switch. Each layout remembers its light or dark mode. The modpack home screen also supports theme styles and backgrounds.
 - **More actions:** Open the current instance's settings, mods folder, downloads, notice or diagnostics. Authors can customize this menu.
-- **Author tools:** Open DC Editor from the original manager home screen or enable the top-left icon shortcut in manager settings.
+- **Author tools:** Open DC Editor or Build Update Package from the original manager home screen, or enable the top-left shortcut in manager settings.
 - **Download proxy:** In Manager Settings, choose Off, System default or Custom. For a custom HTTP or SOCKS5 proxy, enter the host and port, then save.
 - **Plugins:** In the library, choose **Plugins** next to an instance to review, enable or disable its features.
 
 On macOS, open the app directly or drag **DLC Manager** from the disk image to Applications. On Windows, the lightweight edition runs from a single EXE.
 
-Author tools and interactive pages use the system web engine: WebView2 on Windows, WebKit on macOS, or WebKitGTK on Linux.
+DC Editor and interactive pages use the system web engine: WebView2 on Windows, WebKit on macOS, or WebKitGTK on Linux.
+
+## Build a local update package
+
+1. Install Git. Open **Modpack Author Tools → Build Update Package**. Select the modpack folder and an **Update package folder** outside it. If the modpack is in a Git repository, choose **Let DLC Manager manage snapshots** for independent snapshots or **Use the existing Git repository** to read committed files directly. The latter requires keeping the repository and its history and saving packages outside the repository. Neither option switches branches or modifies the staging area.
+   The baseline is the starting point for comparing files. Choose **Current folder snapshot** before editing, or select the last release's tag, branch or commit under **Baseline Git reference** if you have already made changes.
+2. Edit the modpack and rescan. Click a file to inspect its diff. Uncheck changes to defer them. Project settings accept exclusions such as `cache/**`. Review imports, archives and file restores before applying them to the modpack. You can review and undo changes from the operation history.
+3. Choose a platform and a target modpack version different from the baseline in `config/dlc_manager/version.dc`. Select **Write changelog (optional)** to edit Markdown with a live preview. A single entry is shown to everyone. For multiple languages, choose **Add translation**, select the original and target languages, and switch between language tabs to edit each entry. Blank entries are omitted.
+4. Review `update.dc` and export the ZIP and its `.sha256` file locally. The package includes assets under `config/dlc_manager/desktop/` and excludes local preferences, version state and saved worlds. By default, the installer checks installation, backup, rollback and reinstallation on an isolated copy of the baseline. Packages requiring external actions are marked as untested. Changes to the source or a failed rehearsal block export. No upload takes place.
+
+The manager checks file metadata and skips symbolic links, Windows junctions and files with multiple hard links inside the instance. Replacing an existing file with a link does not schedule its deletion. To distribute a shared resource, put an independent copy in the modpack folder.
+
+Release history lets you verify an archive, read its manifest, repeat a rehearsal, reuse settings or target an earlier snapshot without changing your source folder. Mod checks report declared IDs, dependencies, conflicts and configuration references. They do not test whether the game starts.
+
+Project records and snapshots of uncommitted changes live under `state/author/projects` in the user data directory. Export a backup before moving the repository or rewriting its history. The backup includes the files needed to restore an independent project on another computer. Unsaved DC Editor documents live separately under `state/dc-editor` and are not part of an update project backup.
 
 ## For modpack authors
 

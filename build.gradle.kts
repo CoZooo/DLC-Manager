@@ -492,7 +492,7 @@ if (!rootProject.extensions.extraProperties.has("dlcRootBuildTasksConfigured")) 
 
     registerIncludedBuildTask("desktopManagerBuild", "build", "Build the Compose Desktop DLC Manager application.", "dlcDesktopManager", ":build")
     registerIncludedBuildTask("desktopManagerTest", "verification", "Run Compose Desktop DLC Manager tests.", "dlcDesktopManager", ":test")
-    registerIncludedBuildTask("desktopManagerRun", "application", "Run the Compose Desktop DLC Manager application.", "dlcDesktopManager", ":run")
+    registerIncludedBuildTask("desktopManagerRun", "application", "Run DLC Desktop Manager with Compose Hot Reload.", "dlcDesktopManager", ":hotRun")
     registerIncludedBuildTask("desktopManagerRunRelease", "application", "Run the ProGuard-shrunk release Compose Desktop DLC Manager application.", "dlcDesktopManager", ":runRelease")
     registerIncludedBuildTask("desktopManagerDistributable", "distribution", "Build the ProGuard-shrunk Compose Desktop DLC Manager app bundle.", "dlcDesktopManager", ":createReleaseDistributable")
     registerIncludedBuildTask("desktopManagerPortable", "distribution", "Package the portable desktop application.", "dlcDesktopManager", ":packagePortableDesktop")

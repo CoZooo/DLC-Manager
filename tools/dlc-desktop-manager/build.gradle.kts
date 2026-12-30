@@ -1,17 +1,24 @@
-import org.gradle.jvm.toolchain.JavaLanguageVersion
-import org.gradle.jvm.toolchain.JvmVendorSpec
+import org.gradle.api.services.BuildService
+import org.gradle.api.services.BuildServiceParameters
+import org.gradle.internal.jvm.inspection.JavaInstallationRegistry
+import org.gradle.jvm.toolchain.internal.SpecificInstallationToolchainSpec
 import org.gradle.jvm.tasks.Jar
 import dev.nucleusframework.desktop.application.dsl.GraalvmChannel
 import dev.nucleusframework.desktop.application.dsl.GraalvmDistribution
 import dev.nucleusframework.desktop.application.dsl.NativeImageMarch
 import dev.nucleusframework.desktop.application.dsl.NativeImageOptimization
 import dev.nucleusframework.desktop.application.dsl.TargetFormat
+import dev.nucleusframework.desktop.application.tasks.AbstractCheckNativeDistributionRuntime
 import dev.nucleusframework.desktop.application.tasks.AbstractJLinkTask
 import dev.nucleusframework.desktop.application.tasks.AbstractJPackageTask
+import dev.nucleusframework.desktop.application.tasks.AbstractJvmToolOperationTask
 import dev.nucleusframework.desktop.application.tasks.AbstractProguardTask
+import org.jetbrains.compose.reload.gradle.AbstractComposeHotRun
+import org.jetbrains.compose.reload.gradle.ComposeHotRun
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.Locale
@@ -26,7 +33,9 @@ import javax.crypto.KeyGenerator
 plugins {
     idea
     kotlin("jvm")
+    kotlin("plugin.serialization")
     id("org.jetbrains.kotlin.plugin.compose")
+    id("org.jetbrains.compose")
     id("dev.nucleusframework")
 }
 
@@ -54,11 +63,12 @@ val hostOs = System.getProperty("os.name", "").lowercase(Locale.ROOT).let {
         else -> "unsupported"
     }
 }
-val hostArch = when (val arch = System.getProperty("os.arch", "").lowercase(Locale.ROOT)) {
+fun desktopArch(value: String) = when (val arch = value.lowercase(Locale.ROOT)) {
     "aarch64", "arm64" -> "aarch64"
     "amd64", "x86_64" -> "x64"
     else -> arch
 }
+val hostArch = desktopArch(System.getProperty("os.arch", ""))
 val nucleusTargetDir = when ("$hostOs-$hostArch") {
     "mac-aarch64" -> "darwin-aarch64"
     "mac-x64" -> "darwin-x64"
@@ -69,54 +79,61 @@ val nucleusTargetDir = when ("$hostOs-$hostArch") {
     else -> null
 }
 
-fun hasJvmciCompiler(home: File): Boolean =
-    File(home, "lib/libjvmcicompiler.dylib").exists() ||
-        File(home, "lib/libjvmcicompiler.so").exists() ||
-        File(home, "bin/jvmcicompiler.dll").exists()
-
-fun resolveRuntimeJavaHome(): File {
-    val override = providers.gradleProperty("desktopJavaHome")
-        .orElse(providers.environmentVariable("DLC_DESKTOP_JAVA_HOME"))
-        .orNull
-        ?.takeIf { it.isNotBlank() }
-    if (override != null) {
-        return File(override)
-    }
-    val candidates = listOf(
-        runCatching {
-            javaToolchains.launcherFor {
-                languageVersion.set(JavaLanguageVersion.of(17))
-                vendor.set(JvmVendorSpec.ADOPTIUM)
-            }.get().metadata.installationPath.asFile
-        }.getOrNull(),
-        runCatching {
-            javaToolchains.launcherFor {
-                languageVersion.set(JavaLanguageVersion.of(17))
-                vendor.set(JvmVendorSpec.AZUL)
-            }.get().metadata.installationPath.asFile
-        }.getOrNull(),
-        runCatching {
-            javaToolchains.launcherFor {
-                languageVersion.set(JavaLanguageVersion.of(17))
-            }.get().metadata.installationPath.asFile
-        }.getOrNull(),
-    ).filterNotNull()
-    return candidates.firstOrNull { !hasJvmciCompiler(it) }
-        ?: candidates.firstOrNull()
-        ?: File(System.getProperty("java.home"))
+interface DesktopJavaInstallations {
+    @get:Inject val registry: JavaInstallationRegistry
 }
 
-fun javaMajorVersion(home: File): Int {
-    val release = File(home, "release")
-    if (release.isFile) {
-        val match = Regex("""^JAVA_VERSION="(\d+)""", RegexOption.MULTILINE).find(release.readText())
-        if (match != null) return match.groupValues[1].toInt()
+data class DesktopJava(val home: File, val version: Runtime.Version, val vendor: String, val priority: Int, val build: Int) {
+    val channel = when {
+        version.pre().isPresent -> 0
+        (version.feature() - 17) % 4 == 0 -> 2
+        else -> 1
     }
-    return 17
+
+    fun tool(name: String): File = home.resolve("bin/$name" + if (File.separatorChar == '\\') ".exe" else "")
 }
 
-val runtimeJavaHome = resolveRuntimeJavaHome()
-val runtimeJavaMajor = javaMajorVersion(runtimeJavaHome)
+fun desktopJava(home: File): DesktopJava? {
+    val release = home.resolve("release")
+    if (!release.isFile) return null
+    val properties = Properties().apply { release.inputStream().use(::load) }
+    fun field(name: String) = properties.getProperty(name, "").removeSurrounding("\"")
+    if (desktopArch(field("OS_ARCH")) != hostArch) return null
+    val version = runCatching { Runtime.Version.parse(field("JAVA_VERSION")) }.getOrNull() ?: return null
+    if (version.feature() < 17) return null
+    val vendor = field("IMPLEMENTOR")
+    val priority = when {
+        field("GRAALVM_VERSION").isNotBlank() || vendor.contains("GraalVM", true) -> 5
+        vendor.contains("JetBrains", true) -> 4
+        vendor.contains("Azul", true) -> 3
+        vendor.contains("Oracle", true) -> 2
+        vendor.contains("Eclipse Adoptium", true) -> 1
+        else -> 0
+    }
+    val build = field("JAVA_RUNTIME_VERSION").substringAfter('+', "").takeWhile(Char::isDigit).toIntOrNull() ?: 0
+    return DesktopJava(home, version, vendor, priority, build).takeIf { it.tool("java").canExecute() }
+}
+
+val desktopOverride = providers.gradleProperty("desktopJavaHome")
+    .orElse(providers.environmentVariable("DLC_DESKTOP_JAVA_HOME"))
+    .orNull?.takeIf { it.isNotBlank() }?.let { path ->
+        requireNotNull(desktopJava(file(path))) { "Expected Java 17+ for $hostArch: $path" }
+    }
+val desktopJavas = if (desktopOverride != null) listOf(desktopOverride) else {
+    objects.newInstance<DesktopJavaInstallations>().registry.toolchains()
+        .filter { it.metadata.isValidInstallation }
+        .mapNotNull { desktopJava(it.metadata.javaHome.toFile()) }
+        .sortedWith(compareByDescending<DesktopJava> { it.channel }
+            .thenByDescending { it.version.feature() }
+            .thenByDescending { it.priority }
+            .thenByDescending { it.version }
+            .thenByDescending { it.build })
+}
+val runtimeJava = desktopJavas.firstOrNull() ?: error("Desktop requires Java 17+ for $hostArch")
+val packagingJava = desktopJavas.firstOrNull { jdk ->
+    (hostOs != "mac" || !jdk.vendor.equals("Homebrew", true)) &&
+        jdk.tool("jlink").canExecute() && jdk.tool("jpackage").canExecute()
+} ?: runtimeJava
 val desktopMainClass = "com.cozooo.dlc_manager.app.MainKt"
 
 val appJvmArgs = buildList {
@@ -253,8 +270,14 @@ val buildDcEditorFrontend = tasks.register<Exec>("buildDcEditorFrontend") {
     )
     outputs.dir(dcEditorDist)
     environment("DC_EDITOR_EMBEDDED", "true")
+    val npm = if (hostOs == "windows") "npm.cmd" else "npm"
+    val searchPath = providers.environmentVariable("PATH").orElse("").get()
+    val paths = searchPath.split(File.pathSeparator).filter { File(it).isAbsolute } +
+        if (hostOs == "mac") listOf("/opt/homebrew/bin", "/usr/local/bin") else emptyList()
+    val npmFile = paths.asSequence().map { File(it, npm) }.firstOrNull { it.isFile && it.canExecute() }
+    if (npmFile != null && hostOs == "mac") environment("PATH", npmFile.parent + File.pathSeparator + searchPath)
     commandLine(
-        if (hostOs == "windows") "npm.cmd" else "npm",
+        npmFile?.absolutePath ?: npm,
         "run",
         "build",
         "--",
@@ -331,7 +354,8 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:$serializationVersion")
     implementation("io.ktor:ktor-client-okhttp-jvm:$ktorVersion")
     implementation("com.cozooo.dlc_manager:dlc_fileops_helper:$fileOpsHelperVersion")
-    implementation("com.cozooo:dclanguage:0.2.0")
+    implementation("com.cozooo:dclanguage:0.2.1")
+    implementation("com.electronwill.night-config:toml:3.8.3")
     implementation("com.google.code.gson:gson:2.10.1")
     implementation("org.commonmark:commonmark:0.21.0")
     implementation("org.commonmark:commonmark-ext-gfm-strikethrough:0.21.0")
@@ -343,11 +367,46 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
+    executable = runtimeJava.tool("java").absolutePath
     jvmArgs("-Dfile.encoding=UTF-8")
 }
 
 tasks.withType<JavaExec>().configureEach {
     jvmArgs(appJvmArgs)
+    if (this is AbstractComposeHotRun) jvmArgs("--enable-native-access=ALL-UNNAMED")
+}
+
+tasks.withType<ComposeHotRun>().configureEach {
+    isAutoReloadEnabled.set(true)
+    if (desktopOverride != null && !providers.gradleProperty("compose.reload.jbr.binary").isPresent) {
+        javaLauncher.set(javaToolchains.launcherFor(objects.newInstance<SpecificInstallationToolchainSpec>(desktopOverride.home)))
+    }
+}
+
+// 并行构建会原地改写 JAR，已启动的 JVM 还在用旧的 ZIP 索引。
+abstract class DesktopRunJars : BuildService<BuildServiceParameters.None>, AutoCloseable {
+    private val directory = Files.createTempDirectory("dlc-desktop-run-").toFile()
+
+    fun snapshot(entry: File, buildRoot: File): File {
+        if (!entry.startsWith(buildRoot) || entry.extension != "jar") return entry
+        return entry.copyTo(directory.resolve(entry.relativeTo(buildRoot)))
+    }
+
+    override fun close() {
+        directory.deleteRecursively()
+    }
+}
+
+tasks.withType<JavaExec>().matching { it.name == "run" || it.name == "runRelease" }.configureEach {
+    val runJars = gradle.sharedServices.registerIfAbsent("desktopJars-$name", DesktopRunJars::class.java) {}
+    val buildRoot = layout.buildDirectory.get().asFile
+    val launchClasspath = objects.fileCollection()
+    usesService(runJars)
+    doFirst {
+        val exec = this as JavaExec
+        val snapshot = runJars.get()
+        exec.setClasspath(launchClasspath.from(exec.classpath.files.map { snapshot.snapshot(it, buildRoot) }))
+    }
 }
 
 val stripNonTargetNatives = tasks.register("stripNonTargetNatives") {
@@ -426,7 +485,7 @@ val stripNonTargetNatives = tasks.register("stripNonTargetNatives") {
     }
 }
 
-val runtimeCompressionArg = if (runtimeJavaMajor >= 21) "--compress=zip-9" else "--compress=2"
+val runtimeCompressionArg = if (packagingJava.version.feature() >= 21) "--compress=zip-9" else "--compress=2"
 tasks.withType<AbstractJLinkTask>().configureEach {
     stripJreFonts.set(true)
     freeArgs.add(runtimeCompressionArg)
@@ -434,7 +493,7 @@ tasks.withType<AbstractJLinkTask>().configureEach {
 
 nucleus {
     application {
-        javaHome = runtimeJavaHome.absolutePath
+        javaHome = runtimeJava.home.absolutePath
         mainClass = desktopMainClass
         jvmArgs(*appJvmArgs.toTypedArray())
         graalvm {
@@ -514,7 +573,14 @@ nucleus {
 }
 
 afterEvaluate {
+    if (runtimeJava != packagingJava) {
+        val jdk = packagingJava.home.absolutePath
+        tasks.withType<AbstractCheckNativeDistributionRuntime>().configureEach { jdkHome.set(jdk) }
+        tasks.withType<AbstractJvmToolOperationTask>().configureEach { javaHome.set(jdk) }
+        tasks.withType<AbstractProguardTask>().configureEach { javaHome.set(jdk) }
+    }
     tasks.named<Jar>("packageReleaseUberJarForCurrentOS") {
+        manifest.attributes("Enable-Native-Access" to "ALL-UNNAMED")
         destinationDirectory.set(layout.buildDirectory.dir("portable"))
         archiveFileName.set("dlc-desktop-manager-$appVersion-$hostOs-$hostArch.jar")
         exclude("META-INF/native-image/**", "META-INF/proguard/**", "META-INF/*.kotlin_module")

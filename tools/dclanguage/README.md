@@ -40,6 +40,26 @@ Saving preserves comments, unknown fields, and unchanged content by default. `re
 
 Applications can register required fields, types, and value constraints, then call `language.validate(document)`. See the [API and maintenance guide](DEVELOPMENT.md) for complete examples, typed access, categories, and save behavior, or the [format specification](SPEC.md) for the file syntax.
 
+## One entry per line
+
+Use `entryNames("items")` to read entries in order. `setEntries` writes one double-quoted entry per line, leaving fields and subsections intact.
+
+```java
+var list = DcDocuments.create();
+list.setEntries("items", java.util.List.of("path:/one", "path:/two#part"));
+DcDocuments.write(path, list);
+```
+
+```dc
+[items]
+"path:/one"
+"path:/two#part"
+```
+
+`read` reports syntax errors. To recover valid entries without changing the file, use `DcDocuments.readIgnoringInvalidEntries(path)`. To save the repaired document, use `DcDocuments.readAndCleanInvalidEntries(path)`.
+
+Pass section names after the path to require double-quoted entries in those sections. For example, `readIgnoringInvalidEntries(path, "items")` skips bare and single-quoted entries in `[items]` and conflicting root values such as `items = []`. The same arguments to `readAndCleanInvalidEntries` remove those invalid records. Other sections keep their own entry format.
+
 ## Build and verify
 
 With JDK 17 or later, run in this directory:

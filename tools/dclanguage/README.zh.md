@@ -40,6 +40,26 @@ identifier = "example"
 
 可以为应用注册必填字段、类型和取值约束，再调用 `language.validate(document)` 检查配置。完整示例、类型化 API、分类操作和保存行为见 [API 与维护说明](DEVELOPMENT.zh.md)，文件格式见 [语言规范](SPEC.zh.md)。
 
+## 每行一条的列表
+
+用 `entryNames("items")` 按顺序读取分区中的条目。`setEntries` 每行写一条，统一使用双引号，保留字段和子分区。
+
+```java
+var list = DcDocuments.create();
+list.setEntries("items", java.util.List.of("path:/one", "path:/two#part"));
+DcDocuments.write(path, list);
+```
+
+```dc
+[items]
+"path:/one"
+"path:/two#part"
+```
+
+`read` 遇到语法错误会报错。只想读取有效条目、保留原文件时，用 `DcDocuments.readIgnoringInvalidEntries(path)`；需要保存修复结果时，用 `DcDocuments.readAndCleanInvalidEntries(path)`。
+
+在路径后传入分区名，可以要求指定分区的条目使用双引号。例如，`readIgnoringInvalidEntries(path, "items")` 会跳过 `[items]` 中的裸行、单引号条目以及根级的 `items = []` 等冲突赋值。用相同参数调用 `readAndCleanInvalidEntries` 会移除这些无效记录。其他分区保留原有的条目格式。
+
 ## 构建和验证
 
 在本目录使用 JDK 17 或更新版本运行：

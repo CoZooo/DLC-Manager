@@ -1,6 +1,9 @@
 package com.cozooo.dclanguage;
 
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -13,7 +16,9 @@ public final class DcDocument {
     final DcObject original;
     final DcParser.Parsed source;
     final Set<List<String>> sectionPaths = new LinkedHashSet<>();
+    final Set<String> entrySections = new LinkedHashSet<>();
     final Map<List<String>, List<String>> renamedFrom = new LinkedHashMap<>();
+    private final Set<DcObject> entries = Collections.newSetFromMap(new IdentityHashMap<>());
     private boolean caseSensitive;
 
     public DcDocument(DcObject root) { this(Objects.requireNonNull(root).deepCopy(), null); }
@@ -22,6 +27,59 @@ public final class DcDocument {
         this.root = root;
         this.original = root.deepCopy();
         this.source = source;
+        if (source != null) {
+            for (var binding : source.bindings()) {
+                if (binding.kind() == DcParser.Kind.ENTRY && !source.sections().containsKey(binding.path())) {
+                    entries.add(valueAt(root, binding.path()).asObject());
+                }
+            }
+        }
+    }
+
+    boolean isEntry(DcValue value) {
+        return value instanceof DcObject object && object.isEmpty() && entries.contains(object);
+    }
+
+    public Set<String> entryNames(String category) {
+        DcObject section = category(category);
+        if (section == null) return Set.of();
+        Set<String> names = new LinkedHashSet<>();
+        for (var field : section.entrySet()) {
+            if (isEntry(field.getValue())) names.add(field.getKey());
+        }
+        return Collections.unmodifiableSet(names);
+    }
+
+    public DcDocument setEntries(String category, Collection<String> names) {
+        if (category == null || category.isBlank()) throw new IllegalArgumentException("Category name is blank");
+        String key = actualKey(root, category, caseSensitive);
+        DcObject section = root.getObject(key);
+        if (section == null && root.has(key)) throw new IllegalArgumentException("Category is a value: " + key);
+        Set<String> requested = new LinkedHashSet<>(Objects.requireNonNull(names));
+        for (String name : requested) {
+            if (name == null || name.isEmpty()) throw new IllegalArgumentException("Entry name is empty");
+            if (section != null && section.has(name) && !isEntry(section.get(name))) {
+                throw new IllegalArgumentException("Entry collides with a field or category: " + name);
+            }
+        }
+        if (section == null) {
+            section = new DcObject();
+            root.put(key, section);
+        }
+        section.entrySet().removeIf(field -> {
+            if (!isEntry(field.getValue()) || requested.contains(field.getKey())) return false;
+            entries.remove(field.getValue());
+            return true;
+        });
+        for (String name : requested) {
+            if (section.has(name)) continue;
+            DcObject entry = new DcObject();
+            entries.add(entry);
+            section.put(name, entry);
+        }
+        entrySections.add(key);
+        if (source != null && !original.has(key)) sectionPaths.add(List.of(key));
+        return this;
     }
 
     public DcDocument asSection(String... path) {

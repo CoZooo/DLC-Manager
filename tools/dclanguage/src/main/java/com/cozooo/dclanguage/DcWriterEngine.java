@@ -81,11 +81,11 @@ class DcWriterEngine {
     }
 
     static String preserve(DcDocument document) {
-        if (document.sectionPaths.isEmpty() && document.renamedFrom.isEmpty() && DcValues.same(document.original, document.root())) {
+        if (document.entrySections.isEmpty() && document.sectionPaths.isEmpty() && document.renamedFrom.isEmpty() && DcValues.same(document.original, document.root())) {
             return document.source.text();
         }
         DcWriterEngine writer = new DcWriterEngine(document);
-        if (writer.forcedSections.isEmpty() && writer.activeRenames.isEmpty() && DcValues.same(document.original, document.root())) {
+        if (document.entrySections.isEmpty() && writer.forcedSections.isEmpty() && writer.activeRenames.isEmpty() && DcValues.same(document.original, document.root())) {
             return document.source.text();
         }
         writer.compare(List.of(), document.original, document.root());
@@ -95,7 +95,7 @@ class DcWriterEngine {
     private void compare(List<String> path, DcValue previous, DcValue current) {
         if (forcedSections.contains(path)) {
             remove(path);
-            sectionAdditions.put(path, current.asObject().deepCopy());
+            sectionAdditions.put(path, current.asObject());
             return;
         }
         boolean requestedBelow = forcedSections.stream().anyMatch(section -> startsWith(section, path));
@@ -168,7 +168,7 @@ class DcWriterEngine {
     }
 
     private void add(List<String> path, DcValue value) {
-        List<String> owner = owner(path, false);
+        List<String> owner = document.isEntry(value) ? null : owner(path, false);
         if (owner != null) { updateOwned(owner, path, value); return; }
         List<String> parent = path.subList(0, path.size() - 1);
         additions.computeIfAbsent(parent, ignored -> new LinkedHashMap<>()).put(last(path), value);
@@ -213,7 +213,9 @@ class DcWriterEngine {
             if (deleted.contains(binding)) continue;
             String renamedKey = renamedBindings.get(path);
             boolean valueChanged = !DcValues.same(originals.get(path), entry.getValue());
-            if (renamedKey == null && !valueChanged) continue;
+            boolean listEntry = binding.kind() == DcParser.Kind.ENTRY && path.size() == 2
+                && document.entrySections.contains(path.get(0)) && !document.source.sections().containsKey(path);
+            if (renamedKey == null && !valueChanged && !listEntry) continue;
             DcValue current = entry.getValue();
             if (binding.kind() == DcParser.Kind.VALUE) {
                 int start = binding.start() == 0 && text.startsWith("\uFEFF") ? 1 : binding.start();
@@ -231,10 +233,14 @@ class DcWriterEngine {
                     edits.add(new Edit(start, binding.valueEnd(), comments + head + value));
                 }
             } else {
-                String keyText = formatKey(renamedKey != null ? renamedKey : last(binding.path()));
                 if (!valueChanged && current instanceof DcObject obj && obj.isEmpty()) {
-                    edits.add(new Edit(binding.keyStart(), binding.keyEnd(), keyText));
+                    String name = renamedKey != null ? renamedKey : last(path);
+                    String formatted = listEntry ? quote(name) : formatKey(name);
+                    if (!text.substring(binding.keyStart(), binding.keyEnd()).equals(formatted)) {
+                        edits.add(new Edit(binding.keyStart(), binding.keyEnd(), formatted));
+                    }
                 } else {
+                    String keyText = formatKey(renamedKey != null ? renamedKey : last(binding.path()));
                     String replacement = binding.indent() + keyText + " " + TOKEN_ASSIGNMENT + " " + formatValue(current, "");
                     int end = binding.commentStart() < 0 ? contentEnd(binding.end()) : binding.commentStart();
                     if (binding.commentStart() >= 0) replacement += " ";
@@ -258,9 +264,10 @@ class DcWriterEngine {
                 appendHeaderPath(addition, path, newline);
             }
             String indent = existing ? section.indent() : sectionIndent(path);
+            String entryIndent = existing && section.bodyIndent == null && hasSectionHeader(path) ? section.headerIndent : indent;
             for (var value : entry.getValue().entrySet()) {
-                addition.append(indent).append(formatKey(value.getKey())).append(" ").append(TOKEN_ASSIGNMENT).append(" ")
-                    .append(formatValue(value.getValue(), "")).append(newline);
+                String lineIndent = document.isEntry(value.getValue()) ? entryIndent : indent;
+                writeField(addition, document, value, lineIndent, newline);
             }
         }
         for (var entry : sectionAdditions.entrySet()) {
@@ -268,7 +275,7 @@ class DcWriterEngine {
             if (!policy("allowDottedCategories") && entry.getKey().size() > 1) {
                 appendHeaderPath(section, entry.getKey().subList(0, entry.getKey().size() - 1), "\n");
             }
-            writeObject(section, entry.getValue(), entry.getKey());
+            writeObject(section, document, entry.getValue(), entry.getKey());
             StringBuilder addition = insertions.computeIfAbsent(text.length(), ignored -> new StringBuilder());
             if (!addition.isEmpty()) addition.append(newline);
             addition.append(section.toString().replace("\n", newline));
@@ -325,6 +332,10 @@ class DcWriterEngine {
     }
 
     private String retainedComments(String source, String indent) {
+        return retainedComments(source, indent, newline);
+    }
+
+    static String retainedComments(String source, String indent, String newline) {
         StringBuilder comments = new StringBuilder();
         for (int i = 0; i < source.length();) {
             if (stringAt(source, i) != null) {
@@ -340,13 +351,13 @@ class DcWriterEngine {
         return comments.toString();
     }
 
-    static String normalize(DcObject root) {
+    static String normalize(DcDocument document) {
         StringBuilder out = new StringBuilder();
-        writeObject(out, root, List.of());
+        writeObject(out, document, document.root(), List.of());
         return out.toString();
     }
 
-    private static void writeObject(StringBuilder out, DcObject object, List<String> path) {
+    private static void writeObject(StringBuilder out, DcDocument document, DcObject object, List<String> path) {
         boolean qualified = policy("allowDottedCategories");
         String indent = sectionIndent(path);
         if (!path.isEmpty()) {
@@ -355,14 +366,26 @@ class DcWriterEngine {
             out.append(indent).append(TOKEN_CATEGORY_OPEN).append(header).append(TOKEN_CATEGORY_CLOSE).append('\n');
         }
         for (var entry : object.entrySet()) {
-            if (!entry.getValue().isObject()) {
-                out.append(indent).append(formatKey(entry.getKey())).append(" ").append(TOKEN_ASSIGNMENT).append(" ")
-                    .append(formatValue(entry.getValue(), "")).append('\n');
+            if (!entry.getValue().isObject() || document.isEntry(entry.getValue())) {
+                writeField(out, document, entry, indent, "\n");
             }
         }
         for (var entry : object.entrySet()) {
-            if (entry.getValue() instanceof DcObject child) writeObject(out, child, DcParser.append(path, entry.getKey()));
+            if (entry.getValue() instanceof DcObject child && !document.isEntry(child)) {
+                writeObject(out, document, child, DcParser.append(path, entry.getKey()));
+            }
         }
+    }
+
+    private static void writeField(StringBuilder out, DcDocument document, Map.Entry<String, DcValue> field, String indent, String newline) {
+        out.append(indent);
+        if (document.isEntry(field.getValue())) {
+            out.append(quote(field.getKey()));
+        } else {
+            out.append(formatKey(field.getKey())).append(" ").append(TOKEN_ASSIGNMENT).append(" ")
+                .append(formatValue(field.getValue(), ""));
+        }
+        out.append(newline);
     }
 
     static String formatValue(DcValue value, String original) {

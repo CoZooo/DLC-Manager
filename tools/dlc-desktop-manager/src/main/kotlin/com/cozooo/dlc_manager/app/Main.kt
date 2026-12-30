@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.rememberWindowState
 import com.cozooo.dclanguage.DcDocuments
+import com.cozooo.dlc_manager.author.update.InstallRehearsal
 import com.cozooo.dlc_manager.client.download.DlcHttpClient
 import com.cozooo.dlc_manager.core.DlcDcDefinition
 import com.cozooo.dlc_manager.i18n.I18n
@@ -66,6 +67,8 @@ import com.cozooo.dlc_manager.theme.DlcMotion
 import com.cozooo.dlc_manager.theme.DlcTheme
 import com.cozooo.dlc_manager.theme.LocalDlcTextStyles
 import com.cozooo.dlc_manager.ui.components.DlcModalHost
+import com.cozooo.dlc_manager.ui.components.ModalContent
+import com.cozooo.dlc_manager.ui.components.ModalController
 import com.cozooo.dlc_manager.ui.components.LocalClipboardWriter
 import com.cozooo.dlc_manager.ui.components.loadResourcePainter
 import com.cozooo.dlc_manager.ui.overlays.ConfigOverlay
@@ -83,6 +86,7 @@ import dev.nucleusframework.window.WindowBackground
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.awt.datatransfer.StringSelection
 import java.net.InetSocketAddress
 import java.net.URI
@@ -90,6 +94,10 @@ import java.nio.file.Path
 import kotlin.io.path.isDirectory
 
 fun main(args: Array<String>) {
+    if (args.contentEquals(arrayOf(InstallRehearsal.ARGUMENT))) {
+        InstallRehearsal.runChild()
+        return
+    }
     LocalDownloadProxy.install()
     if (args.contentEquals(arrayOf("--self-test"))) {
         val document = DcDocuments.readText("[appearance]\nlayout = \"launcher\"\n")
@@ -97,6 +105,9 @@ fun main(args: Array<String>) {
         check(I18n.translations("zh_cn").containsKey("dlc_manager.launcher.library"))
         check(AppController::class.java.getResource("/author-tools/dc-editor/index.html") != null)
         check(AppController::class.java.getResource(appIconPath) != null)
+        val modal = ModalController()
+        modal.confirm(I18n.tr("dlc_manager.home.author_title"), I18n.tr("dlc_manager.author.draft_unsaved")) {}
+        check((modal.active as? ModalContent.Dialog)?.actions?.size == 2)
         checkCatalogClient()
         println("DLC Desktop Manager self-test passed")
         return
@@ -147,6 +158,35 @@ private fun runDesktop(
         val controller = remember {
             AppController(scope, DesktopPlatformProvider(), library = library, initialLibrary = initial)
         }
+        var closing by remember { mutableStateOf(false) }
+        val requestClose: () -> Unit = {
+            if (!closing) {
+                closing = true
+                scope.launch {
+                    val projectsSaved = runCatching {
+                        withTimeoutOrNull(3000) { controller.authorUpdates.flushDraft() } == true
+                    }.getOrDefault(false)
+                    val editorSaved = runCatching { controller.authorTools.flushDraft() }.getOrDefault(false)
+                    closing = false
+                    if (controller.authorUpdates.writing) {
+                        controller.modalController.alert(
+                            I18n.tr("dlc_manager.home.author_title"),
+                            I18n.tr("dlc_manager.author.update.exit_busy"),
+                        )
+                    } else if (projectsSaved && editorSaved) {
+                        exitApplication()
+                    } else {
+                        controller.modalController.confirm(
+                            I18n.tr("dlc_manager.home.author_title"),
+                            I18n.tr(if (!projectsSaved) "dlc_manager.author.update.exit_failed" else "dlc_manager.author.draft_unsaved"),
+                            confirmText = I18n.tr("dlc_manager.close"),
+                            cancelText = I18n.tr("dlc_manager.common.cancel"),
+                            richText = false,
+                        ) { exitApplication() }
+                    }
+                }
+            }
+        }
 
         DisposableEffect(controller) {
             onDispose { controller.shutdown() }
@@ -157,7 +197,7 @@ private fun runDesktop(
                 val windowTitle = tr("dlc_manager.window_title")
                 NucleusDecoratedWindowTheme(isDark = DlcColors.dark) {
                     DecoratedWindow(
-                        onCloseRequest = { exitApplication() },
+                        onCloseRequest = requestClose,
                         state = windowState,
                         undecorated = true,
                         title = windowTitle,
@@ -194,7 +234,7 @@ private fun runDesktop(
                                 })
                                 if (controller.showingLauncherHome && artwork.painter != null) LauncherBackdrop(artwork.painter)
                                 Column(Modifier.fillMaxSize()) {
-                                    LauncherTitleBar(controller, nucleusWindow, appIcon) { exitApplication() }
+                                    LauncherTitleBar(controller, nucleusWindow, appIcon, requestClose)
                                     AppRoot(controller, hasArtwork = artwork.loading || artwork.painter != null)
                                 }
                             }

@@ -13,14 +13,15 @@
 #include <stdlib.h>
 #include <wchar.h>
 #include "payload.h"
+#include "java_version.h"
 
 #define CAP 32768
 #if defined(_M_ARM64) || defined(__aarch64__)
-#define JVM_ARCH "aarch64"
 #define ARCH_LABEL L"ARM64"
+#define MC_PLATFORM L"windows-arm64"
 #elif defined(_M_X64) || defined(__x86_64__)
-#define JVM_ARCH "amd64"
 #define ARCH_LABEL L"x64"
+#define MC_PLATFORM L"windows-x64"
 #else
 #error A 64-bit Windows build is required
 #endif
@@ -35,52 +36,67 @@ static int fail(const wchar_t *en, const wchar_t *zh) {
     return 1;
 }
 
-static BOOL matchesJava(const wchar_t *home) {
-    if (!home || !*home || !((home[1] == L':') && (home[2] == L'\\' || home[2] == L'/'))) return FALSE;
-    if (FAILED(StringCchPrintfW(java, CAP, L"%s\\release", home))) return FALSE;
-    FILE *release = _wfopen(java, L"rb");
-    if (!release) return FALSE;
-    BOOL version = FALSE, arch = FALSE;
-    char line[512];
-    while (fgets(line, sizeof(line), release)) {
-        if (!strncmp(line, "JAVA_VERSION=\"", 14)) version = atoi(line + 14) >= 17;
-        if (!strncmp(line, "OS_ARCH=\"" JVM_ARCH "\"", sizeof("OS_ARCH=\"" JVM_ARCH "\"") - 1)) arch = TRUE;
-    }
+static void considerJava(const wchar_t *home) {
+    static JavaVersion best;
+    if (!home || !*home || home[1] != L':' || (home[2] != L'\\' && home[2] != L'/')) return;
+    wchar_t candidate[CAP];
+    if (FAILED(StringCchPrintfW(candidate, CAP, L"%s\\release", home))) return;
+    FILE *release = _wfopen(candidate, L"rb");
+    if (!release) return;
+    JavaVersion version;
+    BOOL valid = readJavaVersion(release, &version);
     fclose(release);
-    if (!version || !arch) return FALSE;
-    if (FAILED(StringCchPrintfW(java, CAP, L"%s\\bin\\%s", home, selfTest ? L"java.exe" : L"javaw.exe"))) return FALSE;
-    return GetFileAttributesW(java) != INVALID_FILE_ATTRIBUTES;
+    if (!valid || compareJavaVersions(&version, &best) <= 0) return;
+    if (FAILED(StringCchPrintfW(candidate, CAP, L"%s\\bin\\%s", home, selfTest ? L"java.exe" : L"javaw.exe"))) return;
+    DWORD attrs = GetFileAttributesW(candidate);
+    if (attrs == INVALID_FILE_ATTRIBUTES || attrs & FILE_ATTRIBUTE_DIRECTORY) return;
+    StringCchCopyW(java, CAP, candidate);
+    best = version;
 }
 
-static BOOL registryJava(HKEY hive, const wchar_t *base) {
+static void registryJava(HKEY hive, const wchar_t *base) {
     HKEY key;
-    if (RegOpenKeyExW(hive, base, 0, KEY_READ, &key) != ERROR_SUCCESS) return FALSE;
-    BOOL found = FALSE;
+    if (RegOpenKeyExW(hive, base, 0, KEY_READ, &key) != ERROR_SUCCESS) return;
     wchar_t version[256], home[CAP];
-    for (DWORD i = 0; !found; i++) {
+    for (DWORD i = 0;; i++) {
         DWORD len = ARRAYSIZE(version), bytes = sizeof(home);
         if (RegEnumKeyExW(key, i, version, &len, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) break;
         if (RegGetValueW(key, version, L"JavaHome", RRF_RT_REG_SZ, NULL, home, &bytes) == ERROR_SUCCESS) {
-            found = matchesJava(home);
+            considerJava(home);
         }
     }
     RegCloseKey(key);
-    return found;
+}
+
+static void scanJava(const wchar_t *root, const wchar_t *folder, BOOL minecraft) {
+    wchar_t path[CAP];
+    if (FAILED(StringCchPrintfW(path, CAP, L"%s\\%s\\*", root, folder))) return;
+    WIN32_FIND_DATAW data;
+    HANDLE entries = FindFirstFileW(path, &data);
+    if (entries == INVALID_HANDLE_VALUE) return;
+    do {
+        if (!(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || data.cFileName[0] == L'.') continue;
+        const wchar_t *format = minecraft ? L"%s\\%s\\%s\\" MC_PLATFORM L"\\%s" : L"%s\\%s\\%s";
+        if (SUCCEEDED(StringCchPrintfW(path, CAP, format, root, folder, data.cFileName, data.cFileName)))
+            considerJava(path);
+    } while (FindNextFileW(entries, &data));
+    FindClose(entries);
 }
 
 static BOOL findJava(void) {
     wchar_t path[CAP];
-    const wchar_t *variables[] = { L"DLC_DESKTOP_JAVA_HOME", L"JAVA_HOME" };
-    for (size_t i = 0; i < ARRAYSIZE(variables); i++) {
-        DWORD length = GetEnvironmentVariableW(variables[i], path, CAP);
-        if (length && length < CAP && matchesJava(path)) return TRUE;
-    }
+    DWORD length = GetEnvironmentVariableW(L"DLC_DESKTOP_JAVA_HOME", path, CAP);
+    if (length && length < CAP) considerJava(path);
+    if (java[0]) return TRUE;
+    length = GetEnvironmentVariableW(L"JAVA_HOME", path, CAP);
+    if (length && length < CAP) considerJava(path);
     const wchar_t *keys[] = { L"SOFTWARE\\JavaSoft\\JDK", L"SOFTWARE\\JavaSoft\\JRE",
         L"SOFTWARE\\JavaSoft\\Java Development Kit", L"SOFTWARE\\JavaSoft\\Java Runtime Environment" };
     for (size_t i = 0; i < ARRAYSIZE(keys); i++) {
-        if (registryJava(HKEY_CURRENT_USER, keys[i]) || registryJava(HKEY_LOCAL_MACHINE, keys[i])) return TRUE;
+        registryJava(HKEY_CURRENT_USER, keys[i]);
+        registryJava(HKEY_LOCAL_MACHINE, keys[i]);
     }
-    DWORD length = GetEnvironmentVariableW(L"PATH", path, CAP);
+    length = GetEnvironmentVariableW(L"PATH", path, CAP);
     if (length && length < CAP) {
         wchar_t *next = NULL;
         for (wchar_t *dir = wcstok_s(path, L";", &next); dir; dir = wcstok_s(NULL, L";", &next)) {
@@ -89,23 +105,22 @@ static BOOL findJava(void) {
             while (size && (dir[size - 1] == L'"' || dir[size - 1] == L'\\')) dir[--size] = 0;
             if (size > 4 && !_wcsicmp(dir + size - 4, L"\\bin")) {
                 dir[size - 4] = 0;
-                if (matchesJava(dir)) return TRUE;
+                considerJava(dir);
             }
         }
     }
-    PWSTR roaming;
-    if (SUCCEEDED(SHGetKnownFolderPath(&FOLDERID_RoamingAppData, 0, NULL, &roaming))) {
-        const wchar_t *runtimes[] = { L"java-runtime-delta", L"java-runtime-gamma", L"java-runtime-beta" };
-        for (size_t i = 0; i < ARRAYSIZE(runtimes); i++) {
-            if (SUCCEEDED(StringCchPrintfW(path, CAP, L"%s\\.minecraft\\runtime\\%s\\windows-x64\\%s",
-                roaming, runtimes[i], runtimes[i])) && matchesJava(path)) {
-                CoTaskMemFree(roaming);
-                return TRUE;
-            }
-        }
-        CoTaskMemFree(roaming);
+    PWSTR root;
+    if (SUCCEEDED(SHGetKnownFolderPath(&FOLDERID_ProgramFiles, 0, NULL, &root))) {
+        const wchar_t *folders[] = { L"Java", L"Eclipse Adoptium", L"Microsoft", L"Zulu", L"Amazon Corretto",
+            L"BellSoft", L"Semeru", L"GraalVM" };
+        for (size_t i = 0; i < ARRAYSIZE(folders); i++) scanJava(root, folders[i], FALSE);
+        CoTaskMemFree(root);
     }
-    return FALSE;
+    if (SUCCEEDED(SHGetKnownFolderPath(&FOLDERID_RoamingAppData, 0, NULL, &root))) {
+        scanJava(root, L".minecraft\\runtime", TRUE);
+        CoTaskMemFree(root);
+    }
+    return java[0] != 0;
 }
 
 static HANDLE verifyJar(const BYTE *data, DWORD size) {

@@ -42,7 +42,8 @@ def merge(inputs, cache, output):
     files.append(artifact(cache, "dev.nucleusframework", "nucleus.angle-natives", angle))
     with ZipFile(output, "w", compression=ZIP_DEFLATED, compresslevel=7) as out:
         out.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\r\n"
-                     "Main-Class: com.cozooo.dlc_manager.app.MainKt\r\nMulti-Release: true\r\n\r\n")
+                     "Main-Class: com.cozooo.dlc_manager.app.MainKt\r\n"
+                     "Multi-Release: true\r\nEnable-Native-Access: ALL-UNNAMED\r\n\r\n")
         for source in sorted(inputs.glob("*.jar")):
             if source.name.startswith(("nucleus.menu-macos-", "nucleus.sf-symbols-", "skiko-awt-runtime-all-")):
                 continue

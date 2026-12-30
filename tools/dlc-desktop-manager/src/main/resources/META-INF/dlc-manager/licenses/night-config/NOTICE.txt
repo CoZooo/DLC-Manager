@@ -1,0 +1,10 @@
+DLC Desktop Manager uses NightConfig Core and TOML 3.8.3 by TheElectronWill
+to read Forge and NeoForge metadata. These libraries are licensed under
+the GNU Lesser General Public License v3.0. See LGPL-3.0.txt and GPL-3.0.txt.
+
+Source: https://github.com/TheElectronWill/night-config/tree/v3.8.3
+Artifacts: com.electronwill.night-config:core:3.8.3 and com.electronwill.night-config:toml:3.8.3
+Desktop build: tools/dlc-desktop-manager/build.gradle.kts
+To build with replacement libraries, substitute both modules in that build
+and run ./gradlew --project-dir tools/dlc-desktop-manager packagePortableJar.
+The distribution build optimizes and removes unused classes with ProGuard.

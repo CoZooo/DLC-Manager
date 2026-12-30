@@ -17,6 +17,16 @@ public final class DcDocuments {
         return readText(Files.readString(Objects.requireNonNull(path), StandardCharsets.UTF_8));
     }
 
+    public static DcDocument readIgnoringInvalidEntries(Path path, String... doubleQuotedSections) throws IOException {
+        return DcRecovery.read(path, doubleQuotedSections).document();
+    }
+
+    public static DcDocument readAndCleanInvalidEntries(Path path, String... doubleQuotedSections) throws IOException {
+        var recovered = DcRecovery.read(path, doubleQuotedSections);
+        if (recovered.changed()) write(path, recovered.document());
+        return recovered.document();
+    }
+
     public static java.util.List<DcCategoryHeader> categoryHeaders(String text) throws DcParseException {
         return DcParser.categoryHeaders(Objects.requireNonNull(text));
     }
@@ -77,7 +87,7 @@ public final class DcDocuments {
             var value = DcDocument.valueAt(document.root(), path);
             if (!(value instanceof DcObject)) throw new IllegalArgumentException("Category is missing or is not an object: " + path);
         }
-        String text = options == DcWriteOptions.NORMALIZE || document.source == null ? DcWriter.normalize(document.root()) : DcWriter.preserve(document);
+        String text = options == DcWriteOptions.NORMALIZE || document.source == null ? DcWriter.normalize(document) : DcWriter.preserve(document);
         try {
             if (!DcValues.same(DcParser.parse(text).root(), document.root())) throw new IllegalStateException("Written document differs from its values");
         } catch (DcParseException exception) { throw new IllegalStateException("Cannot write document without data loss", exception); }

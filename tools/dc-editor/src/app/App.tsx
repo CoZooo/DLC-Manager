@@ -22,6 +22,7 @@ import {
   isEditorTargetVersion
 } from "../schemas/versionedSchemas";
 import { EditorBackend } from "../services/backend/EditorBackend";
+import type { DesktopDraft } from "../services/document/desktopDraft";
 import { LocalBackend } from "../services/backend/LocalBackend";
 import {
   deriveDocumentNaming,
@@ -110,12 +111,12 @@ function isEditorViewValue(value: unknown): value is EditorView {
   return value === "form" || value === "raw" || value === "preview" || value === "validation";
 }
 
-function loadPersistedState(): PersistedAppState | null {
+function loadPersistedState(draft?: DesktopDraft): PersistedAppState | null {
   if (typeof window === "undefined") {
     return null;
   }
   try {
-    const raw = window.sessionStorage.getItem(APP_STATE_STORAGE_KEY);
+    const raw = draft ? draft.initial : window.sessionStorage.getItem(APP_STATE_STORAGE_KEY);
     if (!raw) {
       return null;
     }
@@ -341,7 +342,7 @@ function isEditableFocusTarget(target: EventTarget | null): boolean {
   return Boolean(target.closest("[contenteditable='true']"));
 }
 
-export function App() {
+export function App({ draft }: { draft?: DesktopDraft }) {
   const initialLocale = loadInitialLocale();
   const initialThemeRef = useRef<{ theme: EditorTheme; explicit: boolean } | null>(null);
   if (initialThemeRef.current === null) {
@@ -357,7 +358,8 @@ export function App() {
   });
   const preserveStructuredDraftRef = useRef<string | null>(null);
   const currentDocumentIdRef = useRef<string | null>(null);
-  const persisted = loadPersistedState();
+  const [persisted] = useState(() => loadPersistedState(draft));
+  const [draftNotice, setDraftNotice] = useState(draft?.notice);
   const [locale, setLocale] = useState<EditorLocale>(initialLocale);
   const [theme, setTheme] = useState<EditorTheme>(initialThemeRef.current.theme);
   const [targetVersion, setTargetVersion] = useState<EditorTargetVersion>(persisted?.targetVersion ?? "5.0");
@@ -496,26 +498,37 @@ export function App() {
     }
   }, [activeView, allowPreview]);
 
-  useEffect(() => {
-    if (typeof window === "undefined") {
-      return;
-    }
-    const snapshot: PersistedAppState = {
-      targetVersion,
-      currentType,
-      documents,
-      activeDocumentId,
-      activeView,
-      sidebarVisible,
-      homeVisible,
-      status
+  useLayoutEffect(() => {
+    if (!draft) return;
+    draft.onNotice = setDraftNotice;
+    window.__dlcEditorFlushDraft = draft.flush;
+    const flush = () => { void draft.flush(); };
+    window.addEventListener("pagehide", flush);
+    document.addEventListener("visibilitychange", flush);
+    return () => {
+      draft.onNotice = undefined;
+      delete window.__dlcEditorFlushDraft;
+      window.removeEventListener("pagehide", flush);
+      document.removeEventListener("visibilitychange", flush);
     };
+  }, [draft]);
+
+  const snapshot = useMemo<PersistedAppState>(() => ({
+    targetVersion, currentType, documents, activeDocumentId, activeView, sidebarVisible, homeVisible, status
+  }), [targetVersion, currentType, documents, activeDocumentId, activeView, sidebarVisible, homeVisible, status]);
+
+  useLayoutEffect(() => {
+    draft?.stage(JSON.stringify(snapshot));
+  }, [draft, snapshot]);
+
+  useEffect(() => {
+    if (draft || typeof window === "undefined") return;
     try {
       window.sessionStorage.setItem(APP_STATE_STORAGE_KEY, JSON.stringify(snapshot));
     } catch {
       return;
     }
-  }, [targetVersion, currentType, documents, activeDocumentId, activeView, sidebarVisible, homeVisible, status]);
+  }, [draft, snapshot]);
 
   useEffect(() => {
     if (typeof window === "undefined") {
@@ -557,6 +570,7 @@ export function App() {
             return previous;
           }
           const current = previous[index];
+          if (draft && current.rawText !== editingDocument.rawText) return previous;
           const keepStructuredDraft = preserveStructuredDraftRef.current === current.id;
           const model = keepStructuredDraft ? current.structuredModel : parsed.model;
           const naming = deriveDocumentNaming(current, parsed.issues.some((issue) => issue.severity === "error") ? null : model, targetVersion);
@@ -601,7 +615,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [backend, editingDocument?.id, editingDocument?.rawText, editingDocument?.type, hostDc]);
+  }, [backend, draft, editingDocument?.id, editingDocument?.rawText, editingDocument?.type, hostDc]);
 
   useEffect(() => {
     if (history.docId === (editingDocument?.id ?? null)) {
@@ -898,6 +912,10 @@ export function App() {
             return previous;
           }
           const copy = [...previous];
+          if (draft && (copy[index].rawText !== editingDocument.rawText || copy[index].name !== editingDocument.name)) {
+            copy[index] = { ...copy[index], originalName: saveName, originalText: textToSave, isDirty: true };
+            return copy;
+          }
           copy[index] = {
             ...copy[index],
             name: saveName,
@@ -1071,6 +1089,11 @@ export function App() {
         onSave={saveDocument}
       />
 
+      {draftNotice && (
+        <div className="issue warning" role="status">
+          {t(locale, draftNotice.key, { path: draftNotice.path ?? "" })}
+        </div>
+      )}
       <div className={`workspace${sidebarVisible ? "" : " workspace-collapsed"}`}>
         <div className={`sidebar-shell${sidebarVisible ? "" : " sidebar-shell-collapsed"}`}>
           <Sidebar

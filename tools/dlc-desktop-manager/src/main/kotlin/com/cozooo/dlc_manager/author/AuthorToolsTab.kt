@@ -99,6 +99,11 @@ class AuthorToolsController(
         evalJs = evaluator
     }
 
+    internal suspend fun flushDraft(): Boolean {
+        val evaluate = evalJs ?: return true
+        return server?.flushDraft(evaluate) ?: true
+    }
+
     internal fun applyWebViewCursor(cssCursor: String) {
         if (Platform.Current != Platform.MacOS || !editorVisible) return
         scope.launch(Dispatchers.Main) {

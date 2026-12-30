@@ -12,7 +12,7 @@ afterEvaluate {
         description = "Build the desktop launcher for macOS or Windows using the player's installed Java runtime."
         dependsOn("packagePortableJar")
         inputs.file(jarFile)
-        inputs.files(portableSources.asFileTree.matching { include("*.c", "*.m", "*.py") })
+        inputs.files(portableSources.asFileTree.matching { include("*.c", "*.h", "*.m", "*.py") })
         inputs.dir(layout.projectDirectory.dir("packaging/icons"))
         outputs.dir(packageOutput)
         commandLine(python.get(), portableSources.file("build.py").asFile,

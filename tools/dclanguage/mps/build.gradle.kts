@@ -15,7 +15,7 @@ tasks.withType<JavaCompile>().configureEach { options.release.set(21) }
 dependencies {
     if (providers.gradleProperty("dcLibraryJar").isPresent) {
         implementation(files(providers.gradleProperty("dcLibraryJar").get()))
-    } else implementation("com.cozooo:dclanguage:0.2.0")
+    } else implementation("com.cozooo:dclanguage:0.2.1")
     compileOnly(mpsLibraries)
     testImplementation(mpsLibraries)
     testImplementation("org.junit.jupiter:junit-jupiter:5.10.3")

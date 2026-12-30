@@ -64,6 +64,10 @@ class DcParserEngine {
     }
 
     static Parsed parse(String text) throws DcParseException {
+        return parse(text, null);
+    }
+
+    static Parsed parse(String text, DcRecovery recovery) throws DcParseException {
         DcObject root = new DcObject();
         List<Binding> bindings = new ArrayList<>();
         Map<List<String>, Section> sections = new LinkedHashMap<>();
@@ -74,93 +78,114 @@ class DcParserEngine {
         Set<List<String>> assigned = new HashSet<>();
         int offset = 0;
         while (offset < text.length()) {
-            int lineStart = offset;
-            int lineEnd = lineEnd(text, offset);
-            int end = afterLine(text, lineEnd);
-            int start = lineStart;
-            if (start == 0 && text.startsWith("\uFEFF")) {
-                if (!policy("allowBom")) throw error("BOM is disabled by the language definition", text, 0);
-                start++;
-            }
-            while (start < lineEnd && (text.charAt(start) == ' ' || text.charAt(start) == '\t')) start++;
-            String indent = text.substring(lineStart == 0 && text.startsWith("\uFEFF") ? 1 : lineStart, start);
-            int contentEnd = commentStart(text, start, lineEnd);
-            String content = text.substring(start, contentEnd).trim();
-            if (content.isEmpty()) { offset = end; continue; }
-            if (content.startsWith(TOKEN_CATEGORY_OPEN)) {
-                if (!content.endsWith(TOKEN_CATEGORY_CLOSE) || content.startsWith(TOKEN_CATEGORY_OPEN + TOKEN_CATEGORY_OPEN)) throw error("Invalid category header", text, start);
-                List<String> names = keys(content.substring(TOKEN_CATEGORY_OPEN.length(), content.length() - TOKEN_CATEGORY_CLOSE.length()), text, start + TOKEN_CATEGORY_OPEN.length());
-                if (names.size() > 1) while (frames.size() > 1) frames.pop();
-                else while (frames.size() > 1 && frames.peek().indent() >= indent.length()) frames.pop();
-                List<String> path = names.size() > 1 ? names : append(frames.peek().path(), names.get(0));
-                DcObject object = ensure(root, path, text, start);
-                Section section = new Section(path, end, indent);
-                sections.put(path, section);
-                bindings.add(new Binding(path, Kind.SECTION, lineStart, end, -1, -1, -1, -1, contentEnd < lineEnd ? contentEnd : -1, indent));
-                frames.push(new Frame(indent.length(), path, object, section, false));
+            Deque<Frame> previous = recovery == null ? null : new ArrayDeque<>(frames);
+            try {
+                offset = parseLine(text, offset, root, bindings, sections, frames, assigned, recovery);
+            } catch (DcParseException error) {
+                if (recovery == null) throw error;
+                frames = previous;
+                int end = afterLine(text, lineEnd(text, offset));
+                recovery.skip(text, offset, end, "");
                 offset = end;
-                continue;
             }
-            closeBlocks(frames, indent.length());
-            int eq = assignment(content);
-            if (eq < 0) {
-                boolean block = content.endsWith(TOKEN_BLOCK);
-                if (block && !policy("allowColonCategories")) throw error("Object blocks are disabled", text, start);
-                if (!block && !policy("allowBareEntries")) throw error("Bare entries are disabled", text, start);
-                boolean trailing = !block && content.endsWith(TOKEN_ITEM_SEPARATOR);
-                if (trailing && !policy("allowTrailingComma")) throw error("Trailing separators are disabled", text, start);
-                String label = block ? content.substring(0, content.length() - TOKEN_BLOCK.length())
-                    : trailing ? content.substring(0, content.length() - TOKEN_ITEM_SEPARATOR.length()) : content;
-                String name = key(label, text, start);
-                int keyStart = start;
-                while (keyStart < contentEnd && text.charAt(keyStart) <= ' ') keyStart++;
-                int keyEnd = block ? -1 : keyStart + label.length();
-                if (!block) {
-                    while (keyEnd > keyStart && text.charAt(keyEnd - 1) <= ' ') keyEnd--;
-                }
-                Frame parent = frames.peek();
-                List<String> path = append(parent.path(), name);
-                DcObject object = ensure(root, path, text, start);
-                Kind kind = block ? Kind.SECTION : Kind.ENTRY;
-                if (!block && !assigned.add(path)) throw error("Duplicate entry: " + name, text, start);
-                bindings.add(new Binding(path, kind, lineStart, end, block ? -1 : keyStart, keyEnd, -1, -1, contentEnd < lineEnd ? contentEnd : -1, indent));
-                if (block) {
-                    Section section = new Section(path, end, indent);
-                    sections.put(path, section);
-                    frames.push(new Frame(indent.length(), path, object, section, true));
-                } else {
-                    parent.section().insertAt = end;
-                    parent.section().bodyIndent = indent;
-                }
-                offset = end;
-                continue;
-            }
-            String name = key(content.substring(0, eq), text, start);
-            Frame frame = frames.peek();
-            List<String> path = append(frame.path(), name);
-            if (!assigned.add(path) || frame.values().has(name)) throw error("Duplicate field: " + name, text, start);
-            int keyStart = start;
-            while (keyStart < contentEnd && text.charAt(keyStart) <= ' ') keyStart++;
-            int eqInText = keyStart + eq;
-            int keyEnd = eqInText;
-            while (keyEnd > keyStart && text.charAt(keyEnd - 1) <= ' ') keyEnd--;
-            int valueStart = eqInText + TOKEN_ASSIGNMENT.length();
-            while (valueStart < text.length() && (text.charAt(valueStart) == ' ' || text.charAt(valueStart) == '\t')) valueStart++;
-            ValueReader reader = new ValueReader(text, valueStart);
-            DcValue value = reader.value(false);
-            int valueEnd = reader.pos;
-            int valueLineEnd = lineEnd(text, valueEnd);
-            int tail = valueEnd;
-            while (tail < valueLineEnd && Character.isWhitespace(text.charAt(tail))) tail++;
-            if (tail < valueLineEnd && !isComment(text, tail)) throw error("Unexpected text after value", text, tail);
-            end = afterLine(text, valueLineEnd);
-            frame.values().put(name, value);
-            bindings.add(new Binding(path, Kind.VALUE, lineStart, end, keyStart, keyEnd, valueStart, valueEnd, tail < valueLineEnd ? tail : -1, indent));
-            frame.section().insertAt = end;
-            frame.section().bodyIndent = indent;
-            offset = end;
         }
         return new Parsed(root, text, List.copyOf(bindings), sections, text.contains("\r\n") ? "\r\n" : text.indexOf('\n') < 0 && text.indexOf('\r') >= 0 ? "\r" : "\n");
+    }
+
+    private static int parseLine(String text, int lineStart, DcObject root, List<Binding> bindings,
+                                 Map<List<String>, Section> sections, Deque<Frame> frames,
+                                 Set<List<String>> assigned, DcRecovery recovery) throws DcParseException {
+        int lineEnd = lineEnd(text, lineStart);
+        int end = afterLine(text, lineEnd);
+        int start = lineStart;
+        if (start == 0 && text.startsWith("\uFEFF")) {
+            if (!policy("allowBom")) throw error("BOM is disabled by the language definition", text, 0);
+            start++;
+        }
+        while (start < lineEnd && (text.charAt(start) == ' ' || text.charAt(start) == '\t')) start++;
+        String indent = text.substring(lineStart == 0 && text.startsWith("\uFEFF") ? 1 : lineStart, start);
+        int contentEnd = commentStart(text, start, lineEnd);
+        String content = text.substring(start, contentEnd).trim();
+        if (content.isEmpty()) return end;
+        if (content.startsWith(TOKEN_CATEGORY_OPEN)) {
+            if (!content.endsWith(TOKEN_CATEGORY_CLOSE) || content.startsWith(TOKEN_CATEGORY_OPEN + TOKEN_CATEGORY_OPEN)) throw error("Invalid category header", text, start);
+            List<String> names = keys(content.substring(TOKEN_CATEGORY_OPEN.length(), content.length() - TOKEN_CATEGORY_CLOSE.length()), text, start + TOKEN_CATEGORY_OPEN.length());
+            if (names.size() > 1) while (frames.size() > 1) frames.pop();
+            else while (frames.size() > 1 && frames.peek().indent() >= indent.length()) frames.pop();
+            List<String> path = names.size() > 1 ? names : append(frames.peek().path(), names.get(0));
+            DcObject object = ensure(root, path, text, start);
+            Section section = new Section(path, end, indent);
+            sections.put(path, section);
+            bindings.add(new Binding(path, Kind.SECTION, lineStart, end, -1, -1, -1, -1, contentEnd < lineEnd ? contentEnd : -1, indent));
+            frames.push(new Frame(indent.length(), path, object, section, false));
+            return end;
+        }
+        closeBlocks(frames, indent.length());
+        int eq = assignment(content);
+        if (eq < 0) {
+            boolean block = content.endsWith(TOKEN_BLOCK);
+            if (block && !policy("allowColonCategories")) throw error("Object blocks are disabled", text, start);
+            if (!block && !policy("allowBareEntries")) throw error("Bare entries are disabled", text, start);
+            boolean trailing = !block && content.endsWith(TOKEN_ITEM_SEPARATOR);
+            if (trailing && !policy("allowTrailingComma")) throw error("Trailing separators are disabled", text, start);
+            String label = block ? content.substring(0, content.length() - TOKEN_BLOCK.length())
+                : trailing ? content.substring(0, content.length() - TOKEN_ITEM_SEPARATOR.length()) : content;
+            String name = key(label, text, start);
+            int keyStart = start;
+            while (keyStart < contentEnd && text.charAt(keyStart) <= ' ') keyStart++;
+            int keyEnd = block ? -1 : keyStart + label.length();
+            if (!block) {
+                while (keyEnd > keyStart && text.charAt(keyEnd - 1) <= ' ') keyEnd--;
+            }
+            Frame parent = frames.peek();
+            if (!block && recovery != null && !recovery.acceptsEntry(parent.path(), text, keyStart)) {
+                recovery.skip(text, lineStart, end, indent);
+                return end;
+            }
+            List<String> path = append(parent.path(), name);
+            DcObject object = ensure(root, path, text, start);
+            Kind kind = block ? Kind.SECTION : Kind.ENTRY;
+            if (!block && !assigned.add(path)) throw error("Duplicate entry: " + name, text, start);
+            bindings.add(new Binding(path, kind, lineStart, end, block ? -1 : keyStart, keyEnd, -1, -1, contentEnd < lineEnd ? contentEnd : -1, indent));
+            if (block) {
+                Section section = new Section(path, end, indent);
+                sections.put(path, section);
+                frames.push(new Frame(indent.length(), path, object, section, true));
+            } else {
+                parent.section().insertAt = end;
+                parent.section().bodyIndent = indent;
+            }
+            return end;
+        }
+        String name = key(content.substring(0, eq), text, start);
+        Frame frame = frames.peek();
+        List<String> path = append(frame.path(), name);
+        if (frame.values().has(name)) throw error("Duplicate field: " + name, text, start);
+        int keyStart = start;
+        while (keyStart < contentEnd && text.charAt(keyStart) <= ' ') keyStart++;
+        int eqInText = keyStart + eq;
+        int keyEnd = eqInText;
+        while (keyEnd > keyStart && text.charAt(keyEnd - 1) <= ' ') keyEnd--;
+        int valueStart = eqInText + TOKEN_ASSIGNMENT.length();
+        while (valueStart < text.length() && (text.charAt(valueStart) == ' ' || text.charAt(valueStart) == '\t')) valueStart++;
+        ValueReader reader = new ValueReader(text, valueStart);
+        DcValue value = reader.value(false);
+        int valueEnd = reader.pos;
+        int valueLineEnd = lineEnd(text, valueEnd);
+        int tail = valueEnd;
+        while (tail < valueLineEnd && Character.isWhitespace(text.charAt(tail))) tail++;
+        if (tail < valueLineEnd && !isComment(text, tail)) throw error("Unexpected text after value", text, tail);
+        end = afterLine(text, valueLineEnd);
+        if (recovery != null && frame.path().isEmpty() && recovery.requiresSection(name) && !(value instanceof DcObject)) {
+            recovery.skip(text, lineStart, end, indent);
+            return end;
+        }
+        assigned.add(path);
+        frame.values().put(name, value);
+        bindings.add(new Binding(path, Kind.VALUE, lineStart, end, keyStart, keyEnd, valueStart, valueEnd, tail < valueLineEnd ? tail : -1, indent));
+        frame.section().insertAt = end;
+        frame.section().bodyIndent = indent;
+        return end;
     }
 
     private static void closeBlocks(Deque<Frame> frames, int indent) {

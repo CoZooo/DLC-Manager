@@ -146,6 +146,24 @@ class LauncherNavigationTest {
     }
 
     @Test
+    fun switchingBetweenAuthorToolsPreservesTheDraftAndDoesNotLoadTheGame() {
+        controller.setAuthorShortcut(enabled = true)
+        controller.openAuthorShortcut()
+        controller.selectAuthorTab(AuthorTab.UPDATE_PACK)
+        controller.authorUpdates.newName = "Release workspace"
+        controller.selectAuthorTab(AuthorTab.DC_EDITOR)
+        controller.showHome()
+        controller.switchManagerLayout()
+        controller.showAuthorWorkspace()
+        controller.selectAuthorTab(AuthorTab.UPDATE_PACK)
+
+        assertEquals("Release workspace", controller.authorUpdates.newName)
+        assertEquals(first, controller.launcher.selected?.path)
+        assertFalse(controller.localGameDirSelected)
+        assertTrue(first.resolve("config").listDirectoryEntries().isEmpty())
+    }
+
+    @Test
     fun authorShortcutRespectsTheSettingAndOverlaysWithoutChangingThePack() {
         controller.openAuthorShortcut()
         assertEquals(ViewMode.HOME, controller.currentView)

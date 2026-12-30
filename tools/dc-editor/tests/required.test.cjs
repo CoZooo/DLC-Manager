@@ -24,10 +24,85 @@ const { detectDocumentType } = require("../src/services/document/typeDetection.t
 const { createEmptyTemplate } = require("../src/services/document/templates.ts");
 const { parseStructuredDocument, serializeStructuredDocumentWithPreservedRaw } = require("../src/services/document/simpleDc.ts");
 const { translateStaticText } = require("../src/i18n/editorI18n.ts");
+const { DesktopDraft, desktopDraftHost } = require("../src/services/document/desktopDraft.ts");
 const definition = require("../../../src/main/resources/META-INF/dlc-manager/dlc-definition.json");
 const schema = documentSchemas.required;
 const parse = (raw) => parseStructuredDocument(raw, schema).model;
 const save = (raw, model) => serializeStructuredDocumentWithPreservedRaw(raw, model, schema);
+
+test("only the embedded desktop host opts into durable drafts", (t) => {
+  const previous = global.window;
+  t.after(() => { global.window = previous; });
+  const host = { loadDraft: async () => "", saveDraft: async () => "" };
+  global.window = { dlcEditorHost: host, location: { search: "", hash: "" } };
+  assert.equal(desktopDraftHost(), null);
+  global.window.location.hash = "#embedded=1&locale=en_us";
+  assert.ok(desktopDraftHost());
+  global.window.__TAURI_INTERNALS__ = {};
+  assert.equal(desktopDraftHost(), null);
+});
+
+test("editor draft saves are serialized, coalesced and flushed through the latest revision", async () => {
+  const writes = [];
+  let finish;
+  const state = { targetVersion: "5.0", documents: [] };
+  const draft = await DesktopDraft.open({
+    async loadDraft() { return JSON.stringify({ state, revision: "original", session: "session" }); },
+    async saveDraft(value, revision, session) {
+      writes.push([value, revision, session]);
+      if (writes.length === 1) await new Promise(resolve => { finish = resolve; });
+      return JSON.stringify({ revision: String(writes.length) });
+    }
+  });
+  draft.stage(draft.initial);
+  draft.stage(draft.initial);
+  assert.equal(writes.length, 0);
+  const first = { ...state, text: "一" }, last = { ...state, text: "三" };
+  draft.stage(JSON.stringify(first));
+  const flushed = draft.flush();
+  draft.stage(JSON.stringify({ ...state, text: "二" }));
+  draft.stage(JSON.stringify(last));
+  assert.equal(draft.flush(), flushed);
+  assert.deepEqual(writes, [[first, "original", "session"]]);
+  finish();
+  assert.equal(await flushed, true);
+  assert.deepEqual(writes, [[first, "original", "session"], [last, "1", "session"]]);
+});
+
+test("draft conflict and failed write retain the local edits without overwriting another revision", async () => {
+  let attempts = 0;
+  const draft = await DesktopDraft.open({
+    async loadDraft() { return JSON.stringify({ session: "s", revision: "base" }); },
+    async saveDraft(value, revision) {
+      assert.equal(revision, "base");
+      assert.deepEqual(value, { text: "local" });
+      if (++attempts === 1) throw new Error("disk full");
+      return JSON.stringify({ conflict: "recovery.json" });
+    }
+  });
+  draft.stage("{}");
+  draft.stage('{"text":"local"}');
+  assert.equal(await draft.flush(), false);
+  assert.equal(draft.notice.key, "draftSaveFailed");
+  assert.equal(await draft.flush(), true);
+  assert.equal(attempts, 2);
+  assert.deepEqual(draft.notice, { key: "draftConflict", path: "recovery.json" });
+});
+
+test("incompatible editor state disables autosave instead of losing future document types", async () => {
+  let saves = 0;
+  const draft = await DesktopDraft.open({
+    async loadDraft() {
+      return JSON.stringify({ state: { targetVersion: "5.0", documents: [{ type: "future" }] }, session: "s", revision: "" });
+    },
+    async saveDraft() { saves++; }
+  });
+  draft.stage("{}");
+  draft.stage('{"documents":[]}');
+  assert.equal(await draft.flush(), false);
+  assert.equal(draft.notice.key, "draftLoadFailed");
+  assert.equal(saves, 0);
+});
 
 function editBasic(raw, changes) {
   const model = parse(raw);

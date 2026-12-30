@@ -378,7 +378,7 @@ object DlcUpdateService {
         if (dlcRoot == null) {
             return UpdateApplyResult.Companion.failed("Missing DLC root")
         }
-        if (current == null || !matchesVersion(current, info)) {
+        if (current == null || !validateVersion(current, info).isValid) {
             return UpdateApplyResult.Companion.failed("Version mismatch")
         }
 
@@ -676,14 +676,18 @@ object DlcUpdateService {
     private fun validateVersion(info: DlcUpdateManifest.VersionInfo?): ImportValidationResult {
         if (info == null) return ImportValidationResult.INVALID_PACKAGE
         val root = dlcRoot ?: return ImportValidationResult.DLC_ROOT_MISSING
-        val current = DlcUpdateVersion.load(root)
-        return when {
-            !hasVersionTransition(info) -> ImportValidationResult.INVALID_PACKAGE
-            !isPlatformCompatible(info) -> ImportValidationResult.PLATFORM_MISMATCH
-            safeVersion(current.base) != sourceBaseVersion(info) ||
-                safeVersion(current.dlc) != sourceDlcVersion(info) -> ImportValidationResult.VERSION_MISMATCH
-            else -> ImportValidationResult.VALID
-        }
+        return validateVersion(DlcUpdateVersion.load(root), info)
+    }
+
+    private fun validateVersion(
+        current: DlcUpdateVersion,
+        info: DlcUpdateManifest.VersionInfo,
+    ): ImportValidationResult = when {
+        !hasVersionTransition(info) -> ImportValidationResult.INVALID_PACKAGE
+        !isPlatformCompatible(info) -> ImportValidationResult.PLATFORM_MISMATCH
+        safeVersion(current.version) != sourceBaseVersion(info) -> ImportValidationResult.VERSION_MISMATCH
+        hasExplicitDlc(info) && safeVersion(current.dlc) != sourceDlcVersion(info) -> ImportValidationResult.VERSION_MISMATCH
+        else -> ImportValidationResult.VALID
     }
 
     internal sealed interface PackageImport {
@@ -968,22 +972,6 @@ object DlcUpdateService {
         val chain: MutableList<DlcUpdatePackage?> = ArrayList<DlcUpdatePackage?>(prefix)
         chain.add(targetPkg)
         return chain
-    }
-
-    private fun matchesVersion(current: DlcUpdateVersion?, info: DlcUpdateManifest.VersionInfo?): Boolean {
-        if (current == null || info == null) {
-            return false
-        }
-        if (!hasVersionTransition(info)) {
-            return false
-        }
-        if (!isPlatformCompatible(info)) {
-            return false
-        }
-        val base: String = safeVersion(current.base)
-        val dlc: String = safeVersion(current.dlc)
-        return base == sourceBaseVersion(info)
-                && (!hasExplicitDlc(info) || dlc == sourceDlcVersion(info))
     }
 
     private fun findMissingUpdateTargets(manifest: DlcUpdateManifest?, gameDir: Path, hashIndex: DlcUpdateHashIndex): MutableList<String?> {
