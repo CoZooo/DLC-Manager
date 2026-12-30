@@ -39,6 +39,7 @@ import com.cozooo.dlc_manager.i18n.I18n
 import com.cozooo.dlc_manager.i18n.tr
 import com.cozooo.dlc_manager.model.UpdateActionFlow
 import com.cozooo.dlc_manager.model.UpdateToolbarFlow
+import com.cozooo.dlc_manager.model.packCheckFailure
 import com.cozooo.dlc_manager.platform.PlatformDesktop
 import com.cozooo.dlc_manager.theme.DlcColors
 import com.cozooo.dlc_manager.theme.LocalDlcTextStyles
@@ -305,7 +306,7 @@ class LocalUpdateTab(
             setBusyState(false, null)
             when {
                 !result.error.isNullOrBlank() ->
-                    statusText = I18n.tr("dlc_manager.update.remote_check_failed", DlcPackReleaseUpdateService.toCheckFailureUpdateMessage(result.error).asPlainString())
+                    statusText = packCheckFailure(result.error)
                 !result.hasUpdate ->
                     statusText = I18n.tr("dlc_manager.pack_update.no_updates")
                 else -> showPackUpdateDialog(result)

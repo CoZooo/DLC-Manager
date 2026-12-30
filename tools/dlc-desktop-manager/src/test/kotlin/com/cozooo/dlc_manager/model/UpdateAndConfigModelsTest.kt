@@ -48,7 +48,7 @@ class UpdateAndConfigModelsTest {
         assertEquals(3, model.options(ConfigModel.Tab.SERVER).size)
         assertEquals(27, model.options(ConfigModel.Tab.UI).size)
         assertEquals(
-            listOf("modpack", "updateGitRepo", "autoUpdate", "forceUpdate", "packUpdateChannel"),
+            listOf("modpack", "updateGitRepo", "updateGitApi", "updateGitApiPath", "autoUpdate", "forceUpdate", "packUpdateChannel"),
             model.options(ConfigModel.Tab.MODPACK).map { it.name },
         )
         assertEquals(7, model.options(ConfigModel.Tab.DOWNLOADS).size)
@@ -62,7 +62,12 @@ class UpdateAndConfigModelsTest {
         model.loadFromConfig()
         assertTrue(model.find("dlcRoot").setValueFromString("CustomDLC"))
         assertTrue(model.find("maxConcurrentDownloads").setValueFromString("7"))
+        assertTrue(model.find("updateGitApi").setValueFromString("CUSTOM"))
+        assertTrue(model.find("updateGitApiPath").setValueFromString("/versions/{project}"))
         model.applyToConfig()
+        DlcConfig.loadClient()
+        assertEquals("custom", DlcConfig.getUpdateGitApi())
+        assertEquals("/versions/{project}", DlcConfig.getUpdateGitApiPath())
         assertEquals("CustomDLC", DlcConfig.getDlcRootRaw())
         assertEquals(7, DlcConfig.getMaxConcurrentDownloads())
     }

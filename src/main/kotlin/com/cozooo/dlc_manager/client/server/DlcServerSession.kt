@@ -54,6 +54,7 @@ class DlcServerSession private constructor(private val socket: Socket) : AutoClo
             hasTaczMod = response.bool("hasTaczMod"),
             modpackUrl = response.stringOrNull("modpackUrl"),
             updateGitRepo = firstNonBlank(response.stringOrNull("updateGitRepo"), response.stringOrNull("updateGithubRepo")),
+            releaseApi = response.toReleaseApi(),
             items = response.arrOrNull("items")?.mapNotNull { (it as? JsonObject)?.let(DlcServerItem::fromJson) }.orEmpty(),
             presets = response.arrOrNull("presets")?.mapNotNull { (it as? JsonObject)?.let(DlcServerPresetItem::fromJson) }.orEmpty(),
             redirects = response.arrOrNull("redirects")?.mapNotNull { (it as? JsonObject)?.let(DlcServerRedirectItem::fromJson) }.orEmpty(),

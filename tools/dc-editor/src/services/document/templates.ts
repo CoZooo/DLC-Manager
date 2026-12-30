@@ -181,6 +181,8 @@ export function createEmptyTemplate(type: DocumentType, version: EditorTargetVer
         'modpack = ""',
         'modpackUrl = ""',
         'updateGitRepo = ""',
+        'updateGitApi = "auto"',
+        'updateGitApiPath = ""',
         'packUpdateChannel = "all"',
         "",
         "[downloads]",

@@ -44,6 +44,21 @@
 
 整合包作者可以用 `.dc` 配置补充内容说明、下载来源、预设和公告。推荐使用 [DC Editor](tools/dc-editor/README.zh.md) 创建配置，或用下面的编辑器插件编辑已有文件。
 
+## 自建整合包更新源
+
+在 `config/dlc_manager/config.dc` 的 `[modpack]` 中填写仓库地址。省略协议时默认使用 HTTPS；HTTP、非默认端口和带方括号的 IPv6 地址都可直接填写。
+
+```dc
+[modpack]
+updateGitRepo = "http://git.example:18080/team/pack"
+updateGitApi = "custom"
+updateGitApiPath = "/mirror/api/v5/repos/{owner}/{repo}/releases"
+```
+
+保留默认值 `auto` 即可自动探测。要只请求一个接口，可选 `v5`（`/api/v5/repos/…`）、`gitlab`（GitLab v4）或 `custom`。这些设置只影响自建仓库。
+
+仅 `custom` 使用 `updateGitApiPath`。路径以 `/` 开头，沿用仓库的协议、主机和端口，不含查询参数或片段。管理器会添加分页参数。`{owner}` 和 `{repo}` 分别指所有者和仓库名；GitLab 子组可用 `/api/v4/projects/{project}/releases`，其中 `{project}` 会将完整项目路径编码为 `team%2Fsub%2Fpack`。
+
 ## 配套工具
 
 - [DLC 桌面管理器](tools/dlc-desktop-manager/README.zh.md)：在独立窗口中管理本地实例或服务器。

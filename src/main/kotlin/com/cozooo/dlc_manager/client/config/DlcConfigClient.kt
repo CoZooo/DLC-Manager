@@ -42,6 +42,8 @@ object DlcConfigClient {
     private val MODPACK = DlcConfigValue.StringValue("modpack", DlcConfig.DEFAULT_MODPACK, "dlc_manager.config.comment.modpack.modpack", "dlc_manager.config.modpack.modpack")
     private val MODPACK_URL = DlcConfigValue.StringValue("modpackUrl", DlcConfig.DEFAULT_MODPACK_URL, "dlc_manager.config.comment.modpack.modpackUrl", "dlc_manager.config.modpack.modpackUrl")
     private val UPDATE_GIT_REPO = DlcConfigValue.StringValue("updateGitRepo", DlcConfig.DEFAULT_UPDATE_GIT_REPO_URL, "dlc_manager.config.comment.modpack.updateGitRepo", "dlc_manager.config.modpack.updateGitRepo")
+    private val UPDATE_GIT_API = DlcConfigValue.StringValue("updateGitApi", DlcConfig.DEFAULT_UPDATE_GIT_API, "dlc_manager.config.comment.modpack.updateGitApi", "dlc_manager.config.modpack.updateGitApi")
+    private val UPDATE_GIT_API_PATH = DlcConfigValue.StringValue("updateGitApiPath", DlcConfig.DEFAULT_UPDATE_GIT_API_PATH, "dlc_manager.config.comment.modpack.updateGitApiPath", "dlc_manager.config.modpack.updateGitApiPath")
     private val MODPACK_AUTO_UPDATE = DlcConfigValue.BooleanValue("autoUpdate", DlcConfig.DEFAULT_MODPACK_AUTO_UPDATE, "dlc_manager.config.comment.modpack.autoUpdate", "dlc_manager.config.modpack.autoUpdate")
     private val MODPACK_FORCE_UPDATE = DlcConfigValue.BooleanValue("forceUpdate", DlcConfig.DEFAULT_MODPACK_FORCE_UPDATE, "dlc_manager.config.comment.modpack.forceUpdate", "dlc_manager.config.modpack.forceUpdate")
     private val PACK_UPDATE_CHANNEL = DlcConfigValue.StringValue("packUpdateChannel", DlcConfig.DEFAULT_PACK_UPDATE_CHANNEL, "dlc_manager.config.comment.modpack.packUpdateChannel", "dlc_manager.config.modpack.packUpdateChannel")
@@ -90,6 +92,8 @@ object DlcConfigClient {
         MODPACK,
         MODPACK_URL,
         UPDATE_GIT_REPO,
+        UPDATE_GIT_API,
+        UPDATE_GIT_API_PATH,
         MODPACK_AUTO_UPDATE,
         MODPACK_FORCE_UPDATE,
         PACK_UPDATE_CHANNEL
@@ -148,6 +152,8 @@ object DlcConfigClient {
         MODPACK.setValueFromString(DlcConfig.getModpack())
         MODPACK_URL.setValueFromString(DlcConfig.getModpackUrl())
         UPDATE_GIT_REPO.setValueFromString(DlcConfig.getUpdateGitRepoUrl())
+        UPDATE_GIT_API.setValueFromString(DlcConfig.getUpdateGitApi())
+        UPDATE_GIT_API_PATH.setValueFromString(DlcConfig.getUpdateGitApiPath())
         MODPACK_AUTO_UPDATE.booleanValue = DlcConfig.isModpackAutoUpdateOn()
         MODPACK_FORCE_UPDATE.booleanValue = DlcConfig.isModpackForceUpdateOn()
         PACK_UPDATE_CHANNEL.setValueFromString(DlcConfig.getPackUpdateChannel())
@@ -201,6 +207,8 @@ object DlcConfigClient {
         DlcConfig.setModpack(MODPACK.stringValue)
         DlcConfig.setModpackUrl(MODPACK_URL.stringValue)
         DlcConfig.setUpdateGitRepoUrl(UPDATE_GIT_REPO.stringValue)
+        DlcConfig.setUpdateGitApi(UPDATE_GIT_API.stringValue)
+        DlcConfig.setUpdateGitApiPath(UPDATE_GIT_API_PATH.stringValue)
         DlcConfig.setModpackAutoUpdateOn(MODPACK_AUTO_UPDATE.booleanValue)
         DlcConfig.setModpackForceUpdateOn(MODPACK_FORCE_UPDATE.booleanValue)
         DlcConfig.setPackUpdateChannel(PACK_UPDATE_CHANNEL.stringValue)

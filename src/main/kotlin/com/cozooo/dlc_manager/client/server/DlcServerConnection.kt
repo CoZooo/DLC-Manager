@@ -318,6 +318,7 @@ object DlcServerConnection {
                     rollbackFrom = response.stringOrNull("rollbackFrom"),
                     modpackUrl = response.stringOrNull("modpackUrl"),
                     updateGitRepo = response.stringOrNull("updateGitRepo") ?: response.stringOrNull("updateGithubRepo"),
+                    releaseApi = response.toReleaseApi(),
                     history = response.arrOrNull("history")?.mapNotNull { (it as? JsonObject)?.toUpdateMeta() }.orEmpty(),
                     updates = response.arrOrNull("updates")?.mapNotNull { (it as? JsonObject)?.toServerUpdateInfo() }.orEmpty(),
                 )

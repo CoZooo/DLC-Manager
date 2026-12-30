@@ -80,6 +80,8 @@ object DlcConfig {
     const val DEFAULT_MODPACK: String = ""
     const val DEFAULT_MODPACK_URL: String = ""
     const val DEFAULT_UPDATE_GIT_REPO_URL: String = ""
+    const val DEFAULT_UPDATE_GIT_API: String = "auto"
+    const val DEFAULT_UPDATE_GIT_API_PATH: String = ""
     const val DEFAULT_MODPACK_AUTO_UPDATE: Boolean = false
     const val DEFAULT_MODPACK_FORCE_UPDATE: Boolean = false
     const val DEFAULT_PACK_UPDATE_CHANNEL: String = "all"
@@ -125,6 +127,8 @@ object DlcConfig {
     private var modpack = DEFAULT_MODPACK
     private var modpackUrlClient = DEFAULT_MODPACK_URL
     private var updateGitRepoClient = DEFAULT_UPDATE_GIT_REPO_URL
+    private var updateGitApi = DEFAULT_UPDATE_GIT_API
+    private var updateGitApiPath = DEFAULT_UPDATE_GIT_API_PATH
     private var modpackAutoUpdate = DEFAULT_MODPACK_AUTO_UPDATE
     private var modpackForceUpdate = DEFAULT_MODPACK_FORCE_UPDATE
     private var packUpdateChannel = DEFAULT_PACK_UPDATE_CHANNEL
@@ -200,6 +204,8 @@ object DlcConfig {
         modpack.put("modpack", DEFAULT_MODPACK)
         modpack.put("modpackUrl", DEFAULT_MODPACK_URL)
         modpack.put("updateGitRepo", DEFAULT_UPDATE_GIT_REPO_URL)
+        modpack.put("updateGitApi", DEFAULT_UPDATE_GIT_API)
+        modpack.put("updateGitApiPath", DEFAULT_UPDATE_GIT_API_PATH)
         modpack.put("autoUpdate", DEFAULT_MODPACK_AUTO_UPDATE)
         modpack.put("forceUpdate", DEFAULT_MODPACK_FORCE_UPDATE)
         modpack.put("packUpdateChannel", DEFAULT_PACK_UPDATE_CHANNEL)
@@ -304,6 +310,8 @@ object DlcConfig {
     @JvmStatic fun getModpack(): String = modpack
     @JvmStatic fun getModpackUrl(): String = modpackUrlClient
     @JvmStatic fun getUpdateGitRepoUrl(): String = updateGitRepoClient
+    @JvmStatic fun getUpdateGitApi(): String = updateGitApi
+    @JvmStatic fun getUpdateGitApiPath(): String = updateGitApiPath
     @JvmStatic fun getServerModpackUrl(): String = getModpackUrl()
     @JvmStatic fun getServerUpdateGitRepoUrl(): String = getUpdateGitRepoUrl()
     @JvmStatic fun isModpackAutoUpdateOn(): Boolean = modpackAutoUpdate
@@ -406,9 +414,14 @@ object DlcConfig {
     @JvmStatic fun setModpack(value: String?) { modpack = value ?: DEFAULT_MODPACK }
     @JvmStatic fun setModpackUrl(value: String?) { modpackUrlClient = value ?: DEFAULT_MODPACK_URL }
     @JvmStatic fun setUpdateGitRepoUrl(value: String?) { updateGitRepoClient = value ?: DEFAULT_UPDATE_GIT_REPO_URL }
+    @JvmStatic fun setUpdateGitApi(value: String?) { updateGitApi = normalizeUpdateGitApi(value) }
+    @JvmStatic fun setUpdateGitApiPath(value: String?) { updateGitApiPath = value?.trim() ?: DEFAULT_UPDATE_GIT_API_PATH }
     @JvmStatic fun setModpackAutoUpdateOn(value: Boolean) { modpackAutoUpdate = value }
     @JvmStatic fun setModpackForceUpdateOn(value: Boolean) { modpackForceUpdate = value }
     @JvmStatic fun setPackUpdateChannel(value: String?) { packUpdateChannel = normalizePackUpdateChannel(value) }
+
+    fun normalizeUpdateGitApi(value: String?): String =
+        value.orEmpty().trim().lowercase().ifBlank { DEFAULT_UPDATE_GIT_API }
 
     private fun normalizePackUpdateChannel(value: String?): String {
         if (value.isNullOrBlank()) {
@@ -474,6 +487,8 @@ object DlcConfig {
         modpack = DEFAULT_MODPACK
         modpackUrlClient = DEFAULT_MODPACK_URL
         updateGitRepoClient = DEFAULT_UPDATE_GIT_REPO_URL
+        updateGitApi = DEFAULT_UPDATE_GIT_API
+        updateGitApiPath = DEFAULT_UPDATE_GIT_API_PATH
         modpackAutoUpdate = DEFAULT_MODPACK_AUTO_UPDATE
         modpackForceUpdate = DEFAULT_MODPACK_FORCE_UPDATE
         packUpdateChannel = DEFAULT_PACK_UPDATE_CHANNEL
@@ -688,6 +703,8 @@ object DlcConfig {
         obj.put("modpack", modpack)
         obj.put("modpackUrl", modpackUrlClient)
         obj.put("updateGitRepo", updateGitRepoClient)
+        obj.put("updateGitApi", updateGitApi)
+        obj.put("updateGitApiPath", updateGitApiPath)
         obj.put("autoUpdate", modpackAutoUpdate)
         obj.put("forceUpdate", modpackForceUpdate)
         obj.put("packUpdateChannel", packUpdateChannel)
@@ -765,6 +782,8 @@ object DlcConfig {
         "modpackUrl" to { value -> modpackUrlClient = asString(value, DEFAULT_MODPACK_URL) },
         "updateGithubRepo" to { value -> updateGitRepoClient = asString(value, DEFAULT_UPDATE_GIT_REPO_URL) },
         "updateGitRepo" to { value -> updateGitRepoClient = asString(value, DEFAULT_UPDATE_GIT_REPO_URL) },
+        "updateGitApi" to { value -> setUpdateGitApi(asString(value, DEFAULT_UPDATE_GIT_API)) },
+        "updateGitApiPath" to { value -> setUpdateGitApiPath(asString(value, DEFAULT_UPDATE_GIT_API_PATH)) },
         "autoUpdate" to { value -> modpackAutoUpdate = asBoolean(value, DEFAULT_MODPACK_AUTO_UPDATE) },
         "forceUpdate" to { value -> modpackForceUpdate = asBoolean(value, DEFAULT_MODPACK_FORCE_UPDATE) },
         "packUpdateChannel" to { value -> packUpdateChannel = normalizePackUpdateChannel(asString(value, DEFAULT_PACK_UPDATE_CHANNEL)) },

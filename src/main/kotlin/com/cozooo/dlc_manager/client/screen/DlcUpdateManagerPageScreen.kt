@@ -4,6 +4,7 @@ import com.cozooo.dlc_manager.client.core.DlcMarkdownRenderer
 import com.cozooo.dlc_manager.client.core.DlcMessageAdapter
 import com.cozooo.dlc_manager.client.server.DlcServerEntry
 import com.cozooo.dlc_manager.client.update.DlcPackReleaseUpdateService
+import com.cozooo.dlc_manager.client.update.DlcPackReleaseUpdateService.ReleaseApi
 import com.cozooo.dlc_manager.client.update.DlcUpdateRowPlanner.Action
 import com.cozooo.dlc_manager.client.update.DlcUpdateRowPlanner.Type
 import com.cozooo.dlc_manager.client.update.DlcUpdateRowPlanner.UpdateRow
@@ -79,13 +80,16 @@ abstract class DlcUpdateManagerPageScreen(page: DlcUiPage, parent: Screen?) :
         action(footer, tr(key)) { if (!busy && enabled) run() }.setEnabled(!busy && enabled)
     }
 
-    protected fun packAction(repo: String?, url: String?, base: String?, dlc: String?, side: DlcPackReleaseUpdateService.Side, entry: DlcServerEntry? = null) {
+    protected fun packAction(
+        repo: String?, url: String?, base: String?, dlc: String?, side: DlcPackReleaseUpdateService.Side,
+        entry: DlcServerEntry? = null, api: ReleaseApi = ReleaseApi.local(),
+    ) {
         footerAction("dlc_manager.pack_update.check_button", !repo.isNullOrBlank() && packCheck == null) {
             if (packCheck != null) return@footerAction
             invalidatePage()
             packCheck = scope.launch {
                 val result = try {
-                    DlcPackReleaseUpdateService.checkForUpdates(url, repo, normalizeVersion(base), dlc?.takeUnless { it.isBlank() }, side)
+                    DlcPackReleaseUpdateService.checkForUpdates(url, repo, normalizeVersion(base), dlc?.takeUnless { it.isBlank() }, side, api)
                 } catch (error: CancellationException) {
                     throw error
                 } catch (_: Exception) {

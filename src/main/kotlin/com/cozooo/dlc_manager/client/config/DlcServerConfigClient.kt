@@ -56,6 +56,8 @@ object DlcServerConfigClient {
     private val MODPACK = DlcConfigValue.StringValue("modpack", DlcConfig.DEFAULT_MODPACK, "dlc_manager.config.comment.modpack.modpack", "dlc_manager.config.modpack.modpack")
     private val MODPACK_URL = DlcConfigValue.StringValue("modpackUrl", DlcConfig.DEFAULT_MODPACK_URL, "dlc_manager.config.comment.modpack.modpackUrl", "dlc_manager.config.modpack.modpackUrl")
     private val UPDATE_GIT_REPO = DlcConfigValue.StringValue("updateGitRepo", DlcConfig.DEFAULT_UPDATE_GIT_REPO_URL, "dlc_manager.config.comment.modpack.updateGitRepo", "dlc_manager.config.modpack.updateGitRepo")
+    private val UPDATE_GIT_API = DlcConfigValue.StringValue("updateGitApi", DlcConfig.DEFAULT_UPDATE_GIT_API, "dlc_manager.config.comment.modpack.updateGitApi", "dlc_manager.config.modpack.updateGitApi")
+    private val UPDATE_GIT_API_PATH = DlcConfigValue.StringValue("updateGitApiPath", DlcConfig.DEFAULT_UPDATE_GIT_API_PATH, "dlc_manager.config.comment.modpack.updateGitApiPath", "dlc_manager.config.modpack.updateGitApiPath")
 
     private val DLC_ROOT = DlcConfigValue.StringValue(
         "dlcRoot", DlcConfig.DEFAULT_DLC_ROOT,
@@ -116,7 +118,9 @@ object DlcServerConfigClient {
     private val MODPACK_CONFIGS: List<DlcConfigValue> = listOf(
         MODPACK,
         MODPACK_URL,
-        UPDATE_GIT_REPO
+        UPDATE_GIT_REPO,
+        UPDATE_GIT_API,
+        UPDATE_GIT_API_PATH,
     )
 
     private val UI_CONFIGS: List<DlcConfigValue> = listOf(
@@ -180,6 +184,8 @@ object DlcServerConfigClient {
         MODPACK.setValueFromString(getString(modpack, "modpack", MODPACK.stringValue))
         MODPACK_URL.setValueFromString(getString(modpack, "modpackUrl", MODPACK_URL.stringValue))
         UPDATE_GIT_REPO.setValueFromString(getString(modpack, "updateGitRepo", getString(modpack, "updateGithubRepo", UPDATE_GIT_REPO.stringValue)))
+        UPDATE_GIT_API.setValueFromString(DlcConfig.normalizeUpdateGitApi(getString(modpack, "updateGitApi", DlcConfig.DEFAULT_UPDATE_GIT_API)))
+        UPDATE_GIT_API_PATH.setValueFromString(getString(modpack, "updateGitApiPath", DlcConfig.DEFAULT_UPDATE_GIT_API_PATH)?.trim())
 
         val paths = asObject(root, "paths")
         DLC_ROOT.setValueFromString(getString(paths, "dlcRoot", DLC_ROOT.stringValue))
@@ -224,6 +230,8 @@ object DlcServerConfigClient {
         modpack.addProperty("modpack", MODPACK.stringValue)
         modpack.addProperty("modpackUrl", MODPACK_URL.stringValue)
         modpack.addProperty("updateGitRepo", UPDATE_GIT_REPO.stringValue)
+        modpack.addProperty("updateGitApi", DlcConfig.normalizeUpdateGitApi(UPDATE_GIT_API.stringValue))
+        modpack.addProperty("updateGitApiPath", UPDATE_GIT_API_PATH.stringValue.trim())
         root.add("modpack", modpack)
 
         val paths = JsonObject()

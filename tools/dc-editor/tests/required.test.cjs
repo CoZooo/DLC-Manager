@@ -594,6 +594,30 @@ test("config fields do not leak across versions", () => {
   assert.match(createEmptyTemplate("config", "4.0"), /smart_precheck/);
 });
 
+test("5.0 custom release API edits preserve the repository URL and path placeholders", () => {
+  const fields = versionFields("5.0", "config", "modpack");
+  const api = fields.find((field) => field.key === "updateGitApi");
+  const path = fields.find((field) => field.key === "updateGitApiPath");
+  assert.deepEqual(api.options.map((option) => option.value), ["auto", "v5", "gitlab", "custom"]);
+  assert.deepEqual(path.visibleWhen, { sectionKey: "modpack", fieldKey: api.key, equals: "custom" });
+  for (const locale of ["zh_cn", "en_us"]) {
+    assert.match(translateStaticText(locale, api.help), /custom/);
+    assert.match(translateStaticText(locale, path.help), /\{owner\}.*\{repo\}.*\{project\}/);
+  }
+  assert.ok(!versionFields("4.0", "config", "modpack").some((field) => field.key.startsWith("updateGitApi")));
+  assert.doesNotMatch(createEmptyTemplate("config", "4.0"), /updateGitApi/);
+
+  const raw = createEmptyTemplate("config", "5.0").replace('updateGitRepo = ""', 'updateGitRepo = "http://[::1]:8080/group/pack" # local');
+  const model = parseStructuredDocument(raw, documentSchemas.config).model;
+  assert.equal(model.modpack.updateGitApi, "auto");
+  assert.equal(model.modpack.updateGitApiPath, "");
+  model.modpack.updateGitApi = "custom";
+  model.modpack.updateGitApiPath = "/mirror/{project}/releases";
+  const saved = serializeStructuredDocumentWithPreservedRaw(raw, model, documentSchemas.config);
+  assert.equal(saved, raw.replace('updateGitApi = "auto"', 'updateGitApi = "custom"')
+    .replace('updateGitApiPath = ""', 'updateGitApiPath = "/mirror/{project}/releases"'));
+});
+
 test("version and update templates use the selected version format", () => {
   const version40 = createEmptyTemplate("version", "4.0");
   assert.match(version40, /^base = "1\.0\.0"/m);

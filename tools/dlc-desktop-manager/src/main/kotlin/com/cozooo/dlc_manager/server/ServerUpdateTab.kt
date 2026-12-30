@@ -25,9 +25,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.cozooo.dlc_manager.client.server.DlcServerUpdateInfo
+import com.cozooo.dlc_manager.client.server.toReleaseApi
 import com.cozooo.dlc_manager.client.server.toServerUpdateInfo
 import com.cozooo.dlc_manager.client.server.toUpdateMeta
 import com.cozooo.dlc_manager.client.update.DlcPackReleaseUpdateService
+import com.cozooo.dlc_manager.client.update.DlcPackReleaseUpdateService.ReleaseApi
 import com.cozooo.dlc_manager.client.update.DlcUpdateMeta
 import com.cozooo.dlc_manager.client.update.DlcUpdateRowPlanner
 import com.cozooo.dlc_manager.core.DlcDcConfigIO
@@ -37,6 +39,7 @@ import com.cozooo.dlc_manager.i18n.I18n
 import com.cozooo.dlc_manager.i18n.tr
 import com.cozooo.dlc_manager.model.UpdateActionFlow
 import com.cozooo.dlc_manager.model.UpdateToolbarFlow
+import com.cozooo.dlc_manager.model.packCheckFailure
 import com.cozooo.dlc_manager.theme.DlcColors
 import com.cozooo.dlc_manager.theme.LocalDlcTextStyles
 import com.cozooo.dlc_manager.ui.components.ButtonVariant
@@ -88,6 +91,7 @@ class ServerUpdateTab(
     private var currentVersion = ""
     private var packModpackUrl = ""
     private var packUpdateRepoUrl = ""
+    private var packReleaseApi = ReleaseApi()
     @Volatile private var downloadCanceled = false
 
     init {
@@ -114,6 +118,7 @@ class ServerUpdateTab(
         currentVersion = ""
         packModpackUrl = ""
         packUpdateRepoUrl = ""
+        packReleaseApi = ReleaseApi()
         available = connected
         busy = false
         progressVisible = false
@@ -140,6 +145,7 @@ class ServerUpdateTab(
                 currentVersion = dlc.orEmpty()
                 packModpackUrl = str(response, "modpackUrl")
                 packUpdateRepoUrl = str(response, "updateGitRepo").ifBlank { str(response, "updateGithubRepo") }
+                packReleaseApi = response.toReleaseApi()
                 versionText = if (dlc == null) {
                     I18n.tr("dlc_manager.update.current_version_single", base)
                 } else {
@@ -318,6 +324,8 @@ class ServerUpdateTab(
 
     private fun runCheckPackUpdateAsync() {
         val repoUrl = packUpdateRepoUrl
+        val modpackUrl = packModpackUrl
+        val api = packReleaseApi
         if (repoUrl.isBlank()) {
             statusText = I18n.tr("dlc_manager.update.remote_repo_missing")
             return
@@ -330,15 +338,16 @@ class ServerUpdateTab(
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     DlcPackReleaseUpdateService.checkForUpdates(
-                        packModpackUrl,
+                        modpackUrl,
                         repoUrl,
                         base,
                         dlc,
                         DlcPackReleaseUpdateService.Side.SERVER,
+                        api,
                     )
                 }.getOrElse { err ->
                     DlcPackReleaseUpdateService.CheckResult(
-                        modpackUrl = packModpackUrl,
+                        modpackUrl = modpackUrl,
                         repoUrl = repoUrl,
                         currentBase = base,
                         currentDlc = dlc.orEmpty(),
@@ -350,7 +359,7 @@ class ServerUpdateTab(
             setBusyState(false, null)
             when {
                 !result.error.isNullOrBlank() ->
-                    statusText = I18n.tr("dlc_manager.update.remote_check_failed", DlcPackReleaseUpdateService.toCheckFailureUpdateMessage(result.error).asPlainString())
+                    statusText = packCheckFailure(result.error)
                 !result.hasUpdate ->
                     statusText = I18n.tr("dlc_manager.pack_update.no_updates")
                 else -> showPackUpdateDialog(result)

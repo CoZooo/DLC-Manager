@@ -1907,9 +1907,32 @@
               "name": "updateGitRepo",
               "type": "string",
               "required": false,
-              "description": "Modpack version repository link.",
+              "description": "Comma-separated repository URLs for modpack releases. Self-hosted URLs may include an HTTP or HTTPS scheme and port.",
               "enumValues": [],
               "constraints": {}
+            },
+            {
+              "name": "updateGitApi",
+              "type": "string",
+              "required": false,
+              "description": "Release API for self-hosted repositories: auto detects the API, v5 and gitlab select one API, and custom uses updateGitApiPath.",
+              "enumValues": [
+                "auto",
+                "v5",
+                "gitlab",
+                "custom"
+              ],
+              "constraints": {},
+              "defaultValue": "auto"
+            },
+            {
+              "name": "updateGitApiPath",
+              "type": "string",
+              "required": false,
+              "description": "For custom mode, enter a same-origin path starting with /, without a query or fragment. Use {owner}, {repo} or {project} for the owner, repository name or full project path with slashes encoded as %2F. Pagination is automatic.",
+              "enumValues": [],
+              "constraints": {},
+              "defaultValue": ""
             },
             {
               "name": "autoUpdate",

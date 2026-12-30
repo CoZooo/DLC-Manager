@@ -1,6 +1,12 @@
 package com.cozooo.dlc_manager.model
 
+import com.cozooo.dlc_manager.client.update.DlcPackReleaseUpdateService
 import com.cozooo.dlc_manager.client.update.DlcUpdateRowPlanner
+import com.cozooo.dlc_manager.i18n.I18n
+
+internal fun packCheckFailure(error: String?): String =
+    DlcPackReleaseUpdateService.repositoryErrorKey(error)?.let { I18n.tr(it) }
+        ?: I18n.tr("dlc_manager.update.remote_check_failed", error)
 
 class UpdateActionFlow(private val actions: Actions) {
     interface Actions {

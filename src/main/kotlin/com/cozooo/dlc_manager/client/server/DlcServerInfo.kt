@@ -1,5 +1,7 @@
 package com.cozooo.dlc_manager.client.server
 
+import com.cozooo.dlc_manager.client.update.DlcPackReleaseUpdateService.ReleaseApi
+
 data class DlcServerInfo @JvmOverloads constructor(
     @JvmField val baseVersion: String? = null,
     @JvmField val dlcVersion: String? = null,
@@ -14,4 +16,5 @@ data class DlcServerInfo @JvmOverloads constructor(
     @JvmField val hasTaczMod: Boolean = false,
     @JvmField val modpackUrl: String? = null,
     @JvmField val updateGitRepo: String? = null,
+    @JvmField val releaseApi: ReleaseApi = ReleaseApi(),
 )

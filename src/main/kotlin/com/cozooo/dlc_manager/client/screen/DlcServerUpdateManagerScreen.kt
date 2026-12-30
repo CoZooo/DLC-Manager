@@ -6,6 +6,7 @@ import com.cozooo.dlc_manager.client.server.DlcServerConnection.UpdateResponse
 import com.cozooo.dlc_manager.client.server.DlcServerEntry
 import com.cozooo.dlc_manager.client.server.DlcServerUpdateState
 import com.cozooo.dlc_manager.client.update.DlcPackReleaseUpdateService
+import com.cozooo.dlc_manager.client.update.DlcPackReleaseUpdateService.ReleaseApi
 import com.cozooo.dlc_manager.client.update.DlcPackReleaseUpdateService.Side
 import com.cozooo.dlc_manager.client.update.DlcUpdateRowPlanner
 import com.cozooo.dlc_manager.client.update.DlcUpdateRowPlanner.Action
@@ -43,7 +44,7 @@ class DlcServerUpdateManagerScreen(
             val release = if (checkedOnce.compareAndSet(false, true) && !server.updateGitRepo.isNullOrBlank()) {
                 try {
                     DlcPackReleaseUpdateService.checkForUpdates(
-                        server.modpackUrl, server.updateGitRepo, server.baseVersion, server.dlcVersion, Side.SERVER,
+                        server.modpackUrl, server.updateGitRepo, server.baseVersion, server.dlcVersion, Side.SERVER, server.releaseApi,
                     )
                 } catch (error: CancellationException) {
                     throw error
@@ -70,7 +71,10 @@ class DlcServerUpdateManagerScreen(
         footerAction("dlc_manager.update.import", run = ::importUpdate)
         footerAction("dlc_manager.server.update_push", run = ::pushUpdates)
         footerAction("dlc_manager.update.import_url") { client.setScreen(DlcServerUpdateUrlScreen(this, entry)) }
-        packAction(server?.updateGitRepo?.trim(), server?.modpackUrl?.trim(), base, dlc, Side.SERVER, entry)
+        packAction(
+            server?.updateGitRepo?.trim(), server?.modpackUrl?.trim(), base, dlc, Side.SERVER, entry,
+            server?.releaseApi ?: ReleaseApi(),
+        )
         if (state == State.Failed) action(content, tr("dlc_manager.server.files_refresh")) { refreshData() }.setEnabled(!busy)
         status(when (val current = state) {
             State.Initial, State.Loading -> tr("dlc_manager.server.update_checking")

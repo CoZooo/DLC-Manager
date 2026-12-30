@@ -33,7 +33,8 @@ import java.net.URLEncoder
 import kotlin.io.path.isRegularFile
 
 object DlcPackReleaseUpdateService {
-    private val SSH_REPO_PATTERN = Regex("^git@([^:]+):(.+?)(?:\\.git)?/?$", RegexOption.IGNORE_CASE)
+    private val SSH_REPO_PATTERN = Regex("^git@(\\[[^]]+]|[^:/?#@]+):(.+)$", RegexOption.IGNORE_CASE)
+    private val IPV4_LITERAL = Regex("""\d{1,3}(?:\.\d{1,3}){3}""")
     private const val DEFAULT_VERSION = "1.0.0"
     private const val UNIVERSAL_PREFIX = "Universal_"
     private val VERSION_PAIR_DELIMITERS = arrayOf("_", "+", "@", "~", " ")
@@ -62,6 +63,12 @@ object DlcPackReleaseUpdateService {
     enum class Side(val assetPrefix: String) {
         CLIENT("Client_"),
         SERVER("Server_"),
+    }
+
+    data class ReleaseApi(val mode: String? = null, val path: String? = null) {
+        companion object {
+            fun local() = ReleaseApi(DlcConfig.getUpdateGitApi(), DlcConfig.getUpdateGitApiPath())
+        }
     }
 
     class CheckResult(
@@ -116,14 +123,23 @@ object DlcPackReleaseUpdateService {
         return DlcUpdateMessage.translatable("dlc_manager.pack_update.${action}_failed", detail)
     }
 
-    fun toCheckFailureUpdateMessage(error: String?) = failureMessage("check", error)
+    internal fun repositoryErrorKey(error: String?) = when (error) {
+        "invalid_repo_url", "invalid_update_git_api", "invalid_update_git_api_path" ->
+            "dlc_manager.pack_update.$error"
+        else -> null
+    }
+
+    fun toCheckFailureUpdateMessage(error: String?) = repositoryErrorKey(error)?.let { DlcUpdateMessage.translatable(it) }
+        ?: failureMessage("check", error)
     fun toDownloadFailureUpdateMessage(error: String?) = failureMessage("download", error)
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private val releaseDispatcher by lazy { Dispatchers.IO.limitedParallelism(8) }
 
+    @JvmOverloads
     suspend fun checkForUpdates(
         modpackUrl: String?, githubRepoUrl: String?, currentBase: String?, currentDlc: String?, side: Side,
+        api: ReleaseApi = ReleaseApi.local(),
     ): CheckResult = withContext(Dispatchers.Default) {
         val base = safeVersion(currentBase)
         val dlc = safeVersion(currentDlc)
@@ -132,9 +148,9 @@ object DlcPackReleaseUpdateService {
         val filter = DlcVersionUtil.parseFilter(DlcConfig.getPackUpdateChannel())
         val results = urls.mapIndexed { index, url ->
             async(releaseDispatcher) {
-                val repo = parseRepoCoordinates(url) ?: return@async RepoResult.Failure("invalid_repo_url")
                 try {
-                    RepoResult.Success(fetchReleases(repo, base, dlc, side, index, filter))
+                    val endpoints = releaseEndpoints(url, api) ?: return@async RepoResult.Failure("invalid_repo_url")
+                    RepoResult.Success(fetchReleases(endpoints, base, dlc, side, index, filter))
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
@@ -421,10 +437,10 @@ object DlcPackReleaseUpdateService {
     }
 
     private suspend fun fetchReleases(
-        repo: RepoCoordinates, base: String, dlc: String, side: Side, repoIndex: Int, filter: DlcVersionUtil.Channel,
+        endpoints: List<ApiEndpoint>, base: String, dlc: String, side: Side, repoIndex: Int, filter: DlcVersionUtil.Channel,
     ): List<ReleaseStep> {
         var failure: IOException? = null
-        for (endpoint in buildReleaseApiEndpoints(repo)) {
+        for (endpoint in endpoints) {
             val releases = mutableListOf<ReleaseStep>()
             var reachedCurrent = false
             try {
@@ -533,22 +549,28 @@ object DlcPackReleaseUpdateService {
     }
 
     private class RepoCoordinates(
-        val host: String, val owner: String, val repo: String, val namespacePath: String, val provider: Provider,
-    )
+        val origin: URI, val owner: String, val repo: String, val namespacePath: String, val provider: Provider,
+    ) {
+        val host: String get() = origin.host
+
+        fun v5() = endpoint("/api/v5/repos/${urlEncode(owner)}/${urlEncode(repo)}/releases")
+        fun gitLab() = endpoint("/api/v4/projects/${urlEncode(namespacePath)}/releases")
+        fun endpoint(path: String) = ApiEndpoint("$origin$path?per_page=$RELEASES_PER_PAGE", "application/json")
+    }
 
     private fun parseRepoCoordinates(url: String): RepoCoordinates? {
-        val normalized = url.trim()
-        val ssh = SSH_REPO_PATTERN.matchEntire(normalized)
-        val (host, path) = if (ssh != null) {
-            ssh.groupValues[1] to ssh.groupValues[2]
-        } else {
-            val uri = parseRepoUri(normalized) ?: return null
-            (uri.host ?: return null) to (uri.path ?: return null)
-        }
-        val domain = host.trim().lowercase().ifBlank { return null }
+        val uri = parseRepoUri(url.trim()) ?: return null
+        val domain = uri.host?.lowercase() ?: return null
+        val scheme = uri.scheme?.lowercase() ?: return null
+        if (scheme != "http" && scheme != "https") return null
+        if (uri.rawUserInfo != null || uri.rawAuthority.endsWith(':')) return null
+        if (uri.port != -1 && uri.port !in 1..65535) return null
+        val defaultPort = if (scheme == "http") 80 else 443
+        val port = if (uri.port == defaultPort) -1 else uri.port
+        val origin = URI(scheme, null, domain, port, null, null, null)
         val provider = detectProvider(domain)
-        val parts = path.split('/').map { it.trim().removeSuffix(".git") }.filter(String::isNotEmpty)
-        if (parts.size < 2) return null
+        val parts = uri.path.split('/').map(String::trim).filter(String::isNotEmpty)
+        if (parts.size < 2 || parts.any { it == "." || it == ".." }) return null
         val end = when (provider) {
             Provider.GITLAB, Provider.CNB, Provider.GENERIC -> {
                 val marker = parts.indexOf("-")
@@ -557,9 +579,9 @@ object DlcPackReleaseUpdateService {
             else -> 2
         }
         val project = parts.subList(0, end)
-        val owner = project.first().removeSuffix(".git").ifBlank { return null }
-        val name = project.last().removeSuffix(".git").ifBlank { return null }
-        return RepoCoordinates(domain, owner, name, project.joinToString("/"), provider)
+        val name = project.last().removeSuffix(".git")
+        if (name.isBlank() || name == "." || name == "..") return null
+        return RepoCoordinates(origin, project.first(), name, project.joinToString("/").removeSuffix(".git"), provider)
     }
 
     private val routes = setOf(
@@ -567,20 +589,59 @@ object DlcPackReleaseUpdateService {
     )
 
     private fun parseRepoUri(value: String): URI? {
+        val ssh = SSH_REPO_PATTERN.matchEntire(value)
+        val address = when {
+            ssh != null -> "https://${ssh.groupValues[1]}/${ssh.groupValues[2]}"
+            "://" in value -> value
+            else -> "https://$value"
+        }
         return try {
-            if (value.startsWith("http://") || value.startsWith("https://")) URI.create(value) else URI.create("https://$value")
-        } catch (_: Exception) {
+            URI.create(address)
+        } catch (_: IllegalArgumentException) {
             null
         }
     }
 
     private fun detectProvider(host: String): Provider {
-        if (host.endsWith("github.com")) return Provider.GITHUB
-        if (host.endsWith("gitcode.com")) return Provider.GITCODE
-        if (host.endsWith("gitee.com")) return Provider.GITEE
-        if (host.endsWith("cnb.cool")) return Provider.CNB
-        if (host.endsWith("gitlab.com") || host.contains("gitlab")) return Provider.GITLAB
+        if (host.belongsTo("github.com")) return Provider.GITHUB
+        if (host.belongsTo("gitcode.com")) return Provider.GITCODE
+        if (host.belongsTo("gitee.com")) return Provider.GITEE
+        if (host.belongsTo("cnb.cool")) return Provider.CNB
+        if ("gitlab" in host) return Provider.GITLAB
         return Provider.GENERIC
+    }
+
+    private fun String.belongsTo(domain: String) = this == domain || endsWith(".$domain")
+
+    internal fun releaseEndpoints(url: String, api: ReleaseApi): List<ApiEndpoint>? {
+        val repo = parseRepoCoordinates(url) ?: return null
+        val selfHosted = repo.provider == Provider.GENERIC ||
+            (repo.provider == Provider.GITLAB && !repo.host.belongsTo("gitlab.com"))
+        if (!selfHosted) return buildReleaseApiEndpoints(repo)
+        return when (DlcConfig.normalizeUpdateGitApi(api.mode)) {
+            "auto" -> buildReleaseApiEndpoints(repo)
+            "v5" -> listOf(repo.v5())
+            "gitlab" -> listOf(repo.gitLab())
+            "custom" -> listOf(repo.endpoint(customPath(repo, api.path)))
+            else -> throw IOException("invalid_update_git_api")
+        }
+    }
+
+    private fun customPath(repo: RepoCoordinates, template: String?): String {
+        val path = template.orEmpty().trim()
+            .replace("{owner}", urlEncode(repo.owner))
+            .replace("{repo}", urlEncode(repo.repo))
+            .replace("{project}", urlEncode(repo.namespacePath))
+        val uri = try {
+            URI.create(path)
+        } catch (_: IllegalArgumentException) {
+            throw IOException("invalid_update_git_api_path")
+        }
+        if (!path.startsWith('/') || path.startsWith("//") || uri.rawQuery != null || uri.rawFragment != null ||
+            uri.path.split('/').any { it == "." || it == ".." }) {
+            throw IOException("invalid_update_git_api_path")
+        }
+        return uri.toASCIIString()
     }
 
     private fun buildReleaseApiEndpoints(repo: RepoCoordinates): List<ApiEndpoint> {
@@ -603,11 +664,14 @@ object DlcPackReleaseUpdateService {
                     cnbAuthorizationHeader(),
                 ))
             }
-            Provider.GITLAB -> endpoints.add(ApiEndpoint("https://$host/api/v4/projects/$projectPath/releases?per_page=$RELEASES_PER_PAGE", "application/json"))
+            Provider.GITLAB -> endpoints.add(repo.gitLab())
             Provider.GENERIC -> {
-                endpoints.add(ApiEndpoint("https://$host/api/v5/repos/$owner/$project/releases?per_page=$RELEASES_PER_PAGE", "application/json"))
-                endpoints.add(ApiEndpoint("https://api.$host/repos/$owner/$project/releases?per_page=$RELEASES_PER_PAGE", "application/json"))
-                endpoints.add(ApiEndpoint("https://$host/api/v4/projects/$projectPath/releases?per_page=$RELEASES_PER_PAGE", "application/json"))
+                endpoints.add(repo.v5())
+                if (':' !in host && !IPV4_LITERAL.matches(host)) {
+                    val api = URI(repo.origin.scheme, null, "api.$host", repo.origin.port, null, null, null)
+                    endpoints.add(ApiEndpoint("$api/repos/${urlEncode(owner)}/${urlEncode(project)}/releases?per_page=$RELEASES_PER_PAGE", "application/json"))
+                }
+                endpoints.add(repo.gitLab())
             }
         }
         return endpoints
@@ -684,7 +748,7 @@ object DlcPackReleaseUpdateService {
         GENERIC,
     }
 
-    private class ApiEndpoint(
+    internal class ApiEndpoint(
         val url: String,
         val accept: String,
         val authHeaderName: String? = null,
