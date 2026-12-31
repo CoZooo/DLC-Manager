@@ -59,16 +59,16 @@ object DlcUpdateSkipStore {
 
     internal fun matchesHot(value: Span) = read(SECTION_HOT_UPDATE)?.span() == value
 
-    internal fun savePack(side: DlcPackReleaseUpdateService.Side, repo: String, value: Span) = edit(SECTION_PACK_UPDATE) {
+    internal fun savePack(side: DlcPackReleaseUpdateService.Side, source: String, value: Span) = edit(SECTION_PACK_UPDATE) {
         editSection(side.name.lowercase()) {
-            this["repoUrl"] = repo
+            this["manifestUrl"] = source
             saveSpan(value)
         }
     }
 
-    internal fun matchesPack(side: DlcPackReleaseUpdateService.Side, repo: String, value: Span): Boolean {
+    internal fun matchesPack(side: DlcPackReleaseUpdateService.Side, source: String, value: Span): Boolean {
         val saved = read(SECTION_PACK_UPDATE)?.section(side.name.lowercase()) ?: return false
-        return saved.text("repoUrl").orEmpty().trim() == repo && saved.span() == value
+        return saved.text("manifestUrl").orEmpty().trim() == source && saved.span() == value
     }
 
     internal fun clearPack(side: DlcPackReleaseUpdateService.Side) = edit(SECTION_PACK_UPDATE) {

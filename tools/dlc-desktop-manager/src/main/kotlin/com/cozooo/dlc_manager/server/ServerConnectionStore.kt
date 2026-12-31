@@ -6,6 +6,8 @@ import com.cozooo.dlc_manager.client.server.DlcServerEntry
 import com.cozooo.dlc_manager.client.server.DlcServerFileEntry
 import com.cozooo.dlc_manager.client.server.DlcServerInfo
 import com.cozooo.dlc_manager.client.server.DlcServerSession
+import com.cozooo.dlc_manager.client.server.importRelease
+import com.cozooo.dlc_manager.client.update.DlcPackReleaseUpdateService.AssetCandidate
 import com.cozooo.dlc_manager.core.DlcConfig
 import com.cozooo.dlc_manager.core.bool
 import com.cozooo.dlc_manager.core.objOrNull
@@ -200,17 +202,8 @@ class ServerConnectionStore(
         }
     }
 
-    suspend fun importUpdatePackageFromUrl(url: String, fileName: String): Boolean = try {
-        withSession { current ->
-            val response = current.rawRequestKx(
-                "update_import_url",
-                buildJsonObject {
-                    put("url", url)
-                    if (fileName.isNotBlank()) put("fileName", fileName)
-                },
-            )
-            response.bool("ok")
-        }
+    suspend fun importRelease(asset: AssetCandidate): Boolean = try {
+        withSession { it.importRelease(asset) }
     } catch (_: IllegalStateException) {
         false
     }

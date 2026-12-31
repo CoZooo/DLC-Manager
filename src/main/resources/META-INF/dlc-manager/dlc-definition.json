@@ -1047,6 +1047,151 @@
       ]
     },
     {
+      "id": "releases",
+      "description": "Modpack hot update index",
+      "filePatterns": [
+        "**/releases.dc"
+      ],
+      "categories": [
+        {
+          "path": [],
+          "name": "",
+          "required": false,
+          "description": "",
+          "fields": [
+            {
+              "name": "format",
+              "type": "integer",
+              "required": true,
+              "description": "Index format version.",
+              "enumValues": [],
+              "constraints": {
+                "min": 1,
+                "max": 1
+              }
+            }
+          ]
+        },
+        {
+          "path": [
+            "releases"
+          ],
+          "name": "releases",
+          "required": true,
+          "description": "One section per published ZIP.",
+          "fields": []
+        },
+        {
+          "path": [
+            "releases",
+            "*"
+          ],
+          "name": "*",
+          "required": false,
+          "description": "A single update package.",
+          "fields": [
+            {
+              "name": "platform",
+              "type": "string",
+              "required": true,
+              "description": "Target platform.",
+              "enumValues": [
+                "client",
+                "server",
+                "universal"
+              ],
+              "constraints": {}
+            },
+            {
+              "name": "version",
+              "type": "string",
+              "required": true,
+              "description": "Source modpack version.",
+              "enumValues": [],
+              "constraints": {
+                "minLength": 1,
+                "maxLength": 128
+              }
+            },
+            {
+              "name": "version_new",
+              "type": "string",
+              "required": true,
+              "description": "Target modpack version.",
+              "enumValues": [],
+              "constraints": {
+                "minLength": 1,
+                "maxLength": 128
+              }
+            },
+            {
+              "name": "dlc",
+              "type": "string",
+              "required": false,
+              "description": "Source DLC version, if used.",
+              "enumValues": [],
+              "constraints": {
+                "minLength": 1,
+                "maxLength": 128
+              }
+            },
+            {
+              "name": "dlc_new",
+              "type": "string",
+              "required": false,
+              "description": "Target DLC version, if used.",
+              "enumValues": [],
+              "constraints": {
+                "minLength": 1,
+                "maxLength": 128
+              }
+            },
+            {
+              "name": "file",
+              "type": "string",
+              "required": true,
+              "description": "Relative ZIP path, without URL encoding.",
+              "enumValues": [],
+              "constraints": {
+                "minLength": 1,
+                "maxLength": 1024
+              }
+            },
+            {
+              "name": "size",
+              "type": "integer",
+              "required": true,
+              "description": "Package size in bytes.",
+              "enumValues": [],
+              "constraints": {
+                "min": 1
+              }
+            },
+            {
+              "name": "sha256",
+              "type": "string",
+              "required": true,
+              "description": "SHA-256 digest of the ZIP.",
+              "enumValues": [],
+              "constraints": {
+                "pattern": "[a-fA-F0-9]{64}"
+              }
+            },
+            {
+              "name": "changelog",
+              "type": "string",
+              "required": false,
+              "description": "Release notes.",
+              "enumValues": [],
+              "constraints": {
+                "maxLength": 16384
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
       "id": "update",
       "description": "Hot-update package config",
       "filePatterns": [
@@ -1904,32 +2049,10 @@
               "constraints": {}
             },
             {
-              "name": "updateGitRepo",
+              "name": "updateManifestUrl",
               "type": "string",
               "required": false,
-              "description": "Comma-separated repository URLs for modpack releases. Self-hosted URLs may include an HTTP or HTTPS scheme and port.",
-              "enumValues": [],
-              "constraints": {}
-            },
-            {
-              "name": "updateGitApi",
-              "type": "string",
-              "required": false,
-              "description": "Release API for self-hosted repositories: auto detects the API, v5 and gitlab select one API, and custom uses updateGitApiPath.",
-              "enumValues": [
-                "auto",
-                "v5",
-                "gitlab",
-                "custom"
-              ],
-              "constraints": {},
-              "defaultValue": "auto"
-            },
-            {
-              "name": "updateGitApiPath",
-              "type": "string",
-              "required": false,
-              "description": "For custom mode, enter a same-origin path starting with /, without a query or fragment. Use {owner}, {repo} or {project} for the owner, repository name or full project path with slashes encoded as %2F. Pagination is automatic.",
+              "description": "Full HTTP or HTTPS URL of a .dc modpack update manifest. Separate multiple URLs with commas. Leave blank to skip remote update checks.",
               "enumValues": [],
               "constraints": {},
               "defaultValue": ""

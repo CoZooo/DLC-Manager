@@ -372,24 +372,18 @@ const configUiSection: SectionSchema = {
   ]
 };
 
-const updateGitApiOptions = dlcLanguages.get("config")!.category(["modpack"]).fields
-  .find((field) => field.name === "updateGitApi")!.enumValues.map((value) => ({ value, label: value }));
-
 const configModpackSection: SectionSchema = {
   key: "modpack",
   label: "[modpack]",
   fields: [
     { key: "modpack", label: "modpack", kind: "text", help: "static.help.configModpack" },
     { key: "modpackUrl", label: "modpackUrl", kind: "text", help: "static.help.configModpackUrl" },
-    { key: "updateGitRepo", label: "updateGitRepo", kind: "text", help: "static.help.configUpdateGitRepo" },
-    { key: "updateGitApi", label: "updateGitApi", kind: "select", options: updateGitApiOptions, help: "static.help.configUpdateGitApi" },
     {
-      key: "updateGitApiPath",
-      label: "updateGitApiPath",
+      key: "updateManifestUrl",
+      label: "updateManifestUrl",
       kind: "text",
-      visibleWhen: { sectionKey: "modpack", fieldKey: "updateGitApi", equals: "custom" },
-      placeholder: "/api/v5/repos/{owner}/{repo}/releases",
-      help: "static.help.configUpdateGitApiPath"
+      placeholder: "https://updates.example/pack.dc",
+      help: "static.help.configUpdateManifestUrl"
     },
     { key: "autoUpdate", label: "autoUpdate", kind: "boolean", help: "static.help.configModpackAutoUpdate" },
     { key: "forceUpdate", label: "forceUpdate", kind: "boolean", help: "static.help.configModpackForceUpdate" },

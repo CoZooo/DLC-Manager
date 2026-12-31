@@ -79,9 +79,7 @@ object DlcConfig {
     const val DEFAULT_DOWNLOAD_MIRROR_MODE: String = DOWNLOAD_MIRROR_OFFICIAL_ONLY
     const val DEFAULT_MODPACK: String = ""
     const val DEFAULT_MODPACK_URL: String = ""
-    const val DEFAULT_UPDATE_GIT_REPO_URL: String = ""
-    const val DEFAULT_UPDATE_GIT_API: String = "auto"
-    const val DEFAULT_UPDATE_GIT_API_PATH: String = ""
+    const val DEFAULT_UPDATE_MANIFEST_URL: String = ""
     const val DEFAULT_MODPACK_AUTO_UPDATE: Boolean = false
     const val DEFAULT_MODPACK_FORCE_UPDATE: Boolean = false
     const val DEFAULT_PACK_UPDATE_CHANNEL: String = "all"
@@ -126,9 +124,7 @@ object DlcConfig {
     private var noticePanelHeight = DEFAULT_NOTICE_PANEL_HEIGHT
     private var modpack = DEFAULT_MODPACK
     private var modpackUrlClient = DEFAULT_MODPACK_URL
-    private var updateGitRepoClient = DEFAULT_UPDATE_GIT_REPO_URL
-    private var updateGitApi = DEFAULT_UPDATE_GIT_API
-    private var updateGitApiPath = DEFAULT_UPDATE_GIT_API_PATH
+    private var updateManifestUrl = DEFAULT_UPDATE_MANIFEST_URL
     private var modpackAutoUpdate = DEFAULT_MODPACK_AUTO_UPDATE
     private var modpackForceUpdate = DEFAULT_MODPACK_FORCE_UPDATE
     private var packUpdateChannel = DEFAULT_PACK_UPDATE_CHANNEL
@@ -203,9 +199,7 @@ object DlcConfig {
         val modpack = DcObject()
         modpack.put("modpack", DEFAULT_MODPACK)
         modpack.put("modpackUrl", DEFAULT_MODPACK_URL)
-        modpack.put("updateGitRepo", DEFAULT_UPDATE_GIT_REPO_URL)
-        modpack.put("updateGitApi", DEFAULT_UPDATE_GIT_API)
-        modpack.put("updateGitApiPath", DEFAULT_UPDATE_GIT_API_PATH)
+        modpack.put("updateManifestUrl", DEFAULT_UPDATE_MANIFEST_URL)
         modpack.put("autoUpdate", DEFAULT_MODPACK_AUTO_UPDATE)
         modpack.put("forceUpdate", DEFAULT_MODPACK_FORCE_UPDATE)
         modpack.put("packUpdateChannel", DEFAULT_PACK_UPDATE_CHANNEL)
@@ -214,8 +208,7 @@ object DlcConfig {
             val incoming = DlcDcConfigIO.getObjectIgnoreCase(source, section)
             val values = entries.asObject()
             for (key in values.keySet().toList()) {
-                val value = DlcDcConfigIO.getIgnoreCase(incoming, key)
-                    ?: (if (section == "modpack" && key == "updateGitRepo") DlcDcConfigIO.getIgnoreCase(incoming, "updateGithubRepo") else null) ?: continue
+                val value = DlcDcConfigIO.getIgnoreCase(incoming, key) ?: continue
                 if (!value.isScalar) continue
                 val expected = values.get(key)
                 if (expected is DcNumber && value is DcNumber) values.put(key, value.intValue())
@@ -309,11 +302,9 @@ object DlcConfig {
     @JvmStatic fun getNoticePanelHeight(): Int = maxOf(0, noticePanelHeight)
     @JvmStatic fun getModpack(): String = modpack
     @JvmStatic fun getModpackUrl(): String = modpackUrlClient
-    @JvmStatic fun getUpdateGitRepoUrl(): String = updateGitRepoClient
-    @JvmStatic fun getUpdateGitApi(): String = updateGitApi
-    @JvmStatic fun getUpdateGitApiPath(): String = updateGitApiPath
+    @JvmStatic fun getUpdateManifestUrl(): String = updateManifestUrl
     @JvmStatic fun getServerModpackUrl(): String = getModpackUrl()
-    @JvmStatic fun getServerUpdateGitRepoUrl(): String = getUpdateGitRepoUrl()
+    @JvmStatic fun getServerUpdateManifestUrl(): String = getUpdateManifestUrl()
     @JvmStatic fun isModpackAutoUpdateOn(): Boolean = modpackAutoUpdate
     @JvmStatic fun isModpackForceUpdateOn(): Boolean = modpackForceUpdate
     @JvmStatic fun getPackUpdateChannel(): String = packUpdateChannel
@@ -413,15 +404,10 @@ object DlcConfig {
     @JvmStatic fun setNoticePanelHeight(value: Int) { noticePanelHeight = value.coerceIn(0, MAX_NOTICE_PANEL_SIZE) }
     @JvmStatic fun setModpack(value: String?) { modpack = value ?: DEFAULT_MODPACK }
     @JvmStatic fun setModpackUrl(value: String?) { modpackUrlClient = value ?: DEFAULT_MODPACK_URL }
-    @JvmStatic fun setUpdateGitRepoUrl(value: String?) { updateGitRepoClient = value ?: DEFAULT_UPDATE_GIT_REPO_URL }
-    @JvmStatic fun setUpdateGitApi(value: String?) { updateGitApi = normalizeUpdateGitApi(value) }
-    @JvmStatic fun setUpdateGitApiPath(value: String?) { updateGitApiPath = value?.trim() ?: DEFAULT_UPDATE_GIT_API_PATH }
+    @JvmStatic fun setUpdateManifestUrl(value: String?) { updateManifestUrl = value?.trim() ?: DEFAULT_UPDATE_MANIFEST_URL }
     @JvmStatic fun setModpackAutoUpdateOn(value: Boolean) { modpackAutoUpdate = value }
     @JvmStatic fun setModpackForceUpdateOn(value: Boolean) { modpackForceUpdate = value }
     @JvmStatic fun setPackUpdateChannel(value: String?) { packUpdateChannel = normalizePackUpdateChannel(value) }
-
-    fun normalizeUpdateGitApi(value: String?): String =
-        value.orEmpty().trim().lowercase().ifBlank { DEFAULT_UPDATE_GIT_API }
 
     private fun normalizePackUpdateChannel(value: String?): String {
         if (value.isNullOrBlank()) {
@@ -433,7 +419,7 @@ object DlcConfig {
         }
     }
     @JvmStatic fun setServerModpackUrl(value: String?) = setModpackUrl(value)
-    @JvmStatic fun setServerUpdateGitRepoUrl(value: String?) = setUpdateGitRepoUrl(value)
+    @JvmStatic fun setServerUpdateManifestUrl(value: String?) = setUpdateManifestUrl(value)
     @JvmStatic fun setMaxConcurrentDownloads(value: Int) { maxConcurrentDownloads = maxOf(1, value) }
     @JvmStatic fun setMaxSegmentsPerFile(value: Int) { maxSegmentsPerFile = maxOf(1, value) }
     @JvmStatic fun setMinSegmentBytes(value: Long) {
@@ -486,9 +472,7 @@ object DlcConfig {
         noticePanelHeight = DEFAULT_NOTICE_PANEL_HEIGHT
         modpack = DEFAULT_MODPACK
         modpackUrlClient = DEFAULT_MODPACK_URL
-        updateGitRepoClient = DEFAULT_UPDATE_GIT_REPO_URL
-        updateGitApi = DEFAULT_UPDATE_GIT_API
-        updateGitApiPath = DEFAULT_UPDATE_GIT_API_PATH
+        updateManifestUrl = DEFAULT_UPDATE_MANIFEST_URL
         modpackAutoUpdate = DEFAULT_MODPACK_AUTO_UPDATE
         modpackForceUpdate = DEFAULT_MODPACK_FORCE_UPDATE
         packUpdateChannel = DEFAULT_PACK_UPDATE_CHANNEL
@@ -702,9 +686,7 @@ object DlcConfig {
         val obj = DcObject()
         obj.put("modpack", modpack)
         obj.put("modpackUrl", modpackUrlClient)
-        obj.put("updateGitRepo", updateGitRepoClient)
-        obj.put("updateGitApi", updateGitApi)
-        obj.put("updateGitApiPath", updateGitApiPath)
+        obj.put("updateManifestUrl", updateManifestUrl)
         obj.put("autoUpdate", modpackAutoUpdate)
         obj.put("forceUpdate", modpackForceUpdate)
         obj.put("packUpdateChannel", packUpdateChannel)
@@ -767,7 +749,6 @@ object DlcConfig {
         "noticePanelOffsetY" to { value -> noticePanelOffsetY = asInt(value, DEFAULT_NOTICE_PANEL_OFFSET_Y).coerceIn(-MAX_NOTICE_OFFSET, MAX_NOTICE_OFFSET) },
         "noticePanelWidth" to { value -> noticePanelWidth = asInt(value, DEFAULT_NOTICE_PANEL_WIDTH).coerceIn(0, MAX_NOTICE_PANEL_SIZE) },
         "noticePanelHeight" to { value -> noticePanelHeight = asInt(value, DEFAULT_NOTICE_PANEL_HEIGHT).coerceIn(0, MAX_NOTICE_PANEL_SIZE) },
-        "updateGithubRepo" to { value -> updateGitRepoClient = asString(value, DEFAULT_UPDATE_GIT_REPO_URL) },
     )
 
     private fun buildServerReaders(): Map<String, (DcValue) -> Unit> = mapOf(
@@ -780,10 +761,7 @@ object DlcConfig {
     private fun buildModpackReaders(): Map<String, (DcValue) -> Unit> = mapOf(
         "modpack" to { value -> modpack = asString(value, DEFAULT_MODPACK) },
         "modpackUrl" to { value -> modpackUrlClient = asString(value, DEFAULT_MODPACK_URL) },
-        "updateGithubRepo" to { value -> updateGitRepoClient = asString(value, DEFAULT_UPDATE_GIT_REPO_URL) },
-        "updateGitRepo" to { value -> updateGitRepoClient = asString(value, DEFAULT_UPDATE_GIT_REPO_URL) },
-        "updateGitApi" to { value -> setUpdateGitApi(asString(value, DEFAULT_UPDATE_GIT_API)) },
-        "updateGitApiPath" to { value -> setUpdateGitApiPath(asString(value, DEFAULT_UPDATE_GIT_API_PATH)) },
+        "updateManifestUrl" to { value -> setUpdateManifestUrl(asString(value, DEFAULT_UPDATE_MANIFEST_URL)) },
         "autoUpdate" to { value -> modpackAutoUpdate = asBoolean(value, DEFAULT_MODPACK_AUTO_UPDATE) },
         "forceUpdate" to { value -> modpackForceUpdate = asBoolean(value, DEFAULT_MODPACK_FORCE_UPDATE) },
         "packUpdateChannel" to { value -> packUpdateChannel = normalizePackUpdateChannel(asString(value, DEFAULT_PACK_UPDATE_CHANNEL)) },

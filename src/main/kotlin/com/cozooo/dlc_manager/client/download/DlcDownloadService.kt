@@ -15,6 +15,7 @@ import java.nio.file.StandardOpenOption
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.io.path.createDirectories
+import kotlin.io.path.createFile
 import kotlin.io.path.deleteIfExists
 import kotlin.io.path.exists
 import kotlin.io.path.fileSize
@@ -99,6 +100,35 @@ object DlcDownloadService {
         outputDir.createDirectories()
         val name = downloadName(desiredFileName, null, url)
         return transfer(url, outputDir, name, expectedSize.takeIf { it > 0 } ?: -1L, listener, cancelChecker)
+    }
+
+    @Throws(IOException::class)
+    internal fun downloadRelease(
+        url: String,
+        outputDir: Path,
+        desiredFileName: String,
+        expectedSize: Long,
+        listener: ProgressListener?,
+        cancelChecker: CancelChecker?,
+    ): Path {
+        if (expectedSize <= 0 || DlcDownloadUtil.sanitizeFileName(desiredFileName) != desiredFileName) {
+            throw IOException("package_mismatch")
+        }
+        checkSegmentCanceled(cancelChecker)
+        val target = outputDir.createDirectories().resolve(desiredFileName)
+        val temp = outputDir.resolve("$desiredFileName.part")
+        DlcUpdateJournal.beforeSyncWrite(target)
+        DlcUpdateJournal.beforeSyncWrite(temp)
+        temp.createFile()
+        try {
+            listener?.onProgress(0L, expectedSize)
+            downloadSegmented(url, temp, expectedSize, listener, cancelChecker, release = true)
+            checkSegmentCanceled(cancelChecker)
+            if (temp.fileSize() != expectedSize) throw IOException("package_mismatch")
+            return temp.moveTo(target, StandardCopyOption.REPLACE_EXISTING)
+        } finally {
+            temp.deleteIfExists()
+        }
     }
 
     private fun downloadName(desired: String?, hint: String?, url: String): String {
@@ -607,14 +637,22 @@ object DlcDownloadService {
         listener: ProgressListener?,
         cancelChecker: CancelChecker?,
         initialDownloadedBytes: Long = 0L,
+        release: Boolean = false,
     ) {
         val segments = (totalBytes / DlcConfig.getMinSegmentBytes().coerceAtLeast(1L))
             .coerceIn(1L, DlcConfig.getMaxSegmentsPerFile().toLong()).toInt()
         val segmentSize = totalBytes / segments
-        RandomAccessFile(tempFile.toFile(), "rw").use { it.setLength(totalBytes) }
+        // 不能仅凭远程清单中的大小预先分配磁盘空间。
+        if (!release) RandomAccessFile(tempFile.toFile(), "rw").use { it.setLength(totalBytes) }
         val initialRead = initialDownloadedBytes.coerceIn(0L, totalBytes)
         val totalRead = AtomicLong(initialRead)
         val retries = DlcConfig.getMaxRetryCount().coerceAtLeast(1)
+        fun download(range: LongRange) {
+            downloadRange(url, tempFile, range, retries, cancelChecker, totalBytes.takeIf { release }) { count ->
+                listener?.onProgress(totalRead.addAndGet(count.toLong()), totalBytes)
+            }
+        }
+        if (release && segments == 1) return download(0L until totalBytes)
         val ranges = List(segments) { index ->
             val start = index * segmentSize
             val end = if (index == segments - 1) totalBytes else start + segmentSize
@@ -622,9 +660,7 @@ object DlcDownloadService {
         }.filterNot { it.isEmpty() }
         try {
             ranges.runDownloadWorkers(segments, dispatcher = segmentDispatcher, download = { _, range ->
-                downloadRange(url, tempFile, range, retries, cancelChecker) { count ->
-                    listener?.onProgress(totalRead.addAndGet(count.toLong()), totalBytes)
-                }
+                download(range)
             }) { _, result ->
                 result.getOrThrow()
                 true
@@ -634,6 +670,10 @@ object DlcDownloadService {
             throw DownloadCanceledException("download interrupted").also { it.initCause(ex) }
         } catch (ex: DownloadCanceledException) {
             throw ex
+        } catch (ex: ReleaseResponseException) {
+            if (!ex.rangeIgnored) throw ex
+            totalRead.set(0L)
+            download(0L until totalBytes)
         } catch (ex: SegmentDownloadException) {
             throw ex
         } catch (ex: Exception) {
@@ -647,6 +687,7 @@ object DlcDownloadService {
         range: LongRange,
         retries: Int,
         cancelChecker: CancelChecker?,
+        releaseSize: Long?,
         progress: (Int) -> Unit,
     ) {
         var offset = range.first
@@ -657,13 +698,19 @@ object DlcDownloadService {
             var connection: HttpURLConnection? = null
             try {
                 connection = URI.create(url).toURL().openConnection() as HttpURLConnection
-                connection.instanceFollowRedirects = true
+                val whole = releaseSize != null && offset == 0L && range.last == releaseSize - 1
+                connection.instanceFollowRedirects = releaseSize == null
                 connection.connectTimeout = DlcConfig.getConnectTimeoutMs()
-                connection.readTimeout = SPEED_WINDOW_MS.toInt()
+                connection.readTimeout = if (whole) DlcConfig.getTaskTimeoutMs() else SPEED_WINDOW_MS.toInt()
                 connection.setRequestProperty("User-Agent", "DLC-Manager")
-                connection.setRequestProperty("Range", "bytes=$offset-${range.last}")
+                if (releaseSize != null) connection.setRequestProperty("Accept-Encoding", "identity")
+                if (!whole) connection.setRequestProperty("Range", "bytes=$offset-${range.last}")
                 connection.connect()
-                if (connection.responseCode != HttpURLConnection.HTTP_PARTIAL) throw IOException("range not supported")
+                if (releaseSize != null) {
+                    connection.validateReleaseResponse(releaseSize, if (whole) null else offset..range.last)
+                } else if (connection.responseCode != HttpURLConnection.HTTP_PARTIAL) {
+                    throw IOException("range not supported")
+                }
                 connection.inputStream.buffered().use { input ->
                     RandomAccessFile(tempFile.toFile(), "rw").use { output ->
                         output.seek(offset)
@@ -671,20 +718,29 @@ object DlcDownloadService {
                         while (offset <= range.last) {
                             val len = input.read(buffer)
                             if (len < 0) throw IOException("download incomplete")
-                            if (len > range.last - offset + 1) throw IOException("invalid range length")
+                            if (len > range.last - offset + 1) {
+                                if (releaseSize != null) throw ReleaseResponseException("package_mismatch")
+                                throw IOException("invalid range length")
+                            }
                             checkSegmentCanceled(cancelChecker)
                             output.write(buffer, 0, len)
                             offset += len
                             speed.record(len)
                             progress(len)
-                            if (offset > range.last) return
-                            if (speed.shouldRetry()) throw IOException("segment speed dropped")
+                            if (offset > range.last) {
+                                if (releaseSize != null && input.read() != -1) throw ReleaseResponseException("package_mismatch")
+                                return
+                            }
+                            if (!whole && speed.shouldRetry()) throw IOException("segment speed dropped")
                         }
                     }
                 }
             } catch (ex: DownloadCanceledException) {
                 throw ex
+            } catch (ex: ReleaseResponseException) {
+                throw ex
             } catch (ex: IOException) {
+                if (releaseSize != null && offset > range.last) throw ex
                 lastError = ex
             } finally {
                 closeQuietly(connection)
@@ -692,6 +748,24 @@ object DlcDownloadService {
             if (offset > range.last) return
         }
         throw SegmentDownloadException("segment retry exceeded", lastError)
+    }
+
+    private class ReleaseResponseException(message: String, val rangeIgnored: Boolean = false) : IOException(message)
+
+    private fun HttpURLConnection.validateReleaseResponse(size: Long, range: LongRange?) {
+        val status = responseCode
+        val actual = getHeaderField("Content-Range")
+        val length = contentLengthLong
+        if (status == HttpURLConnection.HTTP_OK && range != null && actual == null && length == size) {
+            throw ReleaseResponseException("range not supported", rangeIgnored = true)
+        }
+        val expectedStatus = if (range == null) HttpURLConnection.HTTP_OK else HttpURLConnection.HTTP_PARTIAL
+        if (status != expectedStatus) throw ReleaseResponseException("HTTP $status")
+        val expected = range?.let { "bytes ${it.first}-${it.last}/$size" }
+        val bytes = range?.let { it.last - it.first + 1 } ?: size
+        if (!actual.equals(expected, ignoreCase = true) || (length != -1L && length != bytes)) {
+            throw ReleaseResponseException("package_mismatch")
+        }
     }
 
     private fun checkSegmentCanceled(cancelChecker: CancelChecker?) {

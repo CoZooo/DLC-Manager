@@ -17,8 +17,10 @@ import com.cozooo.dlc_manager.client.server.DlcServerRedirectItem
 import com.cozooo.dlc_manager.client.server.DlcServerRemoteStatus
 import com.cozooo.dlc_manager.client.server.DlcServerRequiredStatus
 import com.cozooo.dlc_manager.client.server.DlcServerUpdateInfo
+import com.cozooo.dlc_manager.client.server.releaseAsset
 import com.cozooo.dlc_manager.client.server.toHistoryJson
 import com.cozooo.dlc_manager.client.server.toJson
+import com.cozooo.dlc_manager.client.update.DlcPackReleaseUpdateService
 import com.cozooo.dlc_manager.client.update.DlcUpdateMeta
 import com.cozooo.dlc_manager.client.update.DlcUpdatePackage
 import com.cozooo.dlc_manager.client.update.DlcUpdateService
@@ -203,6 +205,7 @@ object DlcServerService {
                                         "update_rollback" -> handleUpdateRollback(request, writer)
                                         "update_import" -> handleUpdateImport(request, writer)
                                         "update_import_url" -> handleUpdateImportUrl(request, writer)
+                                        "update_import_release" -> handleReleaseImport(request, writer)
                                         "pack_list" -> handlePackList(writer, clientLang)
                                         "pack_install" -> handlePackInstall(request, writer)
                                         "pack_uninstall" -> handlePackUninstall(request, writer)
@@ -345,7 +348,7 @@ object DlcServerService {
             put("requiredMissing", requiredMissing)
             put("hasRequired", DlcServerDownloadService.hasRequiredEntries(dlcRoot))
             put("hasTaczMod", DlcPlatformServices.isModLoaded("tacz"))
-            putReleaseSource()
+            putUpdateSource()
             putJsonArray("redirects") { for (entry in redirects) add(entry.toJson()) }
             putJsonArray("presets") { for (entry in presets) add(entry.toJson()) }
             putJsonArray("items") { for (entry in items) add(entry.toJson()) }
@@ -353,11 +356,9 @@ object DlcServerService {
         writeLine(writer, response)
     }
 
-    private fun JsonObjectBuilder.putReleaseSource() {
+    private fun JsonObjectBuilder.putUpdateSource() {
         putIfNotNull("modpackUrl", DlcConfig.getServerModpackUrl())
-        putIfNotNull("updateGitRepo", DlcConfig.getServerUpdateGitRepoUrl())
-        put("updateGitApi", DlcConfig.getUpdateGitApi())
-        put("updateGitApiPath", DlcConfig.getUpdateGitApiPath())
+        put("updateManifestUrl", DlcConfig.getServerUpdateManifestUrl())
     }
 
     private fun toServerPresetItems(): List<DlcServerPresetItem> =
@@ -658,7 +659,7 @@ object DlcServerService {
                 put("ok", true)
                 put("base", base.orEmpty())
                 put("dlc", dlc.orEmpty())
-                putReleaseSource()
+                putUpdateSource()
                 if (!rollbackFrom.isNullOrBlank()) put("rollbackFrom", rollbackFrom)
                 putJsonArray("history") { for (entry in history) add(entry?.toHistoryJson() ?: JsonNull) }
                 putJsonArray("updates") { for (entry in updates) add(entry.toJson()) }
@@ -739,6 +740,20 @@ object DlcServerService {
         val target = safeResolve(DlcPlatformServices.gameDir(), request.stringOrNull("path").orEmpty())
         val ok = target != null && DlcUpdateService.importUpdatePackage(target)
         writeLine(writer, buildJsonObject { put("type", "update_import"); put("ok", ok) })
+    }
+
+    private fun handleReleaseImport(request: JsonObject, writer: BufferedWriter) {
+        val error = try {
+            DlcPackReleaseUpdateService.downloadAndImport(request.releaseAsset(), DlcPackReleaseUpdateService.Side.SERVER)
+            null
+        } catch (failure: Exception) {
+            failure.message ?: "download_failed"
+        }
+        writeLine(writer, buildJsonObject {
+            put("type", "update_import_release")
+            put("ok", error == null)
+            put("message", error.orEmpty())
+        })
     }
 
     @Throws(IOException::class)

@@ -1,5 +1,6 @@
 package com.cozooo.dlc_manager.client.server
 
+import com.cozooo.dlc_manager.client.update.DlcPackReleaseUpdateService.AssetCandidate
 import com.cozooo.dlc_manager.core.DlcConfig
 import com.cozooo.dlc_manager.core.DlcPaths
 import com.cozooo.dlc_manager.core.DlcTmpPaths
@@ -317,8 +318,7 @@ object DlcServerConnection {
                     dlcVersion = response.stringOrNull("dlc"),
                     rollbackFrom = response.stringOrNull("rollbackFrom"),
                     modpackUrl = response.stringOrNull("modpackUrl"),
-                    updateGitRepo = response.stringOrNull("updateGitRepo") ?: response.stringOrNull("updateGithubRepo"),
-                    releaseApi = response.toReleaseApi(),
+                    updateManifestUrl = response.stringOrNull("updateManifestUrl"),
                     history = response.arrOrNull("history")?.mapNotNull { (it as? JsonObject)?.toUpdateMeta() }.orEmpty(),
                     updates = response.arrOrNull("updates")?.mapNotNull { (it as? JsonObject)?.toServerUpdateInfo() }.orEmpty(),
                 )
@@ -607,6 +607,9 @@ object DlcServerConnection {
             }
         }
     }
+
+    internal fun importRelease(entry: DlcServerEntry?, timeoutMs: Int, asset: AssetCandidate): Boolean =
+        openSession(entry, timeoutMs, currentPlayerName(), currentPlayerUuid()).use { it.importRelease(asset) }
 
     @JvmStatic
     @Throws(IOException::class)

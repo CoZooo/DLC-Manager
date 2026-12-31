@@ -41,9 +41,7 @@ object DlcConfigClient {
     private val TITLE_UPDATE_OFFSET_Y = DlcConfigValue.IntegerValue("titleUpdateOffsetY", DlcConfig.DEFAULT_TITLE_UPDATE_OFFSET_Y, -10000, 10000, "dlc_manager.config.comment.ui.titleUpdateOffsetY", "dlc_manager.config.ui.titleUpdateOffsetY")
     private val MODPACK = DlcConfigValue.StringValue("modpack", DlcConfig.DEFAULT_MODPACK, "dlc_manager.config.comment.modpack.modpack", "dlc_manager.config.modpack.modpack")
     private val MODPACK_URL = DlcConfigValue.StringValue("modpackUrl", DlcConfig.DEFAULT_MODPACK_URL, "dlc_manager.config.comment.modpack.modpackUrl", "dlc_manager.config.modpack.modpackUrl")
-    private val UPDATE_GIT_REPO = DlcConfigValue.StringValue("updateGitRepo", DlcConfig.DEFAULT_UPDATE_GIT_REPO_URL, "dlc_manager.config.comment.modpack.updateGitRepo", "dlc_manager.config.modpack.updateGitRepo")
-    private val UPDATE_GIT_API = DlcConfigValue.StringValue("updateGitApi", DlcConfig.DEFAULT_UPDATE_GIT_API, "dlc_manager.config.comment.modpack.updateGitApi", "dlc_manager.config.modpack.updateGitApi")
-    private val UPDATE_GIT_API_PATH = DlcConfigValue.StringValue("updateGitApiPath", DlcConfig.DEFAULT_UPDATE_GIT_API_PATH, "dlc_manager.config.comment.modpack.updateGitApiPath", "dlc_manager.config.modpack.updateGitApiPath")
+    private val UPDATE_MANIFEST_URL = DlcConfigValue.StringValue("updateManifestUrl", DlcConfig.DEFAULT_UPDATE_MANIFEST_URL, "dlc_manager.config.comment.modpack.updateManifestUrl", "dlc_manager.config.modpack.updateManifestUrl")
     private val MODPACK_AUTO_UPDATE = DlcConfigValue.BooleanValue("autoUpdate", DlcConfig.DEFAULT_MODPACK_AUTO_UPDATE, "dlc_manager.config.comment.modpack.autoUpdate", "dlc_manager.config.modpack.autoUpdate")
     private val MODPACK_FORCE_UPDATE = DlcConfigValue.BooleanValue("forceUpdate", DlcConfig.DEFAULT_MODPACK_FORCE_UPDATE, "dlc_manager.config.comment.modpack.forceUpdate", "dlc_manager.config.modpack.forceUpdate")
     private val PACK_UPDATE_CHANNEL = DlcConfigValue.StringValue("packUpdateChannel", DlcConfig.DEFAULT_PACK_UPDATE_CHANNEL, "dlc_manager.config.comment.modpack.packUpdateChannel", "dlc_manager.config.modpack.packUpdateChannel")
@@ -91,9 +89,7 @@ object DlcConfigClient {
     private val MODPACK_CONFIGS: List<DlcConfigValue> = listOf(
         MODPACK,
         MODPACK_URL,
-        UPDATE_GIT_REPO,
-        UPDATE_GIT_API,
-        UPDATE_GIT_API_PATH,
+        UPDATE_MANIFEST_URL,
         MODPACK_AUTO_UPDATE,
         MODPACK_FORCE_UPDATE,
         PACK_UPDATE_CHANNEL
@@ -151,9 +147,7 @@ object DlcConfigClient {
         ALARM_WAITING_TIME.integerValue = DlcConfig.getAlarmWaitingTime()
         MODPACK.setValueFromString(DlcConfig.getModpack())
         MODPACK_URL.setValueFromString(DlcConfig.getModpackUrl())
-        UPDATE_GIT_REPO.setValueFromString(DlcConfig.getUpdateGitRepoUrl())
-        UPDATE_GIT_API.setValueFromString(DlcConfig.getUpdateGitApi())
-        UPDATE_GIT_API_PATH.setValueFromString(DlcConfig.getUpdateGitApiPath())
+        UPDATE_MANIFEST_URL.setValueFromString(DlcConfig.getUpdateManifestUrl())
         MODPACK_AUTO_UPDATE.booleanValue = DlcConfig.isModpackAutoUpdateOn()
         MODPACK_FORCE_UPDATE.booleanValue = DlcConfig.isModpackForceUpdateOn()
         PACK_UPDATE_CHANNEL.setValueFromString(DlcConfig.getPackUpdateChannel())
@@ -206,9 +200,7 @@ object DlcConfigClient {
         DlcConfig.setAlarmWaitingTime(ALARM_WAITING_TIME.integerValue)
         DlcConfig.setModpack(MODPACK.stringValue)
         DlcConfig.setModpackUrl(MODPACK_URL.stringValue)
-        DlcConfig.setUpdateGitRepoUrl(UPDATE_GIT_REPO.stringValue)
-        DlcConfig.setUpdateGitApi(UPDATE_GIT_API.stringValue)
-        DlcConfig.setUpdateGitApiPath(UPDATE_GIT_API_PATH.stringValue)
+        DlcConfig.setUpdateManifestUrl(UPDATE_MANIFEST_URL.stringValue)
         DlcConfig.setModpackAutoUpdateOn(MODPACK_AUTO_UPDATE.booleanValue)
         DlcConfig.setModpackForceUpdateOn(MODPACK_FORCE_UPDATE.booleanValue)
         DlcConfig.setPackUpdateChannel(PACK_UPDATE_CHANNEL.stringValue)

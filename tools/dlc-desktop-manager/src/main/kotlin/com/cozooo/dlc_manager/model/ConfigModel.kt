@@ -215,9 +215,7 @@ class ConfigModel(source: ConfigSource = localSource()) {
         register(
             Tab.MODPACK,
             string("modpack", "modpack", "modpack", "dlc_manager.config.modpack.modpack", "dlc_manager.config.comment.modpack.modpack", DlcConfig.DEFAULT_MODPACK),
-            string("updateGitRepo", "modpack", "updateGitRepo", "dlc_manager.config.modpack.updateGitRepo", "dlc_manager.config.comment.modpack.updateGitRepo", DlcConfig.DEFAULT_UPDATE_GIT_REPO_URL),
-            string("updateGitApi", "modpack", "updateGitApi", "dlc_manager.config.modpack.updateGitApi", "dlc_manager.config.comment.modpack.updateGitApi", DlcConfig.DEFAULT_UPDATE_GIT_API),
-            string("updateGitApiPath", "modpack", "updateGitApiPath", "dlc_manager.config.modpack.updateGitApiPath", "dlc_manager.config.comment.modpack.updateGitApiPath", DlcConfig.DEFAULT_UPDATE_GIT_API_PATH),
+            string("updateManifestUrl", "modpack", "updateManifestUrl", "dlc_manager.config.modpack.updateManifestUrl", "dlc_manager.config.comment.modpack.updateManifestUrl", DlcConfig.DEFAULT_UPDATE_MANIFEST_URL),
             bool("autoUpdate", "modpack", "autoUpdate", "dlc_manager.config.modpack.autoUpdate", "dlc_manager.config.comment.modpack.autoUpdate", DlcConfig.DEFAULT_MODPACK_AUTO_UPDATE),
             bool("forceUpdate", "modpack", "forceUpdate", "dlc_manager.config.modpack.forceUpdate", "dlc_manager.config.comment.modpack.forceUpdate", DlcConfig.DEFAULT_MODPACK_FORCE_UPDATE),
             string("packUpdateChannel", "modpack", "packUpdateChannel", "dlc_manager.config.modpack.packUpdateChannel", "dlc_manager.config.comment.modpack.packUpdateChannel", DlcConfig.DEFAULT_PACK_UPDATE_CHANNEL),

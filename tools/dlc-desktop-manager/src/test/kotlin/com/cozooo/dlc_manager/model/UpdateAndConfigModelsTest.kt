@@ -48,7 +48,7 @@ class UpdateAndConfigModelsTest {
         assertEquals(3, model.options(ConfigModel.Tab.SERVER).size)
         assertEquals(27, model.options(ConfigModel.Tab.UI).size)
         assertEquals(
-            listOf("modpack", "updateGitRepo", "updateGitApi", "updateGitApiPath", "autoUpdate", "forceUpdate", "packUpdateChannel"),
+            listOf("modpack", "updateManifestUrl", "autoUpdate", "forceUpdate", "packUpdateChannel"),
             model.options(ConfigModel.Tab.MODPACK).map { it.name },
         )
         assertEquals(7, model.options(ConfigModel.Tab.DOWNLOADS).size)
@@ -62,12 +62,11 @@ class UpdateAndConfigModelsTest {
         model.loadFromConfig()
         assertTrue(model.find("dlcRoot").setValueFromString("CustomDLC"))
         assertTrue(model.find("maxConcurrentDownloads").setValueFromString("7"))
-        assertTrue(model.find("updateGitApi").setValueFromString("CUSTOM"))
-        assertTrue(model.find("updateGitApiPath").setValueFromString("/versions/{project}"))
+        val manifests = "https://updates.example/modpack.dc,http://[::1]:8080/updates.dc"
+        assertTrue(model.find("updateManifestUrl").setValueFromString(manifests))
         model.applyToConfig()
         DlcConfig.loadClient()
-        assertEquals("custom", DlcConfig.getUpdateGitApi())
-        assertEquals("/versions/{project}", DlcConfig.getUpdateGitApiPath())
+        assertEquals(manifests, DlcConfig.getUpdateManifestUrl())
         assertEquals("CustomDLC", DlcConfig.getDlcRootRaw())
         assertEquals(7, DlcConfig.getMaxConcurrentDownloads())
     }
@@ -80,8 +79,12 @@ class UpdateAndConfigModelsTest {
         model.loadFromConfig()
         assertEquals(4, model.options(ConfigModel.Tab.SERVER).size)
         assertTrue(model.find("serverPassword").setValueFromString("secret"))
+        val url = "https://updates.example/server.dc"
+        assertTrue(model.find("updateManifestUrl").setValueFromString(url))
         model.applyToConfig()
         assertEquals("secret", saved!!.getAsJsonObject("server").get("serverPassword").asString)
+        assertEquals(url, saved.getAsJsonObject("modpack").get("updateManifestUrl").asString)
+        assertEquals("", DlcConfig.getUpdateManifestUrl())
     }
 
     @Test

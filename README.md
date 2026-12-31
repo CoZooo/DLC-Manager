@@ -46,18 +46,16 @@ Modpack authors can add `.dc` files for descriptions, download sources, presets,
 
 ## Self-hosted modpack updates
 
-Set the repository address under `[modpack]` in `config/dlc_manager/config.dc`. Addresses default to HTTPS and support explicit HTTP, non-default ports, and bracketed IPv6 addresses.
+In `config/dlc_manager/config.dc`, set `updateManifestUrl` to the full HTTP or HTTPS URL of your `.dc` update manifest. Use a direct link: the manager does not follow redirects.
 
 ```dc
 [modpack]
-updateGitRepo = "http://git.example:18080/team/pack"
-updateGitApi = "custom"
-updateGitApiPath = "/mirror/api/v5/repos/{owner}/{repo}/releases"
+updateManifestUrl = "https://updates.example/pack/releases.dc,http://mirror.example:18080/pack/releases.dc"
 ```
 
-Leave `updateGitApi` at its default (`auto`) for automatic discovery. To query just one endpoint, choose `v5` (`/api/v5/repos/…`), `gitlab` (GitLab v4), or `custom`. These settings apply only to self-hosted repositories.
+Separate multiple sources with commas. Leave the field blank to skip remote update checks. Older Git settings are ignored, and `modpackUrl` only links to the modpack homepage.
 
-Only `custom` uses `updateGitApiPath`. Start the path with `/` and omit the query and fragment. The manager uses the repository's scheme, host, and port and adds pagination. Use `{owner}` and `{repo}` for the owner and repository name. For GitLab subgroups, use `/api/v4/projects/{project}/releases`; `{project}` encodes the full path as `team%2Fsub%2Fpack`.
+Each check sends one GET per distinct manifest URL. If the host provides an ETag, the manager can reuse the cached manifest when the host returns `304 Not Modified`. See the [update hosting guide](tools/dlc-update-host/README.md) to publish your updates.
 
 ## Companion tools
 

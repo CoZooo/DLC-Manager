@@ -76,7 +76,7 @@ class DlcModpackUpdateScreen(
                     progress = ::reportProgress,
                     canceled = { downloading?.cancel == true },
                     importRemote = serverEntry?.let { entry ->
-                        { url, name -> DlcServerConnection.importUpdatePackageFromUrl(entry, 600000, url, name) }
+                        { asset -> DlcServerConnection.importRelease(entry, 600000, asset) }
                     },
                 )
             }.getOrElse { return@launch fail(it.message) }

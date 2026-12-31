@@ -30,6 +30,7 @@ object DlcModpackAutoUpdater {
 
     private suspend fun awaitIfConfigured(server: Boolean, confirm: (Update) -> Boolean, output: (String) -> Unit): Boolean {
         if (!DlcConfig.isModpackAutoUpdateOn() && !DlcConfig.isModpackForceUpdateOn()) return false
+        val manifestUrl = DlcConfig.getUpdateManifestUrl().takeIf { it.isNotBlank() } ?: return false
         val side = if (server) DlcPackReleaseUpdateService.Side.SERVER else DlcPackReleaseUpdateService.Side.CLIENT
         val root = DlcConfig.getDlcRoot()
         val version = DlcUpdateVersion.load(root)
@@ -38,7 +39,7 @@ object DlcModpackAutoUpdater {
         val result = try {
             DlcPackReleaseUpdateService.checkForUpdates(
                 DlcConfig.getModpackUrl(),
-                DlcConfig.getUpdateGitRepoUrl(),
+                manifestUrl,
                 currentBase,
                 currentDlc,
                 side,

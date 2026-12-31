@@ -1,0 +1,29 @@
+[package]
+name = "dlc-update-host"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license-file = "../../LICENSE"
+description = "Read-only HTTP server for DLC Manager release indexes and update packages"
+
+[dependencies]
+cap-fs-ext = "4"
+cap-std = "4"
+futures-util = { version = "0.3", default-features = false }
+http-body-util = "0.1"
+http-range-header = "1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+percent-encoding = "2"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt", "sync", "time"] }
+tokio-io-timeout = "1"
+tokio-util = { version = "0.7", features = ["io"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+strip = true
+opt-level = "s"
+lto = "thin"
+panic = "abort"

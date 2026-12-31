@@ -669,7 +669,9 @@ object DlcClientRuntime {
             DlcModpackAutoUpdater.awaitIfConfigured(false) { LOGGER.info("[dlc-manager] {}", it) }
         }
         val selfUpdate = if (selfUpdateOn) async { checkSelfUpdate() } else null
-        val pack = if (DlcStartupRequirements.skippedModpackUpdate()) null else checkModpackUpdate(DlcUpdateVersion.load(root))
+        // 自动更新已经在引导阶段或上面的 awaitIfConfigured 检查过清单。
+        val checked = DlcConfig.isModpackAutoUpdateOn() || DlcConfig.isModpackForceUpdateOn()
+        val pack = if (checked || DlcStartupRequirements.skippedModpackUpdate()) null else checkModpackUpdate(DlcUpdateVersion.load(root))
         val changelog = if (updateManagerOn) pendingChangelog(root) else null
         val update = if (updateManagerOn && !DlcUpdateClient.isPrompted()) checkLocalUpdate() else null
         val start = TimeSource.Monotonic.markNow()
@@ -695,11 +697,11 @@ object DlcClientRuntime {
     }
 
     private suspend fun checkModpackUpdate(version: DlcUpdateVersion): StartupPrompt.Modpack? {
-        val repoUrl = DlcConfig.getUpdateGitRepoUrl().takeIf { it.isNotBlank() } ?: return null
+        val manifestUrl = DlcConfig.getUpdateManifestUrl().takeIf { it.isNotBlank() } ?: return null
         val start = TimeSource.Monotonic.markNow()
         val side = DlcPackReleaseUpdateService.Side.CLIENT
         val result = DlcPackReleaseUpdateService.checkForUpdates(
-            DlcConfig.getModpackUrl(), repoUrl, version.base?.takeIf { it.isNotBlank() } ?: "1.0.0",
+            DlcConfig.getModpackUrl(), manifestUrl, version.base?.takeIf { it.isNotBlank() } ?: "1.0.0",
             version.dlc?.takeIf { it.isNotBlank() }, side,
         )
         val available = result.hasUpdate

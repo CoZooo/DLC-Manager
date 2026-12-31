@@ -237,6 +237,7 @@ val sharedClasses = listOf(
     "client/selfupdate/DlcSelfUpdateService",
     "client/update/DlcPendingUpdate",
     "client/update/DlcPackReleaseUpdateService",
+    "client/update/DlcReleaseIndex",
     "client/update/DlcUpdateCompatibility",
     "client/update/DlcUpdateDcParser",
     "client/update/DlcUpdateHashIndex",

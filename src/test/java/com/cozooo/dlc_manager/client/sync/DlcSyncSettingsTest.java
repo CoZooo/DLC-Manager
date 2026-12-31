@@ -61,15 +61,19 @@ class DlcSyncSettingsTest {
             assertEquals(CLIENT, Files.readString(client.config));
         }
     }
-    @Test void existingRepositoryAliasIsReadAndUpdatedAlongWithTheCanonicalField() throws Exception {
-        Fixture source = new Fixture(temp.resolve("source"), "[modpack]\nupdateGitRepo='new/repository'\n");
+    @Test void manifestSyncLeavesRetiredRepositorySettingsUntouched() throws Exception {
+        Fixture source = new Fixture(temp.resolve("source"), "[modpack]\nupdateManifestUrl='https://updates.example/pack.dc'\n");
         Fixture target = new Fixture(temp.resolve("target"), "[modpack]\nupdateGithubRepo='old/repository'\n");
-        assertEquals("old/repository", target.item(KEY).settings().getAsJsonObject("modpack").get("updateGitRepo").getAsString());
+        var settings = target.item(KEY).settings().getAsJsonObject("modpack");
+        assertEquals("", settings.get("updateManifestUrl").getAsString());
+        assertFalse(settings.has("updateGithubRepo"));
         try (DlcSyncEndpoint left = new DlcSyncEndpoint(source); DlcSyncEndpoint right = new DlcSyncEndpoint(target)) {
             var rows = DlcSyncModel.plan(DlcSyncClient.manifest(left), DlcSyncClient.manifest(right), Direction.PUSH, false, Mode.CONFIG);
             assertTrue(new DlcSyncClient(left, right, right).execute(rows, Mode.CONFIG, false, (phase, name, done, total) -> {}).errors().isEmpty());
         }
-        assertEquals("new/repository", DlcDcConfigIO.read(target.config, DlcDcConfigIO.Layout.GENERIC).getObject("modpack").get("updateGithubRepo").asString());
+        var modpack = DlcDcConfigIO.read(target.config, DlcDcConfigIO.Layout.GENERIC).getObject("modpack");
+        assertEquals("https://updates.example/pack.dc", modpack.getString("updateManifestUrl"));
+        assertEquals("old/repository", modpack.getString("updateGithubRepo"));
     }
     @Test void fieldUpdatesAreBackedUpAndRestoredAndRawManagerFileAccessIsRejected() throws Exception {
         Fixture target = new Fixture(temp.resolve("target"), SERVER), source = new Fixture(temp.resolve("source"), CLIENT);

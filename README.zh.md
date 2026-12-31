@@ -46,18 +46,16 @@
 
 ## 自建整合包更新源
 
-在 `config/dlc_manager/config.dc` 的 `[modpack]` 中填写仓库地址。省略协议时默认使用 HTTPS；HTTP、非默认端口和带方括号的 IPv6 地址都可直接填写。
+在 `config/dlc_manager/config.dc` 的 `[modpack]` 中，将 `updateManifestUrl` 设为 `.dc` 更新清单的完整 HTTP 或 HTTPS 地址。请使用直链，管理器不会跟随重定向。
 
 ```dc
 [modpack]
-updateGitRepo = "http://git.example:18080/team/pack"
-updateGitApi = "custom"
-updateGitApiPath = "/mirror/api/v5/repos/{owner}/{repo}/releases"
+updateManifestUrl = "https://updates.example/pack/releases.dc,http://mirror.example:18080/pack/releases.dc"
 ```
 
-保留默认值 `auto` 即可自动探测。要只请求一个接口，可选 `v5`（`/api/v5/repos/…`）、`gitlab`（GitLab v4）或 `custom`。这些设置只影响自建仓库。
+多个更新源用英文逗号分隔，留空则不检查远程更新。旧版 Git 配置已停用，`modpackUrl` 仅用于打开整合包主页。
 
-仅 `custom` 使用 `updateGitApiPath`。路径以 `/` 开头，沿用仓库的协议、主机和端口，不含查询参数或片段。管理器会添加分页参数。`{owner}` 和 `{repo}` 分别指所有者和仓库名；GitLab 子组可用 `/api/v4/projects/{project}/releases`，其中 `{project}` 会将完整项目路径编码为 `team%2Fsub%2Fpack`。
+每次检查时，管理器对每个不同的清单地址只发送一次 GET 请求。如果服务器提供 ETag，后续检查收到 `304 Not Modified` 时会复用缓存的清单。发布更新的步骤见[更新源搭建指南](tools/dlc-update-host/README.zh.md)。
 
 ## 配套工具
 

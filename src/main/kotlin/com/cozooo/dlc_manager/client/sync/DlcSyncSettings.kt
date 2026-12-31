@@ -30,7 +30,6 @@ internal object DlcSyncSettings {
             for ((key, value) in entries.asObject().entrySet()) {
                 if (DlcDcConfigIO.getIgnoreCase(incomingSection, key) == null || value == previousSection?.get(key)) continue
                 val destination = target ?: DcObject().also { target = it; original.put(category, it) }
-                if (section == "modpack" && key == "updateGitRepo" && DlcDcConfigIO.getIgnoreCase(destination, "updateGithubRepo") != null) destination.put(existingKey(destination, "updateGithubRepo"), value.deepCopy())
                 destination.put(existingKey(destination, key), value.deepCopy())
             }
         }

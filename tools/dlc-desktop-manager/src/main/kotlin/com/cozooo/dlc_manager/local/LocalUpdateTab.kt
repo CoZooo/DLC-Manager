@@ -119,7 +119,7 @@ class LocalUpdateTab(
         checkLocalAsync()
     }
 
-    fun hasPackUpdateRepoConfigured(): Boolean = !DlcConfig.getUpdateGitRepoUrl().isNullOrBlank()
+    fun hasPackUpdateManifestConfigured(): Boolean = DlcConfig.getUpdateManifestUrl().isNotBlank()
     fun refresh() = toolbarFlow.refresh()
     fun importPackage() = toolbarFlow.importPackage()
     fun importUrl() = toolbarFlow.importUrl()
@@ -273,9 +273,9 @@ class LocalUpdateTab(
 
     private fun runCheckPackUpdateAsync() {
         if (!requireGameDir()) return
-        val repoUrl = DlcConfig.getUpdateGitRepoUrl()
-        if (repoUrl.isNullOrBlank()) {
-            statusText = I18n.tr("dlc_manager.update.remote_repo_missing")
+        val manifestUrl = DlcConfig.getUpdateManifestUrl()
+        if (manifestUrl.isBlank()) {
+            statusText = I18n.tr("dlc_manager.update.manifest_missing")
             return
         }
         setBusyState(true, I18n.tr("dlc_manager.update.checking_remote"))
@@ -287,7 +287,7 @@ class LocalUpdateTab(
                 runCatching {
                     DlcPackReleaseUpdateService.checkForUpdates(
                         DlcConfig.getModpackUrl(),
-                        repoUrl,
+                        manifestUrl,
                         base,
                         dlc,
                         DlcPackReleaseUpdateService.Side.CLIENT,
@@ -295,7 +295,7 @@ class LocalUpdateTab(
                 }.getOrElse { err ->
                     DlcPackReleaseUpdateService.CheckResult(
                         modpackUrl = DlcConfig.getModpackUrl().orEmpty(),
-                        repoUrl = repoUrl,
+                        manifestUrl = manifestUrl,
                         currentBase = base,
                         currentDlc = dlc.orEmpty(),
                         currentDlcPresent = !dlc.isNullOrBlank(),
@@ -425,7 +425,8 @@ class LocalUpdateTab(
                     DlcPackReleaseUpdateService.DownloadResult.Canceled ->
                         statusText = I18n.tr("dlc_manager.pack_update.canceled")
                     is DlcPackReleaseUpdateService.DownloadResult.Failed ->
-                        statusText = I18n.tr("dlc_manager.pack_update.download_failed", DlcPackReleaseUpdateService.toDownloadFailureUpdateMessage(dl.message).asPlainString())
+                        statusText = DlcPackReleaseUpdateService.manifestErrorKey(dl.message)?.let { I18n.tr(it) }
+                            ?: I18n.tr("dlc_manager.pack_update.download_failed", dl.message)
                     DlcPackReleaseUpdateService.DownloadResult.Success -> {
                         statusText = I18n.tr("dlc_manager.pack_update.download_success")
                         checkLocalAsync()
@@ -779,7 +780,7 @@ fun LocalUpdateTabView(tab: LocalUpdateTab) {
         onPerformAction = tab::performAction,
         available = tab.available,
         busy = tab.busy,
-        extraActionEnabled = tab.hasPackUpdateRepoConfigured(),
+        extraActionEnabled = tab.hasPackUpdateManifestConfigured(),
         progressVisible = tab.progressVisible,
         progressValue = tab.progressValue,
         statusText = tab.statusText,

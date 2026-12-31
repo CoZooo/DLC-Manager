@@ -75,7 +75,7 @@ class DlcUpdateManagerScreen(parent: Screen?) : DlcUpdateManagerPageScreen(DlcUi
         renderUpdates(list, plan.rows, true, ::manageBackups, ::choose)
         footerAction("dlc_manager.update.import", run = ::importUpdate)
         footerAction("dlc_manager.update.import_url") { client.setScreen(DlcUpdateUrlScreen(this)) }
-        packAction(DlcConfig.getUpdateGitRepoUrl(), DlcConfig.getModpackUrl(), base, dlc, Side.CLIENT)
+        packAction(DlcConfig.getUpdateManifestUrl(), DlcConfig.getModpackUrl(), base, dlc, Side.CLIENT)
     }
 
     override fun showHeaderBackButton() = !busy || statusText.value == null

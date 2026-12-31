@@ -9,6 +9,7 @@ import com.google.gson.Gson
 import com.google.gson.GsonBuilder
 import com.google.gson.JsonObject
 import java.nio.file.Path
+import java.util.zip.CRC32
 import java.util.zip.ZipFile
 import kotlin.io.path.exists
 
@@ -74,6 +75,7 @@ class DlcUpdatePackage private constructor(
     }
 
     companion object {
+        private const val MAX_RELEASE_MANIFEST = 8 * 1024 * 1024
         private val GSON: Gson = GsonBuilder().create()
 
         @JvmStatic
@@ -90,9 +92,23 @@ class DlcUpdatePackage private constructor(
             return DlcUpdatePackage(zipPath, baseName, info.manifest, info.contentRoot)
         }
 
-        private fun readManifest(zipPath: Path): ManifestInfo? {
+        internal fun releaseVersion(zipPath: Path): DlcUpdateManifest.VersionInfo? =
+            readManifest(zipPath, release = true)?.manifest?.version
+
+        private fun readManifest(zipPath: Path, release: Boolean = false): ManifestInfo? {
             try {
                 ZipFile(zipPath.toFile()).use { zipFile ->
+                    // 远程包与发布工具遵循同一约定，旧格式只用于本地导入。
+                    if (release) {
+                        val entry = zipFile.entries().asSequence()
+                            .filter { it.name == "update.dc" || it.name == "./update.dc" }
+                            .singleOrNull() ?: return null
+                        if (entry.size !in 1L..MAX_RELEASE_MANIFEST.toLong()) return null
+                        val bytes = zipFile.getInputStream(entry).use { it.readNBytes(entry.size.toInt() + 1) }
+                        if (bytes.size.toLong() != entry.size || CRC32().apply { update(bytes) }.value != entry.crc) return null
+                        val document = DlcUpdateDcParser.parse(bytes.decodeToString(throwOnInvalidSequence = true)) ?: return null
+                        return ManifestInfo(DlcUpdateManifest.fromDcObject(document), "")
+                    }
                     var entry = zipFile.getEntry("update.dc")
                     if (entry == null) {
                         entry = zipFile.getEntry("./update.dc")
