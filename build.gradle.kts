@@ -1110,19 +1110,18 @@ if (stoneNodes.contains(project.name)) {
         }
     }
 
-    if (loaderName == "forge" || loaderName == "neoforge") {
-        val distributionJar = rootProject.layout.projectDirectory.file(
-            "output/${rootProject.prop("mod_version")}/DLC-Manager-${rootProject.prop("mod_version")}-$loaderName-$minecraftVersion.jar"
-        )
+    val distributionJar = rootProject.layout.projectDirectory.file(
+        "output/${rootProject.prop("mod_version")}/DLC-Manager-${rootProject.prop("mod_version")}-$loaderName-$minecraftVersion.jar"
+    )
+    val earlyLoading = loaderName == "forge" || loaderName == "neoforge"
+    val payloadDirectory = if (earlyLoading) layout.buildDirectory.dir("distribution/payload").get()
+        else rootProject.layout.projectDirectory.dir("output/${rootProject.prop("mod_version")}")
+    if (earlyLoading) {
         val bootstrapJar = rootProject.layout.projectDirectory.file(
             "build/dlc-bootstrap/services/$loaderName/DLC-Manager-bootstrap-$loaderName-$minecraftVersion-${rootProject.prop("mod_version")}.jar"
         )
         val payloadTaskName = if (tasks.findByName("remapJar") != null) "remapJar" else "jar"
-        val devPayload = if (payloadTaskName == "remapJar") {
-            rootProject.layout.projectDirectory.file(
-                "build/$nodeName/distribution/payload/DLC-Manager-${rootProject.prop("mod_version")}-$loaderName-$minecraftVersion.jar"
-            )
-        } else distributionJar
+        val devPayload = payloadDirectory.file(distributionJar.asFile.name)
         listOf("client", "server").forEach { side ->
             val sideName = side.replaceFirstChar { it.uppercase() }
             val prepareDistribution = tasks.register<Copy>("prepare${sideName}DlcDistribution") {
@@ -1192,21 +1191,14 @@ if (stoneNodes.contains(project.name)) {
         archiveClassifier.set("dev-shadow")
     }
 
-    val distributionJar = rootProject.layout.projectDirectory.file(
-        "output/${rootProject.prop("mod_version")}/DLC-Manager-${rootProject.prop("mod_version")}-$loaderName-$minecraftVersion.jar"
-    )
-    val earlyLoading = loaderName == "forge" || loaderName == "neoforge"
     val remappedJar: org.gradle.api.tasks.TaskProvider<out AbstractArchiveTask> = if (tasks.findByName("remapJar") != null) {
-        tasks.named<RemapJarTask>("remapJar") {
-            archiveFileName.set(distributionJar.asFile.name)
-            if (earlyLoading) destinationDirectory.set(layout.buildDirectory.dir("distribution/payload"))
-            else destinationDirectory.set(rootProject.layout.projectDirectory.dir("output/${rootProject.prop("mod_version")}"))
-        }
+        tasks.named<RemapJarTask>("remapJar")
     } else {
-        tasks.named<Jar>("jar") {
-            archiveFileName.set(distributionJar.asFile.name)
-            destinationDirectory.set(rootProject.layout.projectDirectory.dir("output/${rootProject.prop("mod_version")}"))
-        }
+        tasks.named<Jar>("jar")
+    }
+    remappedJar.configure {
+        archiveFileName.set(distributionJar.asFile.name)
+        destinationDirectory.set(payloadDirectory)
     }
     if (earlyLoading) {
         val serviceJar = rootProject.layout.projectDirectory.file(
